@@ -1,0 +1,558 @@
+# Rule unit tests for datastores.yml. Run: promtool test rules infra/prometheus/tests/*.test.yml
+rule_files:
+  - ../rules/datastores.yml
+
+evaluation_interval: 15s
+
+tests:
+  # Recording rules. Connections count every database on the server; lock waiters add up across
+  # databases before the 5-minute max, so peaks in different minutes do not add up; a Redis without
+  # maxmemory has no utilization at all.
+  - interval: 1m
+    input_series:
+      - series: 'pg_stat_database_numbackends{job="postgres", instance="order", datid="16384", datname="order"}'
+        values: '30x10'
+      - series: 'pg_stat_database_numbackends{job="postgres", instance="order", datid="5", datname="postgres"}'
+        values: '2x10'
+      - series: 'pg_settings_max_connections{job="postgres", instance="order", server="order-postgres:5432"}'
+        values: '100x10'
+      - series: 'pg_lock_waits_waiting{job="postgres", instance="temporal", datname="temporal", server="temporal-postgres:5432"}'
+        values: '0 0 2 0 0 0 0 0 0 0 0'
+      - series: 'pg_lock_waits_waiting{job="postgres", instance="temporal", datname="temporal_visibility", server="temporal-postgres:5432"}'
+        values: '0 0 0 0 3 0 0 0 0 0 0'
+      - series: 'redis_memory_used_bytes{job="redis", instance="redis"}'
+        values: '256x10'
+      - series: 'redis_memory_max_bytes{job="redis", instance="redis"}'
+        values: '512x10'
+      - series: 'redis_memory_used_bytes{job="redis", instance="redis-unbounded"}'
+        values: '256x10'
+      - series: 'redis_memory_max_bytes{job="redis", instance="redis-unbounded"}'
+        values: '0x10'
+    promql_expr_test:
+      - expr: instance:pg_connections:utilization
+        eval_time: 5m
+        exp_samples:
+          - labels: 'instance:pg_connections:utilization{instance="order"}'
+            value: 0.32
+      - expr: instance:pg_lock_waits:max5m
+        eval_time: 5m
+        exp_samples:
+          - labels: 'instance:pg_lock_waits:max5m{instance="temporal"}'
+            value: 3
+      - expr: instance:pg_lock_waits:max5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'instance:pg_lock_waits:max5m{instance="temporal"}'
+            value: 0
+      - expr: instance:redis_memory:utilization
+        eval_time: 5m
+        exp_samples:
+          - labels: 'instance:redis_memory:utilization{instance="redis"}'
+            value: 0.5
+
+  - interval: 15s
+    input_series:
+      - series: 'redis_commands_processed_total{job="redis", instance="redis"}'
+        values: '0+150x20'
+    promql_expr_test:
+      - expr: round(instance:redis_commands:rate1m, 0.001)
+        eval_time: 4m
+        exp_samples:
+          - labels: '{instance="redis"}'
+            value: 10
+
+  # Memory climbs past 80% of maxmemory, holds past the 5m hold, then falls back.
+  - interval: 1m
+    input_series:
+      - series: 'redis_memory_used_bytes{job="redis", instance="redis"}'
+        values: '100x5 450x10 100x10'
+      - series: 'redis_memory_max_bytes{job="redis", instance="redis"}'
+        values: '500x25'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RedisMemoryHigh
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RedisMemoryHigh
+        exp_alerts:
+          - exp_labels:
+              instance: redis
+              severity: page
+            exp_annotations:
+              summary: 'Redis redis is above 80% of maxmemory'
+              description: 'Redis redis holds 90% of its maxmemory. It runs noeviction, so once full it refuses every write: the throttler answers 500, no job can be queued and no logout can be recorded. RUNBOOK → Datastores → RedisMemoryHigh.'
+      - eval_time: 20m
+        alertname: RedisMemoryHigh
+        exp_alerts: []
+
+  # One Redis without maxmemory, one with; the first gets maxmemory set later.
+  - interval: 1m
+    input_series:
+      - series: 'redis_memory_max_bytes{job="redis", instance="redis"}'
+        values: '0x12 500x10'
+      - series: 'redis_memory_max_bytes{job="redis", instance="redis-replica-1"}'
+        values: '500x22'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RedisMaxmemoryUnset
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: RedisMaxmemoryUnset
+        exp_alerts:
+          - exp_labels:
+              job: redis
+              instance: redis
+              severity: ticket
+            exp_annotations:
+              summary: 'Redis redis has no maxmemory'
+              description: 'maxmemory is 0 on Redis redis, so it grows until its container is killed, and RedisMemoryHigh has nothing to divide by. RUNBOOK → Datastores → RedisMaxmemoryUnset.'
+      - eval_time: 20m
+        alertname: RedisMaxmemoryUnset
+        exp_alerts: []
+
+  # The exporter reaches the target but Redis does not answer, then it does again.
+  - interval: 1m
+    input_series:
+      - series: 'redis_up{job="redis", instance="redis"}'
+        values: '1x3 0x5 1x5'
+      - series: 'up{job="redis", instance="redis"}'
+        values: '1x13'
+      - series: 'up{job="redis-exporter", instance="redis-exporter:9121"}'
+        values: '1x13'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RedisDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RedisDown
+        exp_alerts:
+          - exp_labels:
+              job: redis
+              instance: redis
+              severity: page
+            exp_annotations:
+              summary: 'Redis redis is down'
+              description: 'The exporter has not reached Redis redis for a minute, or the scrape through it timed out. Every service on it loses its queues, its cache and the auth state it reads on each request. RUNBOOK → Datastores → RedisDown.'
+      - eval_time: 11m
+        alertname: RedisDown
+        exp_alerts: []
+
+  # The scrape through a running exporter times out, so redis_up goes stale rather than 0.
+  - interval: 1m
+    input_series:
+      - series: 'redis_up{job="redis", instance="redis"}'
+        values: '1 1 1 1 stale _ _ _ _ 1 1 1 1'
+      - series: 'up{job="redis", instance="redis"}'
+        values: '1 1 1 1 0 0 0 0 0 1 1 1 1'
+      - series: 'up{job="redis-exporter", instance="redis-exporter:9121"}'
+        values: '1x13'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RedisDown
+        exp_alerts:
+          - exp_labels:
+              job: redis
+              instance: redis
+              severity: page
+            exp_annotations:
+              summary: 'Redis redis is down'
+              description: 'The exporter has not reached Redis redis for a minute, or the scrape through it timed out. Every service on it loses its queues, its cache and the auth state it reads on each request. RUNBOOK → Datastores → RedisDown.'
+      - eval_time: 12m
+        alertname: RedisDown
+        exp_alerts: []
+
+  # The exporter itself is down: DatastoreExporterDown owns it, so RedisDown stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'redis_up{job="redis", instance="redis"}'
+        values: '1 1 1 1 stale'
+      - series: 'up{job="redis", instance="redis"}'
+        values: '1 1 1 1 0 0 0 0 0 0 0 0 0 0'
+      - series: 'up{job="redis-exporter", instance="redis-exporter:9121"}'
+        values: '1 1 1 1 0 0 0 0 0 0 0 0 0 0'
+      - series: 'up{job="postgres-exporter", instance="postgres-exporter:9187"}'
+        values: '1x13'
+      - series: 'up{job="postgres", instance="order"}'
+        values: '1x13'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: RedisDown
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: DatastoreExporterDown
+        exp_alerts:
+          - exp_labels:
+              job: redis-exporter
+              instance: 'redis-exporter:9121'
+              severity: ticket
+            exp_annotations:
+              summary: 'Prometheus has not scraped job redis-exporter for 5 minutes'
+              description: 'Job redis-exporter is down, unreachable from Prometheus, or missing from the scrape config, so every datastore alert that reads it is blind. RUNBOOK → Datastores → DatastoreExporterDown.'
+
+  # The Postgres exporter being down says nothing about Redis: a Redis probe that times out still pages.
+  - interval: 1m
+    input_series:
+      - series: 'redis_up{job="redis", instance="redis"}'
+        values: '1 1 1 1 stale'
+      - series: 'up{job="redis", instance="redis"}'
+        values: '1 1 1 1 0 0 0 0 0 0'
+      - series: 'up{job="redis-exporter", instance="redis-exporter:9121"}'
+        values: '1x10'
+      - series: 'up{job="postgres-exporter", instance="postgres-exporter:9187"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: RedisDown
+        exp_alerts:
+          - exp_labels:
+              job: redis
+              instance: redis
+              severity: page
+            exp_annotations:
+              summary: 'Redis redis is down'
+              description: 'The exporter has not reached Redis redis for a minute, or the scrape through it timed out. Every service on it loses its queues, its cache and the auth state it reads on each request. RUNBOOK → Datastores → RedisDown.'
+
+  # Redis starts refusing connections at maxclients, then stops.
+  - interval: 1m
+    input_series:
+      - series: 'redis_rejected_connections_total{job="redis", instance="redis"}'
+        values: '0x5 3x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RedisRejectedConnections
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RedisRejectedConnections
+        exp_alerts:
+          - exp_labels:
+              job: redis
+              instance: redis
+              severity: page
+            exp_annotations:
+              summary: 'Redis redis is refusing connections'
+              description: 'Redis redis rejected connections in the last 5 minutes because it reached maxclients, so a service that reconnects or adds a replica cannot reach it. RUNBOOK → Datastores → RedisRejectedConnections.'
+      - eval_time: 20m
+        alertname: RedisRejectedConnections
+        exp_alerts: []
+
+  # Postgres refuses the exporter, then accepts it again.
+  - interval: 1m
+    input_series:
+      - series: 'pg_up{job="postgres", instance="order"}'
+        values: '1x3 0x5 1x5'
+      - series: 'up{job="postgres", instance="order"}'
+        values: '1x13'
+      - series: 'up{job="postgres-exporter", instance="postgres-exporter:9187"}'
+        values: '1x13'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PostgresDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PostgresDown
+        exp_alerts:
+          - exp_labels:
+              job: postgres
+              instance: order
+              severity: page
+            exp_annotations:
+              summary: 'Postgres order is down'
+              description: 'The exporter has not connected to database order for a minute, or the scrape through it timed out. The service that owns it fails its readiness and every request that touches it. RUNBOOK → Datastores → PostgresDown.'
+      - eval_time: 11m
+        alertname: PostgresDown
+        exp_alerts: []
+
+  # The probe hangs on a stuck server: pg_up goes stale, the probe scrape fails.
+  - interval: 1m
+    input_series:
+      - series: 'pg_up{job="postgres", instance="order"}'
+        values: '1 1 1 1 stale _ _ _ _ 1 1 1 1'
+      - series: 'up{job="postgres", instance="order"}'
+        values: '1 1 1 1 0 0 0 0 0 1 1 1 1'
+      - series: 'up{job="postgres-exporter", instance="postgres-exporter:9187"}'
+        values: '1x13'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PostgresDown
+        exp_alerts:
+          - exp_labels:
+              job: postgres
+              instance: order
+              severity: page
+            exp_annotations:
+              summary: 'Postgres order is down'
+              description: 'The exporter has not connected to database order for a minute, or the scrape through it timed out. The service that owns it fails its readiness and every request that touches it. RUNBOOK → Datastores → PostgresDown.'
+      - eval_time: 12m
+        alertname: PostgresDown
+        exp_alerts: []
+
+  # The Redis exporter being down says nothing about Postgres.
+  - interval: 1m
+    input_series:
+      - series: 'pg_up{job="postgres", instance="order"}'
+        values: '1 1 1 1 stale'
+      - series: 'up{job="postgres", instance="order"}'
+        values: '1 1 1 1 0 0 0 0 0 0'
+      - series: 'up{job="postgres-exporter", instance="postgres-exporter:9187"}'
+        values: '1x10'
+      - series: 'up{job="redis-exporter", instance="redis-exporter:9121"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: PostgresDown
+        exp_alerts:
+          - exp_labels:
+              job: postgres
+              instance: order
+              severity: page
+            exp_annotations:
+              summary: 'Postgres order is down'
+              description: 'The exporter has not connected to database order for a minute, or the scrape through it timed out. The service that owns it fails its readiness and every request that touches it. RUNBOOK → Datastores → PostgresDown.'
+
+  # The exporter is down: every probe fails, but only DatastoreExporterDown fires.
+  - interval: 1m
+    input_series:
+      - series: 'pg_up{job="postgres", instance="order"}'
+        values: '1 1 1 1 stale'
+      - series: 'up{job="postgres", instance="order"}'
+        values: '1 1 1 1 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1'
+      - series: 'up{job="postgres-exporter", instance="postgres-exporter:9187"}'
+        values: '1 1 1 1 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1'
+      - series: 'up{job="redis-exporter", instance="redis-exporter:9121"}'
+        values: '1x20'
+      - series: 'up{job="redis", instance="redis"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: DatastoreExporterDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PostgresDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: DatastoreExporterDown
+        exp_alerts:
+          - exp_labels:
+              job: postgres-exporter
+              instance: 'postgres-exporter:9187'
+              severity: ticket
+            exp_annotations:
+              summary: 'Prometheus has not scraped job postgres-exporter for 5 minutes'
+              description: 'Job postgres-exporter is down, unreachable from Prometheus, or missing from the scrape config, so every datastore alert that reads it is blind. RUNBOOK → Datastores → DatastoreExporterDown.'
+      - eval_time: 16m
+        alertname: DatastoreExporterDown
+        exp_alerts: []
+
+  # An exporter's own job missing from the scrape config leaves no `up` at all, until it is added.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="postgres-exporter", instance="postgres-exporter:9187"}'
+        values: '1x20'
+      - series: 'up{job="postgres", instance="order"}'
+        values: '1x20'
+      - series: 'up{job="redis", instance="redis"}'
+        values: '1x20'
+      - series: 'up{job="redis-exporter", instance="redis-exporter:9121"}'
+        values: '_x10 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DatastoreExporterDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DatastoreExporterDown
+        exp_alerts:
+          - exp_labels:
+              job: redis-exporter
+              severity: ticket
+            exp_annotations:
+              summary: 'Prometheus has not scraped job redis-exporter for 5 minutes'
+              description: 'Job redis-exporter is down, unreachable from Prometheus, or missing from the scrape config, so every datastore alert that reads it is blind. RUNBOOK → Datastores → DatastoreExporterDown.'
+      - eval_time: 12m
+        alertname: DatastoreExporterDown
+        exp_alerts: []
+
+  # Same for the Postgres exporter's own job.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="postgres-exporter", instance="postgres-exporter:9187"}'
+        values: '_x10 1x10'
+      - series: 'up{job="postgres", instance="order"}'
+        values: '1x20'
+      - series: 'up{job="redis", instance="redis"}'
+        values: '1x20'
+      - series: 'up{job="redis-exporter", instance="redis-exporter:9121"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: DatastoreExporterDown
+        exp_alerts:
+          - exp_labels:
+              job: postgres-exporter
+              severity: ticket
+            exp_annotations:
+              summary: 'Prometheus has not scraped job postgres-exporter for 5 minutes'
+              description: 'Job postgres-exporter is down, unreachable from Prometheus, or missing from the scrape config, so every datastore alert that reads it is blind. RUNBOOK → Datastores → DatastoreExporterDown.'
+      - eval_time: 12m
+        alertname: DatastoreExporterDown
+        exp_alerts: []
+
+  # The probe job missing while its exporter is scraped: every Postgres alert is blind.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="postgres-exporter", instance="postgres-exporter:9187"}'
+        values: '1x20'
+      - series: 'up{job="postgres", instance="order"}'
+        values: '_x10 1x10'
+      - series: 'up{job="redis", instance="redis"}'
+        values: '1x20'
+      - series: 'up{job="redis-exporter", instance="redis-exporter:9121"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: DatastoreExporterDown
+        exp_alerts:
+          - exp_labels:
+              job: postgres
+              severity: ticket
+            exp_annotations:
+              summary: 'Prometheus has not scraped job postgres for 5 minutes'
+              description: 'Job postgres is down, unreachable from Prometheus, or missing from the scrape config, so every datastore alert that reads it is blind. RUNBOOK → Datastores → DatastoreExporterDown.'
+      - eval_time: 12m
+        alertname: DatastoreExporterDown
+        exp_alerts: []
+
+  # A Prometheus that scrapes no datastore at all, as one whose config predates the exporters, stays
+  # quiet: the rule files ship to every Prometheus.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="jcool-api", instance="app:3000"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DatastoreExporterDown
+        exp_alerts: []
+
+  # Connections climb past 80% of max_connections, hold past the 5m hold, then drop.
+  - interval: 1m
+    input_series:
+      - series: 'pg_stat_database_numbackends{job="postgres", instance="order", datid="16384", datname="order"}'
+        values: '10x5 90x10 10x10'
+      - series: 'pg_stat_database_numbackends{job="postgres", instance="order", datid="5", datname="postgres"}'
+        values: '1x25'
+      - series: 'pg_settings_max_connections{job="postgres", instance="order", server="order-postgres:5432"}'
+        values: '100x25'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PostgresConnectionsNearMax
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: PostgresConnectionsNearMax
+        exp_alerts:
+          - exp_labels:
+              instance: order
+              severity: page
+            exp_annotations:
+              summary: 'Postgres order is above 80% of max_connections'
+              description: '91% of max_connections are in use on order. Past the limit Postgres refuses new connections, and a pool that cannot open one queues its queries until they time out. RUNBOOK → Datastores → PostgresConnectionsNearMax.'
+      - eval_time: 20m
+        alertname: PostgresConnectionsNearMax
+        exp_alerts: []
+
+  # Two backends wait on a held row for 20 minutes, then the holder lets go.
+  - interval: 1m
+    input_series:
+      - series: 'pg_lock_waits_waiting{job="postgres", instance="inventory", datname="inventory", server="inventory-postgres:5432"}'
+        values: '0x2 2x19 0x20'
+      - series: 'pg_lock_waits_waiting{job="postgres", instance="inventory", datname="postgres", server="inventory-postgres:5432"}'
+        values: '0x41'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PostgresLockWaitsHigh
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: PostgresLockWaitsHigh
+        exp_alerts:
+          - exp_labels:
+              instance: inventory
+              severity: ticket
+            exp_annotations:
+              summary: 'Backends keep waiting on locks in inventory'
+              description: 'Every 5-minute window for 10 minutes saw a backend of inventory waiting on a lock, up to 2 at once in the last one. A session holds a lock it does not release, or writers queue on one hot row. RUNBOOK → Datastores → PostgresLockWaitsHigh.'
+      - eval_time: 30m
+        alertname: PostgresLockWaitsHigh
+        exp_alerts: []
+
+  # A single scrape that catches a waiter is contention, not a stuck lock.
+  - interval: 1m
+    input_series:
+      - series: 'pg_lock_waits_waiting{job="postgres", instance="inventory", datname="inventory", server="inventory-postgres:5432"}'
+        values: '0x2 3 0x30'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: PostgresLockWaitsHigh
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: PostgresLockWaitsHigh
+        exp_alerts: []
+
+  # A session sits idle in its transaction past a minute, then ends it. An active one does not count.
+  - interval: 1m
+    input_series:
+      - series: 'pg_stat_activity_max_tx_duration{job="postgres", instance="order", datname="order", state="idle in transaction", application_name="", backend_type="", usename="", wait_event="", wait_event_type=""}'
+        values: '0x3 30 90 150 210 270 330 0x10'
+      - series: 'pg_stat_activity_max_tx_duration{job="postgres", instance="order", datname="order", state="active", application_name="", backend_type="", usename="", wait_event="", wait_event_type=""}'
+        values: '500x19'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PostgresIdleInTransaction
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: PostgresIdleInTransaction
+        exp_alerts:
+          - exp_labels:
+              instance: order
+              severity: ticket
+            exp_annotations:
+              summary: 'A transaction in order has sat idle for over a minute'
+              description: 'The oldest transaction left idle in order began 3m 30s ago. It keeps its locks and its snapshot, so writers on the same rows wait and vacuum cannot clean behind it. RUNBOOK → Datastores → PostgresIdleInTransaction.'
+      - eval_time: 12m
+        alertname: PostgresIdleInTransaction
+        exp_alerts: []
+
+  # A transaction whose statement failed sits in the aborted variant of the state; it counts too.
+  - interval: 1m
+    input_series:
+      - series: 'pg_stat_activity_max_tx_duration{job="postgres", instance="order", datname="order", state="idle in transaction (aborted)", application_name="", backend_type="", usename="", wait_event="", wait_event_type=""}'
+        values: '120x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: PostgresIdleInTransaction
+        exp_alerts:
+          - exp_labels:
+              instance: order
+              severity: ticket
+            exp_annotations:
+              summary: 'A transaction in order has sat idle for over a minute'
+              description: 'The oldest transaction left idle in order began 2m 0s ago. It keeps its locks and its snapshot, so writers on the same rows wait and vacuum cannot clean behind it. RUNBOOK → Datastores → PostgresIdleInTransaction.'
+
+  # Postgres breaks one deadlock; the alert holds for the 15-minute window, then clears.
+  - interval: 1m
+    input_series:
+      - series: 'pg_stat_database_deadlocks{job="postgres", instance="order", datid="16384", datname="order"}'
+        values: '0x5 1x25'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: PostgresDeadlocks
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PostgresDeadlocks
+        exp_alerts:
+          - exp_labels:
+              instance: order
+              severity: ticket
+            exp_annotations:
+              summary: 'Postgres order broke a deadlock'
+              description: 'Postgres aborted at least one transaction in order in the last 15 minutes to break a deadlock, and the request behind it failed. RUNBOOK → Datastores → PostgresDeadlocks.'
+      - eval_time: 24m
+        alertname: PostgresDeadlocks
+        exp_alerts: []

@@ -40,10 +40,10 @@ Full stack in-network, behind the gateway as on Railway: `docker compose up -d -
 The local stack is profile-gated and binds to loopback only:
 
 ```bash
-docker compose --profile observability up -d   # Collector + Prometheus + Grafana + Jaeger
+docker compose --profile observability up -d   # Collector + Prometheus + Grafana + Jaeger + datastore exporters
 ```
 
-Prometheus <http://localhost:9090> · Grafana <http://localhost:3001> · Jaeger <http://localhost:16686>. Scraping the app locally needs `infra/prometheus/secrets/metrics-token` to match `METRICS_TOKEN` (gitignored; only the `.example` is committed), and `pnpm alerts:*` needs `promtool` on `PATH` — it is not an npm dependency, CI installs it from the pinned Prometheus release. What is wired and what runs on Railway: [engineering-highlights.md → Observability](./engineering-highlights.md#observability).
+Prometheus <http://localhost:9090> · Grafana <http://localhost:3001> · Jaeger <http://localhost:16686>. Every Postgres and the Redis are scraped from the server side through `postgres-exporter` and `redis-exporter` (unpublished, multi-target), drawn on Grafana's "JCool — Datastores" dashboard, and alerted on by `infra/prometheus/rules/datastores.yml`. Every compose Postgres preloads `pg_stat_statements` with utility statements left out, and the one-shot `pg-monitor-init` creates the `metrics` role (`pg_monitor` only, `PG_METRICS_PASSWORD`) and the extension on each server on every `up`; the user-service's Postgres is covered only when its profile is up too. Redis runs with `maxmemory` `REDIS_MAXMEMORY` (default `512mb`) and `noeviction`, and every Postgres with `max_connections` `PG_MAX_CONNECTIONS` (default `100`). What each datastore alert means: [RUNBOOK → Datastores](../RUNBOOK.md#datastores). Scraping the app locally needs `infra/prometheus/secrets/metrics-token` to match `METRICS_TOKEN` (gitignored; only the `.example` is committed), and `pnpm alerts:*` needs `promtool` on `PATH` — it is not an npm dependency, CI installs it from the pinned Prometheus release. What is wired and what runs on Railway: [engineering-highlights.md → Observability](./engineering-highlights.md#observability).
 
 ## Tests
 

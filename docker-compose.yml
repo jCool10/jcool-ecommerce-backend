@@ -9,11 +9,28 @@
 
 name: jcool-ecommerce
 
+# Every Postgres runs with pg_stat_statements loaded, so postgres-exporter can read it. Utility
+# statements are kept out: their text is stored verbatim, so an ALTER ROLE … PASSWORD would reach
+# Prometheus as a label.
+x-postgres-command: &postgres-command
+  - postgres
+  - -c
+  - shared_preload_libraries=pg_stat_statements
+  - -c
+  - pg_stat_statements.track=top
+  - -c
+  - pg_stat_statements.track_utility=off
+  - -c
+  - track_io_timing=on
+  - -c
+  - max_connections=${PG_MAX_CONNECTIONS:-100}
+
 services:
   postgres:
     image: postgres:16-alpine
     container_name: jcool-postgres
     restart: unless-stopped
+    command: *postgres-command
     ports:
       - "${POSTGRES_HOST_PORT:-5433}:5432"
     environment:
@@ -34,9 +51,9 @@ services:
     image: redis:7-alpine
     container_name: jcool-redis
     restart: unless-stopped
-    # The api and the user-service refuse to boot without AOF: session epochs and the denylist must
-    # survive a restart.
-    command: ["redis-server", "--appendonly", "yes"]
+    # The api and the user-service refuse to boot without AOF and noeviction: session epochs and the
+    # denylist must survive a restart and never be evicted.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "${REDIS_MAXMEMORY:-512mb}", "--maxmemory-policy", "noeviction"]
     ports:
       - "${REDIS_HOST_PORT:-6380}:6379"
     volumes:
@@ -283,6 +300,7 @@ services:
     image: postgres:16-alpine
     container_name: jcool-temporal-postgres
     restart: unless-stopped
+    command: *postgres-command
     environment:
       POSTGRES_USER: temporal
       POSTGRES_PASSWORD: ${TEMPORAL_POSTGRES_PASSWORD:-temporal}
@@ -352,6 +370,7 @@ services:
     container_name: jcool-user-postgres
     profiles: [user-service]
     restart: unless-stopped
+    command: *postgres-command
     ports:
       - "127.0.0.1:${USER_POSTGRES_HOST_PORT:-5434}:5432"
     environment:
@@ -436,6 +455,7 @@ services:
     image: postgres:16-alpine
     container_name: jcool-inventory-postgres
     restart: unless-stopped
+    command: *postgres-command
     ports:
       - "127.0.0.1:${INVENTORY_POSTGRES_HOST_PORT:-5435}:5432"
     environment:
@@ -523,6 +543,7 @@ services:
     image: postgres:16-alpine
     container_name: jcool-payment-postgres
     restart: unless-stopped
+    command: *postgres-command
     ports:
       - "127.0.0.1:${PAYMENT_POSTGRES_HOST_PORT:-5436}:5432"
     environment:
@@ -608,6 +629,7 @@ services:
     image: postgres:16-alpine
     container_name: jcool-order-postgres
     restart: unless-stopped
+    command: *postgres-command
     ports:
       - "127.0.0.1:${ORDER_POSTGRES_HOST_PORT:-5437}:5432"
     environment:
@@ -764,6 +786,74 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:16686:16686" # Jaeger UI
+    networks:
+      - jcool-net
+
+  # One-shot, rerun on every `up`: the `metrics` role (pg_monitor only) and pg_stat_statements in
+  # each database postgres-exporter probes. A server that is not up, as the user-service's outside
+  # its profile, is skipped.
+  pg-monitor-init:
+    image: postgres:16-alpine
+    container_name: jcool-pg-monitor-init
+    profiles: [observability]
+    entrypoint: ['/bin/sh', '/init-monitoring.sh']
+    environment:
+      PG_METRICS_PASSWORD: ${PG_METRICS_PASSWORD:-jcool-local-metrics-pw-not-secret}
+      PG_MONITOR_TARGETS: >-
+        postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+        postgresql://users:${USER_POSTGRES_PASSWORD:-users}@user-postgres:5432/users
+        postgresql://inventory:${INVENTORY_POSTGRES_PASSWORD:-inventory}@inventory-postgres:5432/inventory
+        postgresql://payment:${PAYMENT_POSTGRES_PASSWORD:-payment}@payment-postgres:5432/payment
+        postgresql://order:${ORDER_POSTGRES_PASSWORD:-order}@order-postgres:5432/order
+        postgresql://temporal:${TEMPORAL_POSTGRES_PASSWORD:-temporal}@temporal-postgres:5432/temporal
+    volumes:
+      - ./infra/postgres-exporter/init-monitoring.sh:/init-monitoring.sh:ro
+      - ./infra/postgres-exporter/init-monitoring.sql:/init-monitoring.sql:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      inventory-postgres:
+        condition: service_healthy
+      payment-postgres:
+        condition: service_healthy
+      order-postgres:
+        condition: service_healthy
+      temporal-postgres:
+        condition: service_healthy
+      # Waited for only when its profile is up too.
+      user-postgres:
+        condition: service_healthy
+        required: false
+    networks:
+      - jcool-net
+
+  # Multi-target: Prometheus names the database per scrape (/probe?target=…&auth_module=metrics).
+  # Unpublished; only Prometheus reads it.
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    container_name: jcool-postgres-exporter
+    profiles: [observability]
+    restart: unless-stopped
+    entrypoint: ['/bin/sh', '/etc/postgres-exporter/entrypoint.sh']
+    environment:
+      PG_METRICS_PASSWORD: ${PG_METRICS_PASSWORD:-jcool-local-metrics-pw-not-secret}
+    volumes:
+      - ./infra/postgres-exporter:/etc/postgres-exporter:ro
+    depends_on:
+      pg-monitor-init:
+        condition: service_completed_successfully
+    networks:
+      - jcool-net
+
+  # Multi-target as well (/scrape?target=redis://…). An empty REDIS_ADDR keeps its own /metrics to
+  # exporter internals instead of a probe of localhost.
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.99.0
+    container_name: jcool-redis-exporter
+    profiles: [observability]
+    restart: unless-stopped
+    environment:
+      REDIS_ADDR: ""
     networks:
       - jcool-net
 

@@ -1,0 +1,11 @@
+# One auth module for every database: each server has its own `metrics` role with the same password,
+# created by init-monitoring.sql. The exporter has no env expansion, so entrypoint.sh renders the
+# placeholder before it starts.
+auth_modules:
+  metrics:
+    type: userpass
+    userpass:
+      username: metrics
+      password: '__PG_METRICS_PASSWORD__'
+    options:
+      sslmode: disable

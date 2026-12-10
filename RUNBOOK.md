@@ -45,6 +45,18 @@ Conventions used below:
     - [Lower the ratio, or turn export off](#lower-the-ratio-or-turn-export-off)
     - [Rotate the token](#rotate-the-token)
     - [When export fails](#when-export-fails)
+  - [Datastores](#datastores)
+    - [Datastore alerts](#datastore-alerts)
+      - [RedisMemoryHigh](#redismemoryhigh)
+      - [RedisMaxmemoryUnset](#redismaxmemoryunset)
+      - [RedisDown](#redisdown)
+      - [RedisRejectedConnections](#redisrejectedconnections)
+      - [PostgresDown](#postgresdown)
+      - [PostgresConnectionsNearMax](#postgresconnectionsnearmax)
+      - [PostgresLockWaitsHigh](#postgreslockwaitshigh)
+      - [PostgresIdleInTransaction](#postgresidleintransaction)
+      - [PostgresDeadlocks](#postgresdeadlocks)
+      - [DatastoreExporterDown](#datastoreexporterdown)
   - [Deploy Elasticsearch](#deploy-elasticsearch)
     - [First release](#first-release)
     - [Roll back](#roll-back)
@@ -768,6 +780,132 @@ Create a second token, set the new header value on the api in the dashboard, the
 A request or a boot never waits on the backend, and a shutdown waits at most 3 seconds for the last flush. Each failed batch prints one line to stderr, which Railway's log explorer shows, and its spans are dropped once the exporter's retries run out: `"name":"OTLPExporterError","message":"Unauthorized","code":"401"` is a wrong or revoked token, a connection error such as `"code":"ECONNREFUSED"` a wrong endpoint or a backend outage.
 
 A new attribute source (an instrumentation, a span attribute set in code) is checked against the scrubber's rules before it ships: its unit spec is `scrubbing-span-exporter.spec.ts`, and `trace-export-scrubbing.e2e-spec.ts` decodes what would be sent.
+
+---
+
+## Datastores
+
+Prometheus reads every Postgres and every Redis from the server side through two multi-target exporters. `postgres-exporter` answers `/probe?target=<host:port/database>&auth_module=metrics`, signed in as the `metrics` role, and `redis-exporter` answers `/scrape?target=redis://<host>:6379`. On job `postgres` the `instance` label is the database name (`jcool_ecommerce`, `users`, `inventory`, `payment`, `order`, `temporal`); on job `redis` it is the Redis host. The exporters' own process metrics are jobs `postgres-exporter` and `redis-exporter`. Grafana's "JCool — Datastores" dashboard draws them.
+
+Locally all of it is in the `observability` profile. Every compose Postgres preloads `pg_stat_statements`, and the one-shot `pg-monitor-init` creates, on each server, the `metrics` role (`pg_monitor` only, password `PG_METRICS_PASSWORD`) and the extension. It runs on every `up` and is idempotent; a database that shows no `pg_stat_statements_*` series needs only a rerun:
+
+```bash
+# local
+docker compose --profile observability run --rm --no-deps pg-monitor-init
+```
+
+The user-service's Postgres runs only under `--profile user-service`. Without it, `pg-monitor-init` skips that server, `users` reads `pg_up 0`, and `PostgresDown{instance="users"}` fires.
+
+### Datastore alerts
+
+The rules are in `infra/prometheus/rules/datastores.yml`, with their tests in `infra/prometheus/tests/datastores.test.yml`; read the firing ones as for [the saga's](#its-alerts). The SQL below runs as a superuser on the database the alert's `instance` names, locally `docker exec -it jcool-<service>-postgres psql -U <user> <database>` (the api's is `jcool-postgres`); the Redis commands run in `docker exec -it jcool-redis redis-cli`.
+
+#### RedisMemoryHigh
+
+Redis has held more than 80% of `maxmemory` for 5 minutes. It runs `noeviction` ([Redis durability](#redis-durability)), so at 100% it refuses every write: the throttler answers 500 on every request, the outbox relays cannot enqueue, and a logout cannot be recorded. Find what holds the memory:
+
+```sh
+INFO memory        # used_memory_human, maxmemory_human, mem_fragmentation_ratio
+INFO keyspace
+--bigkeys          # run as `redis-cli --bigkeys`; it samples, so it is safe on a live instance
+```
+
+- **One queue's keys are the biggest.** Jobs are piling up behind a consumer that is not draining ([MessagingQueueConsumerLagging](#messagingqueueconsumerlagging)); the memory comes back as the queue drains.
+- **Growth that follows traffic.** Raise `maxmemory` (locally `REDIS_MAXMEMORY`, then recreate the container). Never change the policy away from `noeviction`.
+
+#### RedisMaxmemoryUnset
+
+`maxmemory` has been 0 for 10 minutes: Redis grows until its container's memory limit kills it, and `RedisMemoryHigh` has nothing to divide by. `CONFIG SET maxmemory <bytes>` fixes the running instance; put it in the start command too so a restart keeps it (locally `REDIS_MAXMEMORY`, default `512mb`).
+
+#### RedisDown
+
+`redis_up` has been 0 for a minute, or the scrape through a running exporter timed out. Every service's `/health/ready` checks Redis and answers 503; the BullMQ workers and the outbox relays stop; and every authenticated request fails, since each one reads the token denylist and the session epoch from it. Read why from the target page (`lastError`) and from Redis itself:
+
+```bash
+# local
+docker compose ps redis
+docker compose logs --tail 50 redis
+```
+
+A Redis that restarted reloads its AOF before it answers, so a large AOF makes the gap longer; the services reconnect on their own.
+
+#### RedisRejectedConnections
+
+`rejected_connections` rose in the last 5 minutes: Redis reached `maxclients` and refused new connections. A service that opens a connection per request instead of reusing one is the usual cause:
+
+```sh
+INFO clients                                    # connected_clients against maxclients
+CLIENT LIST                                     # group by addr to find the service holding most of them
+```
+
+Restarting that service releases its connections; the fix is in its client setup.
+
+#### PostgresDown
+
+`pg_up` has been 0 for a minute, or the scrape through a running exporter timed out. The target's `lastError` and the exporter's logs (`docker compose logs --tail 50 postgres-exporter`) tell the cases apart:
+
+- **`password authentication failed for user "metrics"`.** The database is fine and only the probe fails. Postgres says this both when the role is missing, as on a server whose volume was created after `pg-monitor-init` last ran (the user-service's, brought up under its profile alone), and when `PG_METRICS_PASSWORD` differs between the exporter and the role. Rerun `pg-monitor-init` with the exporter's value.
+- **Connection refused, or no such host.** The server is down; its container's logs say why. Locally, `users` is down whenever the `user-service` profile is off.
+- **A timeout.** The server accepts connections but does not answer; look for a saturated server in `pg_stat_activity` from a superuser session.
+
+#### PostgresConnectionsNearMax
+
+More than 80% of `max_connections` has been in use for 5 minutes, counted over every database on the server. Each process opens at most `DB_POOL_MAX` connections, so the server's total is the sum over the processes that use it, plus migrations and the exporter. Who holds them:
+
+```sql
+SELECT datname, usename, application_name, state, count(*)
+FROM pg_stat_activity
+WHERE backend_type = 'client backend'
+GROUP BY 1, 2, 3, 4
+ORDER BY 5 DESC;
+```
+
+- **Mostly `idle`.** The pools are larger than the load needs, or more processes share the server than its limit was sized for: lower `DB_POOL_MAX`, or raise `max_connections` (locally `PG_MAX_CONNECTIONS`, which needs a restart).
+- **Mostly `idle in transaction`.** [PostgresIdleInTransaction](#postgresidleintransaction).
+- **Mostly `active`.** The database itself is the bottleneck; the dashboard's top statements name the queries.
+
+#### PostgresLockWaitsHigh
+
+Every 5-minute window for 10 minutes saw at least one backend waiting on a lock. Who blocks whom:
+
+```sql
+SELECT pid, state, now() - xact_start AS xact_age, pg_blocking_pids(pid) AS blocked_by, left(query, 120) AS query
+FROM pg_stat_activity
+WHERE wait_event_type = 'Lock'
+   OR pid IN (SELECT unnest(pg_blocking_pids(pid)) FROM pg_stat_activity)
+ORDER BY xact_start;
+```
+
+- **A blocker that is `idle in transaction`.** A session holds its locks without working; `SELECT pg_terminate_backend(<pid>)` rolls it back and frees the waiters.
+- **Many waiters on stock rows during a burst.** Checkouts for one SKU queue on its row under `INVENTORY_LOCK_STRATEGY=pessimistic`; this clears when the burst does.
+
+#### PostgresIdleInTransaction
+
+A transaction has sat `idle in transaction` for more than 60 seconds. It keeps its row locks, so writers on the same rows wait behind it, and vacuum cannot remove rows it might still see. The last statement it ran locates the code or the operator:
+
+```sql
+SELECT pid, usename, application_name, now() - xact_start AS xact_age, left(query, 120) AS last_query
+FROM pg_stat_activity
+WHERE state LIKE 'idle in transaction%'
+ORDER BY xact_start;
+```
+
+A `psql` session left open is the usual cause. `SELECT pg_terminate_backend(<pid>)` rolls it back.
+
+#### PostgresDeadlocks
+
+Postgres found a deadlock in the last 15 minutes and aborted one of its transactions; the request behind that transaction failed. The server log names both statements:
+
+```bash
+# local
+docker compose logs <postgres service> | grep -A6 'deadlock detected'
+```
+
+Two code paths take the same row locks in different orders. Make them lock in one order, such as by id.
+
+#### DatastoreExporterDown
+
+Prometheus has not scraped `postgres-exporter` or `redis-exporter` for 5 minutes, or one of the four datastore jobs (`postgres`, `redis` and the two exporters' own) is missing from the scrape config while its partner is there. Every datastore alert that reads the job is blind meanwhile, and `PostgresDown` and `RedisDown` stay quiet on purpose while their exporter is down. A Prometheus that scrapes none of the four, as one whose config predates the exporters, stays quiet too. Locally, `docker compose --profile observability ps postgres-exporter redis-exporter` and their logs say why one is not answering.
 
 ---
 
@@ -1601,7 +1739,7 @@ Then check in its container (`railway ssh --service prometheus`) that the rules 
 
 ```sh
 # container (prometheus)
-wget -qO- localhost:9090/api/v1/rules | grep -o '"file":"[^"]*"' | sort -u          # the seven files under rules/
+wget -qO- localhost:9090/api/v1/rules | grep -o '"file":"[^"]*"' | sort -u          # the eight files under rules/
 wget -qO- 'localhost:9090/api/v1/query?query=checkout_saga_engine_up'                # one series, job jcool-order, value 1
 wget -qO- 'localhost:9090/api/v1/query?query=up'                                     # jcool-api, jcool-order, jcool-inventory and jcool-payment all 1
 ```
@@ -1911,9 +2049,9 @@ To turn AOF on, do it live first, then make it permanent:
 
 Doing it in this order matters: a Redis that restarts with AOF newly enabled and no AOF file on disk can come up empty instead of loading its RDB snapshot.
 
-`noeviction` means a full Redis refuses writes. The catalog cache already reads through to Postgres when a `SET` fails, but the throttler writes on every request and answers 500 when it cannot. Keep `used_memory` under 80% of `maxmemory` and alert on it.
+`noeviction` means a full Redis refuses writes. The catalog cache already reads through to Postgres when a `SET` fails, but the throttler writes on every request and answers 500 when it cannot. Keep `used_memory` under 80% of `maxmemory`: [RedisMemoryHigh](#redismemoryhigh) fires above it.
 
-Locally, `docker-compose.yml` starts Redis with `--appendonly yes`. If the `redisdata` volume holds something you want to keep, run `docker exec jcool-redis redis-cli CONFIG SET appendonly yes` before recreating the container.
+Locally, `docker-compose.yml` starts Redis with `--appendonly yes --maxmemory ${REDIS_MAXMEMORY:-512mb} --maxmemory-policy noeviction`. If the `redisdata` volume holds something you want to keep, run `docker exec jcool-redis redis-cli CONFIG SET appendonly yes` before recreating the container.
 
 ### Change a user's role
 
