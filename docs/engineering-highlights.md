@@ -90,11 +90,7 @@ sequenceDiagram
 
 ## Measured performance
 
-Numbers below are from k6 against the **live Railway deployment**, not a local run and not a projection. Reproduce with:
-
-```bash
-BASE_URL=https://jcool-ecommerce.up.railway.app PROFILE=steady pnpm load:public-read
-```
+The first three sets of numbers below are from k6 against the **live Railway deployment**, not a local run and not a projection; the [local controlled rig](#local-controlled-rig) after them is where a bottleneck can be attributed. The live runs use an anonymous read profile (health, catalog list, product detail) from one client against `https://jcool-ecommerce.up.railway.app`. The k6 harness itself is kept out of the repository.
 
 **Read this before reading the numbers.** They are client-side timings taken from a single machine in Vietnam against a deployment in another region, so **the round trip dominates every figure**. The measured TCP connect time is **≈90 ms**, and `GET /health/live` — which touches no database, no cache, and no authentication — still costs **≈305 ms**. That ~305 ms is the floor of the path, not the cost of the application. What the application costs is the *gap above that floor*, and the whole point of the table is that there barely is one.
 
@@ -126,9 +122,71 @@ Achieved **≈81 req/s**; the remaining **28 % answered `429`** and one request 
 
 Those `429`s are also where the `TRUST_PROXY` gap in [Known limits](./system-architecture.md#known-limits) showed itself: k6 reuses connections, so many requests share one proxy peer address and *do* trip the 100/60 s tier — while a client opening a fresh connection per request never does. Same offered load, opposite outcome, decided by connection reuse rather than by who is calling.
 
-**The ceiling here is not attributed.** It could be the single Railway container, the platform edge, the client, or the WAN path, and a single-client run from one continent away cannot tell them apart. Calling ~81 req/s "the application's capacity" would be dishonest. The experiments that *can* attribute a bottleneck run against the local stack, where Prometheus is scrapable and the `route:http_request_duration_seconds:p99` recording rules are authoritative — see [`test/load/`](../test/load) and `load:breakpoint` / `load:cache-stampede` / `load:sku-contention`.
+**The ceiling here is not attributed.** It could be the single Railway container, the platform edge, the client, or the WAN path, and a single-client run from one continent away cannot tell them apart. Calling ~81 req/s "the application's capacity" would be dishonest. The experiments that *can* attribute a bottleneck run against the local stack, where Prometheus is scrapable and the `route:http_request_duration_seconds:p99` recording rules are authoritative — see [Local controlled rig](#local-controlled-rig).
 
 > At the time of this run `/metrics` answered `404` on the deployment (no `METRICS_TOKEN` was configured), so no server-side latency, cache-hit or pool figures were available to corroborate these client-side numbers. Prometheus on Railway now scrapes it with the api's token.
+
+### Local controlled rig
+
+The same stack on one machine, with every container's CPU and memory capped so that a run can name the layer that gave out. The harness (k6 scripts, the compose overlay with the caps, and the analyzer that reads each run back from Prometheus into a step table, `R_sustain`, `R_knee` and the saturated layer) is local tooling and not part of the repository; each run kept its k6 summary, the applied limits, `docker info` and the commit beside its report.
+
+**Rig.** Apple M4 (10 cores, 16 GB), macOS 26.6.2, OrbStack 7.2.12 with its VM left at 10 CPUs and 7.8 GiB, k6 2.1.0 on the host. A compose overlay caps the stack at 6.00 CPUs, shared by each container's measured demand, and pins what a run depends on: the api's `HTTP_MAX_IN_FLIGHT=48`, `DB_POOL_MAX=10` per service, the IP throttle off, a 2-hour access token (the 5-minute default expires mid-run) and the inventory lock strategy. Measured on the application code of `adec28e` plus the connection-pool gauges committed with these numbers.
+
+| Container | CPUs | Memory |
+| --- | ---: | ---: |
+| app (the api) | 1.00 | 512 MiB |
+| order-service | 0.75 | 512 MiB |
+| gateway (Caddy) | 0.40 | 128 MiB |
+| postgres (the api's) | 0.40 | 512 MiB |
+| user-service | 0.40 | 384 MiB |
+| temporal | 0.40 | 768 MiB |
+| inventory-service | 0.35 | 256 MiB |
+| id-service | 0.30 | 128 MiB |
+| order-postgres | 0.30 | 256 MiB |
+| redis | 0.25 | 640 MiB |
+| temporal-postgres | 0.25 | 384 MiB |
+| inventory-postgres | 0.20 | 256 MiB |
+| the other 12: payment, the user and id stores, search, object storage, mail, observability | 1.00 | |
+
+**Method.** A breakpoint run offers an open-model arrival rate in five-minute steps. A step meets the objective when under 0.1% of its requests end `5xx` or shed and under 1% take longer than 250 ms; `R_sustain` is the top of the unbroken run of such steps from the bottom, and `R_knee` the first step where p99 passes twice `R_sustain`'s or served throughput stops following the offered rate. The saturated layer is whatever sat at 85% of its limit or more at the knee: CPU against its cap, a pool's checked-out connections, the api's in-flight slots. Every run is done twice, and a pair agrees when it serves within 10% at the same level. Every run that places orders starts from a reset that terminates the open sagas, clears the in-flight orders and stock holds, and restarts Temporal: without the restart Temporal's memory carried over from run to run until it was OOM-killed mid-arm.
+
+| Profile | `R_sustain` | `R_knee` | Saturated layer | Runs |
+| --- | --- | --- | --- | --- |
+| read (catalog list and detail) | 800 req/s, p99 6–7 ms | 1600 (p99) | the api's in-flight limit, full from 800 on, with the api at 37–64% of its CPU | 800, 1200, 800 |
+| mixed (browse, cart, checkout, order reads) | 400 offered, 480 req/s served, p99 87 ms | 800 (p99) | the api's in-flight limit from 400, its DB pool from 600 (up to 33 waiters), the api's CPU at 97% at 800 | 400, none |
+
+The read profile's boundary sits on its error budget: at 1200 the shed and `5xx` share was 0.08–0.14% against the 0.1% objective, so one run of three held 1200. The api sheds before it runs out of CPU. The mixed pair disagrees only on its first step. Each account places its three allowed orders in the first minute, 900 checkouts at about 15 a second, which is the saga's ceiling: in one run the burst cleared, in the other it broke the first step's objective (1.1% `5xx`, a client p99 of 9.6 s). From the second step up the two runs agree: 478 and 480 req/s served at 400, p99 88 and 87 ms.
+
+**Stock contention.** One SKU, 200 buyers, a fixed checkout rate for five minutes, each arm twice, the two lock strategies interleaved. In `c1` the stock never runs out and the 3-order cap ends each buyer at 3 orders (600 in all); in `c2` the stock is 500, so after it is gone every checkout still runs a saga whose Try is refused.
+
+| Mode · rate | Strategy | Placed | Checkouts answered `503` | `POST /orders` p99 | temporal-postgres CPU | Pair |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| c1 · 5/s | pessimistic | 600 | 0.8% / 0.0% | 246 / 218 ms | 12% / 14% | 0.3% |
+| c1 · 5/s | optimistic | 600 | 0.0% / 0.0% | 704 / 145 ms | 27% / 14% | 0.1% |
+| c1 · 10/s | pessimistic | 600 | 0.0% / 4.9% | 138 / 1528 ms | 10% / 14% | 1.1% |
+| c1 · 10/s | optimistic | 600 / 597 | 0.0% / 76.4% | 850 ms / ≥ 2.5 s | 12% / 94% | **67.6%** |
+| c1 · 20/s | pessimistic | 598 / 600 | 56.6% / 42.6% | ≥ 2.5 s | 37% / 47% | 8.0% |
+| c1 · 20/s | optimistic | 407 / 600 | 88.4% / 17.2% | ≥ 2.5 s | 92% / 18% | **91.9%** |
+| c2 · 5/s | pessimistic | 500 | 0.0% / 1.2% | 354 ms / ≥ 2.5 s | 26% / 28% | 0.8% |
+| c2 · 5/s | optimistic | 500 | 0.2% / 0.2% | 1920 / 1806 ms | 30% / 31% | 0.1% |
+| c2 · 10/s | pessimistic | 500 | 0.0% / 0.6% | 249 / 1860 ms | 39% / 38% | 0.7% |
+| c2 · 10/s | optimistic | 500 | 0.6% / 0.4% | 1279 / 1896 ms | 36% / 36% | 0.1% |
+| c2 · 20/s | pessimistic | 500 | 0.8% / 4.8% | ≥ 2.5 s | 62% / 76% | 2.3% |
+| c2 · 20/s | optimistic | 500 | 11.1% / 18.2% | ≥ 2.5 s | 92% / 93% | 3.8% |
+
+Each cell is run 1 / run 2; the p99 is the server-side route p99, whose top histogram bucket is 2.5 s. `c2` never sold past its stock: 500 held, 500 placed, in every arm.
+
+The lock strategy is not where checkout runs out. No arm ever had a lock waiter in the inventory database, the inventory-service peaked at 17% of its CPU and its Postgres at 8%, and the Try's p99 stayed between 15 and 111 ms. The saga's store gives out first: temporal-postgres, at its 0.25 CPU, holds `c2` at 10/s at under 40%, and at 20/s it reaches 62–76% under the pessimistic lock and 92–93% under the optimistic one, where 11–18% of checkouts end `503`. That gap is the one difference between the strategies the rig shows.
+
+`c1` at 10 and 20/s is bistable, which is why the two pairs in bold disagree. The 600 orders arrive in about the first minute, each with its saga. If temporal-postgres keeps up, the rest of the run is cheap cap refusals. If it does not, it stays at its CPU limit to the end: a checkout that gets no answer in time ends `REJECTED`, which frees its place under the cap, so the buyer's next attempt starts another saga. After a run that held, the reset finds 600 orders to clear; after the four that collapsed (both pessimistic runs at 20/s, one optimistic run at each rate) it found 1,045 to 3,513. Under overload a failed checkout adds a saga instead of shedding one.
+
+**Registration** is bound by argon2. user-service sits at 100% of its 0.4 CPU from 4 concurrent registrations, so more VUs only queue. 20% of the attempts reuse an email.
+
+| VUs | Registrations/s | Client p50 · p95 | `5xx` | Pair |
+| ---: | ---: | --- | ---: | ---: |
+| 4 | 8.0 / 7.9 | 489 · 906 ms / 491 · 991 ms | 0 | 1.6% |
+| 8 | 7.1 / 6.7 | 1103 · 1797 ms / 1195 · 1997 ms | 0 | 3.7% |
+| 16 | 6.7 / 6.8 | 2304 · 3400 ms / 2221 · 3500 ms | 1 / 5 | 0.7% |
 
 ## Security
 

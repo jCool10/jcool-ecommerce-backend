@@ -428,6 +428,8 @@ services:
       INTERNAL_CALLER_TOKEN_INVENTORY_SERVICE: local-inventory-caller-token-not-a-secret-00
       # The order-service's USER_SERVICE_TOKEN below: session epochs and the order.paid mail's summary.
       INTERNAL_CALLER_TOKEN_ORDER_SERVICE: local-order-to-user-token-not-a-secret-00000
+      # Taken from .env, like the app's, so infra/prometheus/secrets/metrics-token matches both.
+      METRICS_TOKEN:
     depends_on:
       user-migrate:
         condition: service_completed_successfully

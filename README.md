@@ -148,6 +148,8 @@ k6 against the live deployment, from a single client in Vietnam. The round trip 
 
 A cached catalog read sits within about 1.5 ms of the floor, and a 32× rise in load left every median within about 5 ms. At 150 req/s offered, the deployment served about 81 req/s and shed the rest as `429` with flat latency; that ceiling is not attributed to any one component. Method, caveats and the saturation run: [engineering-highlights.md](./docs/engineering-highlights.md#measured-performance).
 
+On a local rig with every container capped (6 CPUs in all), the api sustains 800 catalog reads a second at a 6 ms p99 and sheds past its 48 in-flight slots, and checkout runs out in the saga's Postgres long before the inventory lock contends. [Local controlled rig](./docs/engineering-highlights.md#local-controlled-rig) has the numbers and their saturated layers.
+
 ## Known limits
 
 Stated plainly, because a reviewer will find them anyway. The reasoning behind each is in [system-architecture.md](./docs/system-architecture.md#known-limits).

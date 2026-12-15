@@ -1,4 +1,4 @@
-import { type DynamicModule, Inject, Module, OnApplicationShutdown } from '@nestjs/common';
+import { type DynamicModule, Inject, Module, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { ClsService } from 'nestjs-cls';
@@ -7,9 +7,10 @@ import { Pool } from 'pg';
 import { createDbQueryCounterLogger } from '../observability';
 import { toError } from '@jcool/kernel';
 import { DRIZZLE, PG_POOL, type DrizzleDBOf, type DrizzleSchema } from './drizzle.tokens';
+import { POOL_METRIC_PROVIDERS, bindPoolMetrics, unbindPoolMetrics } from './pool-metrics';
 
 @Module({})
-export class DrizzleModule implements OnApplicationShutdown {
+export class DrizzleModule implements OnModuleInit, OnApplicationShutdown {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
 
   static forRoot<S extends DrizzleSchema>(options: { schema: S }): DynamicModule {
@@ -48,15 +49,21 @@ export class DrizzleModule implements OnApplicationShutdown {
           useFactory: (pool: Pool, cls: ClsService): DrizzleDBOf<S> =>
             drizzle(pool, { schema: options.schema, logger: createDbQueryCounterLogger(cls) }),
         },
+        ...POOL_METRIC_PROVIDERS,
       ],
       exports: [DRIZZLE],
     };
+  }
+
+  onModuleInit(): void {
+    bindPoolMetrics(this.pool);
   }
 
   // onApplicationShutdown (the last hook, after the HTTP server closed) rather than onModuleDestroy
   // (the first): the pool stays alive through the readiness-drain window and until in-flight
   // requests finish, otherwise late requests would 500 at the data layer mid-drain.
   async onApplicationShutdown(): Promise<void> {
+    unbindPoolMetrics(this.pool);
     await this.pool.end();
   }
 }

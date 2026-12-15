@@ -22,9 +22,11 @@ jobs:
     name: Lint · Typecheck · Arch · Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6 # version from package.json `packageManager`
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1; pnpm version from package.json `packageManager`
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24 # satisfies devDep engines (testcontainers/dependency-cruiser need node >=22)
           cache: pnpm
@@ -51,9 +53,11 @@ jobs:
     name: Test (unit · coverage)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -61,6 +65,20 @@ jobs:
       # Coverage, not a bare `test`: same unit run, plus the unit floors declared in vitest.config.mts
       # (domain/application in the apps). The merged unit+e2e floors run in the e2e jobs.
       - run: pnpm turbo run test:cov # unit (Vitest) — fast, hermetic, no Docker; fails under the coverage floor
+
+  # Every action pinned to a commit, no token left in .git/config, no injectable expression. A finding
+  # turns CI red, and so blocks CD, because the deploy job runs these workflows with the Railway token.
+  workflow-lint:
+    name: Workflow lint (zizmor)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          advanced-security: false
 
   # A job, not a workflow-level `paths` filter: CD chains off this workflow, so a red gateway run must
   # live here to block a deploy, and `paths` cannot scope a single job.
@@ -70,9 +88,10 @@ jobs:
     outputs:
       changed: ${{ steps.diff.outputs.changed }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -87,16 +106,18 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # The api-behind-gateway spec needs the api image and a dual-stack network, so it runs in the nightly tier.
+  # The api-behind-gateway spec needs the api image and a dual-stack network, so it runs locally with the other system specs.
   gateway:
     name: Gateway · image and fixture specs
     needs: gateway-changes
     if: needs.gateway-changes.outputs.changed == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -115,7 +136,9 @@ jobs:
     outputs:
       packages: ${{ steps.discover.outputs.packages }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: discover
         run: node scripts/list-e2e-packages.mjs
 
@@ -130,9 +153,11 @@ jobs:
       matrix:
         package: ${{ fromJSON(needs.e2e-suites.outputs.packages) }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -158,7 +183,7 @@ jobs:
           echo "name=coverage-$(echo "$PACKAGE" | tr -d '@' | tr '/' '-')" >> "$GITHUB_OUTPUT"
       # The merged report of main and of a PR are the two sides of a test deletion's proof (scripts/coverage-diff.mjs).
       # Also kept when a floor fails, which is when it is wanted; a run that failed before the merge has none.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: ${{ steps.artifact.outputs.name }}

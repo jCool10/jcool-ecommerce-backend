@@ -102,10 +102,10 @@ Error-severity rules in [`apps/api/.dependency-cruiser.cjs`](../apps/api/.depend
 ### Two inventory lock strategies behind one port
 
 - **Decision:** `StockRepositoryPort` exposes both a pessimistic (`SELECT … FOR UPDATE`) and an optimistic (version CAS, bounded retry) reservation path, picked at runtime by the inventory-service's `INVENTORY_LOCK_STRATEGY`, both inside the Try's own transaction.
-- **Why:** which one wins is a function of contention shape (a hot SKU vs. broad low-contention traffic) — an operational measurement, not an architectural one ([engineering-highlights.md → Concurrency and consistency](./engineering-highlights.md#concurrency-and-consistency), `test/load/` → `load:sku-contention`).
+- **Why:** which one wins is a function of contention shape (a hot SKU vs. broad low-contention traffic) — an operational measurement, not an architectural one ([engineering-highlights.md → Concurrency and consistency](./engineering-highlights.md#concurrency-and-consistency), and the contention runs in [Local controlled rig](./engineering-highlights.md#local-controlled-rig)).
 - **Rejected alternatives:** committing to a single strategy repo-wide (forecloses the measurement); a distributed lock across replicas (unnecessary — both strategies already run inside the caller's own transaction).
 - **Consequences:** the optimistic path's idempotency check is not lock-guarded by itself ([`stock-repository.port.ts`](../apps/inventory-service/src/modules/inventory/application/ports/stock-repository.port.ts)); what makes a repeated Try on one order safe under either strategy is the `reservation_orders` header the Try takes before any stock row.
-- **Revisit when:** `load:sku-contention` shows one strategy dominating every measured shape, making the switch dead weight.
+- **Revisit when:** a stock-contention load test shows one strategy dominating every measured shape, making the switch dead weight.
 
 ### Checkout saga: orchestration on Temporal, TCC on stock and payment
 

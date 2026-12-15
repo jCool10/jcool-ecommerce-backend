@@ -48,9 +48,8 @@ packages/
 │                            #   error tracking, health, throttler, rbac, mail, resilience, retention, identity, interface, internal-api;
 │                            #   one subpath export each
 └── testing/                 # @jcool/testing — test doubles, source-only, dev dependency only
-test/load/  k6/              # k6 mixes
 infra/                       # Prometheus rules + promtool tests, Grafana dashboard, OTel Collector; Railway images for Prometheus, Loki, Grafana, Elasticsearch, etcd, Temporal
-scripts/                     # repo tooling: CI's Railway flip-variable check, rollout wait, perf capture, OpenAPI and doc diagram tooling
+scripts/                     # repo tooling: CI's Railway flip-variable check, rollout wait, OpenAPI and doc diagram tooling
 docs/                        # standards, architecture decisions, deployment
 .railway/railway.ts          # Railway deploy config (infrastructure as code)
 turbo.json  pnpm-workspace.yaml  Dockerfile  docker-compose.yml  .github/workflows/  RUNBOOK.md
@@ -144,7 +143,6 @@ Every service composes its env schema from shared fragments in [`packages/platfo
 | Integration (e2e) | `apps/*/test/integration/*.e2e-spec.ts`; setup/harness in `apps/*/test/setup` (e.g. [`apps/api/test/setup/global-setup.ts`](../apps/api/test/setup/global-setup.ts), [`apps/api/test/setup/test-app.factory.ts`](../apps/api/test/setup/test-app.factory.ts); the order-service's suites run against stubs of the services it calls, [`inventory-service-stub.ts`](../apps/order-service/test/setup/inventory-service-stub.ts), [`payment-service-stub.ts`](../apps/order-service/test/setup/payment-service-stub.ts), [`api-internal-stub.ts`](../apps/order-service/test/setup/api-internal-stub.ts) and [`user-service-stub.ts`](../apps/order-service/test/setup/user-service-stub.ts), and a real Temporal server from [`temporal-server.ts`](../apps/order-service/test/setup/temporal-server.ts)) |
 | Contract cases | [`packages/internal-contracts/src/testing.ts`](../packages/internal-contracts/src/testing.ts): the case tables and HTTP drivers of the internal APIs, run against the real services and the stubs alike |
 | System | `*.system-spec.ts` under `apps/gateway/test/`, `apps/id-service/test/system/` and `apps/order-service/test/system/` — real images on a Docker network, run by `pnpm turbo run test:system --concurrency=1`; the order-service's alone, with a fake Stripe and fault injection, by `pnpm --filter @jcool/order-service run test:system` ([RUNBOOK → Run the system test](../RUNBOOK.md#run-the-system-test)). Local only |
-| Load/performance | [`test/load/`](../test/load) (k6 mixes with Prometheus as the authority) and [`k6/`](../k6) |
 
 Discover the current suite rather than trusting a count: `find apps -name '*.e2e-spec.ts'` for integration specs, `find apps -name '*.system-spec.ts'` for system specs. Tier boundaries and coverage-floor rationale are in [`code-standards.md#tests`](./code-standards.md#tests); running the tiers in [`local-development.md#tests`](./local-development.md#tests).
 

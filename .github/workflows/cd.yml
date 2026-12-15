@@ -4,7 +4,7 @@ name: CD
 # protection rule can gate — still cannot reach Railway with red code. This workflow is the only
 # deploy path: the api's repo source carries no branch trigger (.railway/railway.ts), so Railway
 # never deploys a push on its own.
-on:
+on: # zizmor: ignore[dangerous-triggers] -- the plan job runs only for a push to main in this repo, and every later job needs it
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -21,8 +21,10 @@ permissions:
   contents: read
 
 env:
-  # Pinned: an unattended deploy should not pick up CLI behaviour changes on its own.
+  # Pinned: an unattended deploy should not pick up CLI behaviour changes on its own. The digest is
+  # the release's x86_64-unknown-linux-musl archive, so a replaced release asset fails the install.
   RAILWAY_CLI_VERSION: 5.49.6
+  RAILWAY_CLI_SHA256: 39c89cc07203331392ae5d65f3a21bc49a7219cefdb69948245aca638a33856e
 
 jobs:
   plan:
@@ -33,7 +35,8 @@ jobs:
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main'
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     environment: production
     outputs:
@@ -59,12 +62,18 @@ jobs:
           fi
 
       # workflow_run checks out the default branch by default; pin the commit CI actually verified.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
-      - run: npm install -g "@railway/cli@$RAILWAY_CLI_VERSION"
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+          persist-credentials: false
+      - name: Install the Railway CLI
+        run: |
+          archive="railway-v${RAILWAY_CLI_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" "https://github.com/railwayapp/cli/releases/download/v${RAILWAY_CLI_VERSION}/$archive"
+          echo "$RAILWAY_CLI_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C /usr/local/bin railway
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24 # the Railway SDK needs node >=22
           cache: pnpm
@@ -132,12 +141,18 @@ jobs:
       RAILWAY_ENVIRONMENT: ${{ vars.RAILWAY_ENVIRONMENT || 'production' }}
       APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
-      - run: npm install -g "@railway/cli@$RAILWAY_CLI_VERSION"
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+          persist-credentials: false
+      - name: Install the Railway CLI
+        run: |
+          archive="railway-v${RAILWAY_CLI_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" "https://github.com/railwayapp/cli/releases/download/v${RAILWAY_CLI_VERSION}/$archive"
+          echo "$RAILWAY_CLI_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C /usr/local/bin railway
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm

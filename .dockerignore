@@ -41,6 +41,7 @@ docker-compose.yml
 infra
 bruno
 k6
+test/load
 
 # Railway has no bind mounts: the prometheus, grafana, loki and elasticsearch images bake their config
 # instead, so these files must be in the context. Last match wins, which is why the secrets directory
