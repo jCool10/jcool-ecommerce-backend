@@ -54,6 +54,34 @@ describe('Published API document (integration)', () => {
     }
   });
 
+  it('documents the cursor on both order lists, and the count fields as null in cursor mode', () => {
+    for (const path of ['/orders', '/admin/orders']) {
+      const parameters = (document.paths[path].get?.parameters ?? []) as {
+        name: string;
+        in: string;
+        schema?: { default?: unknown };
+      }[];
+      expect(parameters, path).toContainEqual(expect.objectContaining({ name: 'cursor', in: 'query' }));
+      // A client that fills in documented defaults would send page=1 beside the cursor and get a 400.
+      expect(parameters.find((parameter) => parameter.name === 'page')?.schema?.default, path).toBeUndefined();
+    }
+    const page = document.components?.schemas?.PaginatedOrdersResponseDto as {
+      properties: Record<string, Record<string, unknown>>;
+    };
+    const nullable = (field: string) => {
+      const schema = page.properties[field];
+      return schema.nullable === true || (Array.isArray(schema.type) && schema.type.includes('null'));
+    };
+
+    expect(['nextCursor', 'total', 'page', 'totalPages'].filter(nullable)).toEqual([
+      'nextCursor',
+      'total',
+      'page',
+      'totalPages',
+    ]);
+    expect(nullable('pageSize')).toBe(false);
+  });
+
   it('documents both answers a refund can settle with: 200 refunded, 202 still running', () => {
     const { responses } = document.paths['/admin/orders/{id}/refund'].post ?? { responses: {} };
 

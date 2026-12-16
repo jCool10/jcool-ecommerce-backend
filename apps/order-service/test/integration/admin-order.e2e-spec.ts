@@ -3,9 +3,11 @@ import type { Pool } from 'pg';
 import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { OrderStatus } from '../../src/modules/order/domain/order-status';
+import { encodeOrderListCursor } from '../../src/modules/order/interface/order-list-cursor';
 import { authHeader } from '../setup/bearer.helper';
+import { insertOrderRows, newestFirst, stampAt, walkOrderList } from '../setup/fixtures/order-list.fixture';
 import { buyerWithCart, checkout, readOrder, readStock, seedSellableSku } from '../setup/fixtures/order-flow.fixture';
-import { createTestAdminPrincipal } from '../setup/fixtures/principal.fixture';
+import { createTestAdminPrincipal, mintTestUserId } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool } from '../setup/harness';
 import { testId } from '../setup/id-service-stub';
 import { resetDatabase } from '../setup/reset-database';
@@ -84,6 +86,54 @@ describe('Admin orders (integration, real Postgres)', () => {
       await asAdmin('/admin/orders?status=SHIPPED').expect(400);
       await asAdmin('/admin/orders?pageSize=500').expect(400);
       await asAdmin('/admin/orders?userId=not-an-id').expect(400);
+    });
+
+    it('walks one status by cursor across buyers, each order once, ending on a full page', async () => {
+      const buyers = [mintTestUserId(), mintTestUserId(), mintTestUserId()];
+      const rows = await insertOrderRows(
+        pool,
+        Array.from({ length: 35 }, (_, i) => ({
+          userId: buyers[i % buyers.length],
+          createdAt: stampAt(i, 250_000),
+          // Every fourth one cancelled, so the filter skips rows inside each page's range.
+          status: i % 4 === 3 ? OrderStatus.CANCELLED : OrderStatus.PAID,
+        })),
+      );
+      const paid = rows.filter((row) => row.status === OrderStatus.PAID);
+      expect(paid).toHaveLength(27);
+
+      const { ids, pages } = await walkOrderList(asAdmin, '/admin/orders', `status=${OrderStatus.PAID}&pageSize=9`);
+
+      expect(ids).toEqual(newestFirst(paid));
+      expect(pages.map((page) => page.items.length)).toEqual([9, 9, 9]);
+      expect(pages[0]).toMatchObject({ total: 27, page: 1, totalPages: 3 });
+    });
+
+    it('applies the request filters to a cursor page, never ones carried over from the first', async () => {
+      const [buyer, other] = [mintTestUserId(), mintTestUserId()];
+      const rows = await insertOrderRows(
+        pool,
+        Array.from({ length: 6 }, (_, i) => ({ userId: i % 2 === 0 ? buyer : other, createdAt: stampAt(i) })),
+      );
+      const first = await asAdmin(`/admin/orders?userId=${buyer}&pageSize=1`).expect(200);
+
+      const unfiltered = await asAdmin(`/admin/orders?pageSize=10&cursor=${first.body.nextCursor}`).expect(200);
+
+      const all = newestFirst(rows);
+      const [newestOfBuyer] = newestFirst(rows.filter((row) => row.userId === buyer));
+      expect(first.body.items.map((o: { id: string }) => o.id)).toEqual([newestOfBuyer]);
+      expect(unfiltered.body.items.map((o: { id: string }) => o.id)).toEqual(all.slice(all.indexOf(newestOfBuyer) + 1));
+    });
+
+    it('answers 400 for a malformed cursor or a cursor sent with page', async () => {
+      const [row] = await insertOrderRows(pool, [{ userId: mintTestUserId(), createdAt: stampAt(0) }]);
+      const cursor = encodeOrderListCursor({ createdAt: row.createdAt, id: row.id });
+
+      const garbage = await asAdmin('/admin/orders?cursor=%7B%7D').expect(400);
+      const withPage = await asAdmin(`/admin/orders?page=2&cursor=${cursor}`).expect(400);
+
+      expect(garbage.body.message).toMatchObject({ code: 'INVALID_CURSOR' });
+      expect(withPage.body.message).toMatchObject({ code: 'CURSOR_WITH_PAGE' });
     });
   });
 

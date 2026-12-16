@@ -60,7 +60,14 @@ export const orders = pgTable(
   (t) => [
     routableIdCheck('ck_orders_id_routable', t.id),
     routableIdCheck('ck_orders_user_id_routable', t.userId),
-    index('idx_orders_user').on(t.userId),
+    // The order lists' sort, so a cursor page reads pageSize + 1 index entries at any depth. The
+    // user prefix also serves every lookup by user_id alone. NULLS FIRST is what a bare
+    // `ORDER BY ... DESC` means; drizzle's default NULLS LAST would not match it.
+    index('idx_orders_user_created_id').on(t.userId, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst()),
+    index('idx_orders_created_id').on(t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst()),
+    // Without it a status filter walks idx_orders_created_id from the newest end, which reads most
+    // of the table when that status sits among the oldest orders.
+    index('idx_orders_status_created_id').on(t.status, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst()),
     // Per-user idempotency, matching the store's (scope, key) scope: at most one order per
     // (user, key). NULL keys don't collide (Postgres treats them as distinct), so pre-idempotency
     // orders are unaffected. The final backstop behind the per-key entry gate.

@@ -87,6 +87,7 @@ sequenceDiagram
 | **Presigned URLs vs cached documents** | Catalog stores **asset ids, never URLs**. A presigned URL outlives its cache entry by minutes and the entry by hours, so URLs are resolved *after* the cache read — one batched call per response page. An id whose asset has since gone is dropped rather than rendered as a broken image | `apps/api/src/modules/product/application/catalog/use-cases/get-product-detail.use-case.ts` |
 | **Unbounded cache keys** | Every query parameter is part of the cache-key fingerprint, so each is bounded at the DTO edge: `page ≤ 10000`, `pageSize ≤ 100`, `categorySlug` must match the slug pattern. An unbounded field would be an unbounded number of cache keys as well as an unbounded query | `apps/api/src/modules/product/interface/catalog/dto/list-products-query.dto.ts` |
 | **Deep pagination cost** | Count and page are read inside one repeatable-read read-only snapshot with a tie-broken sort, so the total and the rows cannot disagree | `apps/api/src/modules/product/infrastructure/catalog/drizzle-product.repository.ts` |
+| **Deep order history** | The order lists take an opaque cursor of `(created_at, id)` and walk a composite index in that order, so page 500 reads the same 24–26 buffers as page 1, at ten million orders and with a status filter ([measured](#order-lists-at-one-and-ten-million-orders)). `created_at` travels as the microsecond text Postgres renders, since a JS `Date` would cut it to milliseconds and skip or repeat the orders sharing one. Cursor pages run no count; page mode keeps its count and `OFFSET` | `apps/order-service/src/modules/order/infrastructure/drizzle-order.repository.ts`, `apps/order-service/src/modules/order/interface/order-list-cursor.ts` |
 
 ## Measured performance
 
@@ -193,6 +194,34 @@ The reservation strategy is still not where checkout runs out. The inventory dat
 | 4 | 8.0 / 7.9 | 489 · 906 ms / 491 · 991 ms | 0 | 1.6% |
 | 8 | 7.1 / 6.7 | 1103 · 1797 ms / 1195 · 1997 ms | 0 | 3.7% |
 | 16 | 6.7 / 6.8 | 2304 · 3400 ms / 2221 · 3500 ms | 1 / 5 | 0.7% |
+
+### Order lists at one and ten million orders
+
+`EXPLAIN (ANALYZE, BUFFERS)` of the queries `GET /orders` and `GET /admin/orders` run at page size 20 (`LIMIT 21`: one row past the page says whether another follows), over synthetic orders from the order-service's `db:seed:perf-orders`. They ran in a throwaway Postgres 16.15 container with `order-postgres`'s settings (`shared_buffers` 128 MB), on the same machine as the rig with the rest of the stack running, on `15d7a01` plus the cursor and the indexes committed with these numbers. "Before" is the index set up to migration `0001`, "after" is `0002`. Each state was vacuumed and analyzed first, and each query ran twice at 1M and four times at 10M. The buffer counts matched run for run within 0.5%, and the times are medians. Seven in ten orders are `PAID` and 2% `PENDING`, and the busiest buyer holds 21,544 orders at 1M and 215,442 at 10M. The seed's statuses do not depend on age, so one more case gave the oldest 3% of orders a status of their own and put the seeded statuses back afterwards; those rewrites grew the 10M table by about 3%. Page 500 is `OFFSET 9980`, or the cursor of the row just before it.
+
+| Query (buffers · ms) | 1M before | 1M after | 10M before | 10M after |
+| --- | ---: | ---: | ---: | ---: |
+| buyer, page 1 | 8,957 · 14 | 24 · 0.04 | 92,850 · 159 | 26 · 0.11 |
+| buyer, page 500 by `OFFSET` | 9,280 · 17 | 9,370 · 20 | 92,850 · 172 | 10,364 · 24 |
+| buyer, page 500 by cursor | 8,957 · 10 | 25 · 0.05 | 92,850 · 156 | 25 · 0.08 |
+| admin, page 1 | 14,374 · 157 | 24 · 0.04 | 157,200 · 1,701 | 24 · 0.22 |
+| admin, page 500 by `OFFSET` | 14,374 · 247 | 10,042 · 8.8 | 157,200 · 4,095 | 10,042 · 21 |
+| admin, page 500 by cursor | 14,316 · 161 | 24 · 0.03 | 157,140 · 2,044 | 24 · 0.03 |
+| admin `status=PAID`, page 1 | 14,374 · 117 | 24 · 0.05 | 157,200 · 1,257 | 25 · 0.13 |
+| admin `status=PAID`, page 500 by cursor | 14,316 · 118 | 24 · 0.04 | 157,140 · 1,351 | 25 · 0.10 |
+| admin `status=PENDING`, page 1 | 12,948 · 21 | 24 · 0.06 | 128,700 · 298 | 25 · 0.08 |
+| admin, a status held by the oldest 3%, page 1 | 585 · 16 | 24 · 0.13 | 7,900 · 104 | 25 · 0.17 |
+| buyer count (page mode) | 8,957 · 11 | 9,047 · 7.0 | 92,825 · 166 | 93,706 · 199 |
+| admin count (page mode) | 1,553 · 19 | 14,286 · 23 | 510,200 · 242 | 157,110 · 292 |
+| admin `status=PAID` count (page mode) | 14,286 · 20 | 14,286 · 22 | 6.8M · 912 | 6.8M · 519 |
+
+A cursor page reads 24–26 buffers whether it is page 1 or page 500, at a million orders or ten, with or without a status filter. Page 500 by `OFFSET` reads about 10,000 buffers, roughly one per skipped row, and that grows with the depth, which is what the `page ≤ 10000` cap bounds. Before `0002`, every list read sorted all its matches: page 1 for the busiest buyer read all 215,442 of their orders, and the admin queue ran a parallel scan of the whole table, 1.3 to 4.1 seconds at 10M.
+
+What page mode still pays for is its count, and the new indexes do not change it. The buyer's count reads the same 93,000 pages before and after, the admin count the whole table, and `status=PAID` walks 6.8 million index entries, 0.4 to 1.0 seconds at 10M, past the 500 ms this measurement set as a count's budget. Those times depend on the page cache, not the plan: the buyer's count read the same pages in 121 to 454 ms across runs. An admin's page 1 at 10M therefore costs a count of 0.2 to 1.0 seconds plus a 0.2 ms page, and the rest of the list should be walked by cursor. Dropping `idx_orders_user` removed the admin count's cheapest path, an index-only scan of a deduplicated single-column index, and the planner now counts with a parallel table scan in about the same time. An index-only scan's buffer count includes a visibility-map check per entry, so those cells do not compare with a table scan's.
+
+A status filter needs an index of its own. With only `(created_at, id)`, the planner assumes a status is spread evenly over time, walks that index from the newest end and checks each row's status in the table. That costs 1,364 buffers for the 2% that are `PENDING`, but 9.7 million buffers and 15 to 19 seconds at 10M when the status sits among the oldest 3% of orders, against 7,900 buffers and 0.1 to 0.4 seconds before `0002`. `idx_orders_status_created_id` serves every status in 25 buffers. `idx_orders_status_placed_at` stays, for the sweep of orders stuck in `RESERVING`, which orders by `placed_at`.
+
+`0002` built its three indexes on 10M orders in 10 to 11 seconds, with writes to `orders` blocked meanwhile: 309 MB for `(created_at, id)`, 390 MB for the buyer's and 402 MB for the status's, beside a 1.2 GB table. The seeder's top-up from 2.1M to 10M added 7.9 million orders in about 10 minutes with the secondary indexes dropped. Into the fully indexed table the same top-up ran at about 75 seconds per 100,000 orders, because every row lands at a random place in five indexes.
 
 ## Security
 

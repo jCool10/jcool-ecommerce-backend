@@ -576,6 +576,22 @@ pnpm db:migrate && pnpm db:seed
 
 The user-service's database comes back the same way — its container runs its own migrate step (`--profile user-service`). Back up first if anything in there is worth keeping; see [Backup and restore](#backup-and-restore). The id-service's etcd volume goes with them, and the `id-floors` one-shot in front of its replicas lifts the fresh keyspace's floors.
 
+### Index migrations lock the table they index
+
+The migrator runs every migration inside one transaction, so its index statements are the plain kind, and every lock they take is held until that transaction commits. A `CREATE INDEX` blocks inserts, updates and deletes on its table while reads go on. A `DROP INDEX` blocks reads too. The order-service's `0002_order_list_sort_indexes.sql` builds three indexes on `orders`, which blocks writes for the length of the builds (10 to 11 seconds on 10 million orders locally). It then drops `idx_orders_user`, which blocks every read of `orders` from the drop until the commit, a moment once the builds are done. A lock request also waits behind any transaction already open on `orders`, and every statement after it waits behind the request. On today's small tables none of this is noticeable. On a table holding millions of live orders, checkout would wait for the builds. In that case, skip the migrator for `0002` and do its work online:
+
+```sql
+-- psql on the order database, before the deploy; CONCURRENTLY cannot run inside a transaction
+CREATE INDEX CONCURRENTLY idx_orders_user_created_id ON orders (user_id, created_at DESC, id DESC);
+CREATE INDEX CONCURRENTLY idx_orders_created_id ON orders (created_at DESC, id DESC);
+CREATE INDEX CONCURRENTLY idx_orders_status_created_id ON orders (status, created_at DESC, id DESC);
+```
+
+1. Build the three indexes as above. A `CONCURRENTLY` build that fails leaves an `INVALID` index behind (`\d orders` shows it); drop it and build again.
+2. Mark `0002` applied, or the deploy runs it and fails on `already exists`: insert a row into `drizzle.__drizzle_migrations` with `hash` set to the sha256 of the `.sql` file and `created_at` to its journal `when`.
+3. Deploy.
+4. `DROP INDEX CONCURRENTLY idx_orders_user;`
+
 ---
 
 ## Change Railway service config
