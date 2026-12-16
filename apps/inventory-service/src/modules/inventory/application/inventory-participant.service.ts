@@ -1,7 +1,14 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PinoLogger } from 'nestjs-pino';
-import { METRICS, type MetricsPort, type TccBranchOutcome, type TccOp } from '@jcool/metrics-port';
+import { performance } from 'node:perf_hooks';
+import {
+  METRICS,
+  type MetricsPort,
+  type StockReserveStrategy,
+  type TccBranchOutcome,
+  type TccOp,
+} from '@jcool/metrics-port';
 import { requireIntConfig } from '@jcool/platform/config';
 import type { DrizzleTx } from '../../../database';
 import { InsufficientStockError } from '../domain/errors/insufficient-stock.error';
@@ -17,11 +24,22 @@ import type {
   TryReserveInput,
   TryReserveOutcome,
 } from './public/inventory-participant.port';
-import { STOCK_REPOSITORY, type StockRepositoryPort } from './ports/stock-repository.port';
+import {
+  STOCK_REPOSITORY,
+  type HoldOptions,
+  type ReservationLine,
+  type StockRepositoryPort,
+} from './ports/stock-repository.port';
 
 const LOG_CONTEXT = 'InventoryParticipant';
 
-type LockStrategy = 'pessimistic' | 'optimistic';
+type LockStrategy = StockReserveStrategy;
+
+const RESERVE_METHOD = {
+  pessimistic: 'reservePessimistic',
+  optimistic: 'reserveOptimistic',
+  conditional: 'reserveConditional',
+} as const satisfies Record<LockStrategy, keyof StockRepositoryPort>;
 
 type CommandOp = 'commit' | 'release' | 'restock';
 
@@ -57,15 +75,12 @@ export class InventoryParticipantService implements InventoryParticipant {
       const reservationIds = await this.mintReservationIds(lines.length);
       // Started after the mint, so a slow id-service cannot spend the lock budget.
       const deadline = Date.now() + this.budgetMs;
+      let begunAt: number | undefined;
       try {
         return await this.inTransaction(deadline, async (tx): Promise<TryReserveOutcome> => {
+          begunAt = performance.now();
           if (await this.stockRepo.insertHeader(tx, { orderId, holdUntil })) {
-            const options = { expiresAt: holdUntil, reservationIds };
-            if (this.strategy === 'optimistic') {
-              await this.stockRepo.reserveOptimistic(tx, orderId, lines, options);
-            } else {
-              await this.stockRepo.reservePessimistic(tx, orderId, lines, options);
-            }
+            await this.reserve(tx, orderId, lines, { expiresAt: holdUntil, reservationIds });
             return 'RESERVED';
           }
 
@@ -85,8 +100,25 @@ export class InventoryParticipantService implements InventoryParticipant {
           return 'CONTENDED';
         }
         throw error;
+      } finally {
+        if (begunAt !== undefined) {
+          this.metrics.observeTryTransaction(this.strategy, secondsSince(begunAt));
+        }
       }
     });
+  }
+
+  private async reserve(tx: DrizzleTx, orderId: string, lines: ReservationLine[], hold: HoldOptions): Promise<void> {
+    const options: HoldOptions = {
+      ...hold,
+      onStatement: (outcome) => this.metrics.recordStockReserveStatement(this.strategy, outcome),
+    };
+    const startedAt = performance.now();
+    try {
+      await this.stockRepo[RESERVE_METHOD[this.strategy]](tx, orderId, lines, options);
+    } finally {
+      this.metrics.observeStockReserveDuration(this.strategy, secondsSince(startedAt));
+    }
   }
 
   private async mintReservationIds(count: number): Promise<string[]> {
@@ -177,4 +209,8 @@ export class InventoryParticipantService implements InventoryParticipant {
       throw error;
     }
   }
+}
+
+function secondsSince(startedAt: number): number {
+  return (performance.now() - startedAt) / 1000;
 }

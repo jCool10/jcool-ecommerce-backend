@@ -22,7 +22,9 @@ A command answers `200 { outcome }` with `APPLIED` or `IDEMPOTENT` (the header w
 
 ## Stock
 
-The three CHECKs on `stock_levels` (`on_hand >= 0`, `reserved >= 0`, `reserved <= on_hand`) are the oversell guard; the code never trusts its own arithmetic. `INVENTORY_LOCK_STRATEGY=pessimistic` holds row locks; `optimistic` compares a `version` and retries up to `INVENTORY_OPTIMISTIC_MAX_RETRIES` before answering `CONTENDED`. Either way one Try spends a single `INVENTORY_TRY_LOCK_TIMEOUT_MS` across every lock wait. Each statement gets `lock_timeout` of what is left of it and a `statement_timeout` 250 ms longer, so a lock wait always ends as the lock error and only a slow statement hits the statement one. A restock sums as bigint and clamps at the column's limit, so a high level cannot make it fail.
+The three CHECKs on `stock_levels` (`on_hand >= 0`, `reserved >= 0`, `reserved <= on_hand`) are the oversell guard; the code never trusts its own arithmetic. `INVENTORY_LOCK_STRATEGY=pessimistic` holds row locks; `optimistic` compares a `version` and retries up to `INVENTORY_OPTIMISTIC_MAX_RETRIES` before answering `CONTENDED`, the only strategy that can; `conditional` inserts the holds first and then runs one `UPDATE` per line guarded by the available quantity alone, so concurrent Trys queue on the row lock and only a real shortfall refuses one. A `conditional` Try can answer `OUT_OF_STOCK` while another order's release is still committing, where `pessimistic` would wait for it and hold. Each way one Try spends a single `INVENTORY_TRY_LOCK_TIMEOUT_MS` across every lock wait. Each statement gets `lock_timeout` of what is left of it and a `statement_timeout` 250 ms longer, so a lock wait always ends as the lock error and only a slow statement hits the statement one. A restock sums as bigint and clamps at the column's limit, so a high level cannot make it fail.
+
+`/metrics` labels the reserve by strategy: `inventory_reserve_statements_total` counts each stock `UPDATE` by outcome (`won`, `cas_lost`, `shortfall`, `held`), `inventory_reserve_duration_seconds` times the reserve call and `inventory_try_transaction_seconds` the whole Try transaction, which is how long it can hold a stock row. A statement that timed out on a lock counts nowhere in the first; the Try's `error` outcome in `tcc_branch_total` does.
 
 A sweep releases `HELD` headers whose `hold_until` passed, every `INVENTORY_HOLD_SWEEP_INTERVAL_MS`. It only gives stock back; whether the order is over stays the order-service's call.
 
@@ -45,7 +47,7 @@ Besides the platform variables (`NODE_ENV`, `PORT`, `DATABASE_URL`, `DB_*`, `RED
 | `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` | required | The order-service's `INVENTORY_SERVICE_TOKEN`, at least 32 characters. Optional to env validation, but the guard refuses to boot without it. |
 | `INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS` | unset | Also accepted, while the order-service moves to a new token. |
 | `CATALOG_PUBLIC_URL` | required | Public catalog the stock seed lists variants from. |
-| `INVENTORY_LOCK_STRATEGY` | `pessimistic` | Or `optimistic`. |
+| `INVENTORY_LOCK_STRATEGY` | `pessimistic` | Or `optimistic` or `conditional`. |
 | `INVENTORY_OPTIMISTIC_MAX_RETRIES` | `3` | 0 to 10. |
 | `INVENTORY_TRY_LOCK_TIMEOUT_MS` | `2000` | 100 to 30000. Keep it below the order-service's `CHECKOUT_TRY_TIMEOUT_MS`. |
 | `INVENTORY_HOLD_SWEEP_ENABLED` | `true` | |

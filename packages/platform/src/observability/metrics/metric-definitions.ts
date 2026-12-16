@@ -52,6 +52,9 @@ export const MEDIA_BYTES_RECLAIMED_TOTAL = 'media_bytes_reclaimed_total';
 export const SESSION_EPOCH_LOOKUPS_TOTAL = 'session_epoch_lookups_total';
 
 export const TCC_BRANCH_TOTAL = 'tcc_branch_total';
+export const INVENTORY_RESERVE_STATEMENTS_TOTAL = 'inventory_reserve_statements_total';
+export const INVENTORY_RESERVE_DURATION_SECONDS = 'inventory_reserve_duration_seconds';
+export const INVENTORY_TRY_TRANSACTION_SECONDS = 'inventory_try_transaction_seconds';
 export const PAYMENT_CAPTURE_CONFLICT_TOTAL = 'payment_capture_conflict_total';
 export const PAYMENT_REFUND_UNTRACKED_TOTAL = 'payment_refund_untracked_total';
 
@@ -77,6 +80,9 @@ export const CACHE_REBUILD_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 
 // milliseconds; the long tail exists because the interesting reading is a sweep approaching
 // RETENTION_SWEEP_TIMEOUT_MS (default 30s), which is the point it starts skipping its own ticks.
 export const RETENTION_SWEEP_BUCKETS = [0.01, 0.05, 0.1, 0.5, 1, 2.5, 5, 10, 30];
+// A Try spends single-digit ms when its stock row is free; the tail runs to the default lock budget
+// (INVENTORY_TRY_LOCK_TIMEOUT_MS, 2s). A budget raised past 5s lands its slowest Trys in +Inf.
+export const STOCK_RESERVE_BUCKETS = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5];
 
 /**
  * Eager DI providers, so every metric appears in `/metrics` (HELP/TYPE) before its first
@@ -213,6 +219,23 @@ export const BUSINESS_METRIC_PROVIDERS: Provider[] = [
     name: TCC_BRANCH_TOTAL,
     help: 'TCC participant commands, by participant (inventory/payment), op and outcome. Business outcomes such as conflict or idempotent are answers, not failures; error is a command that threw (timeout, DB or provider fault) and will be retried by its caller.',
     labelNames: ['participant', 'op', 'outcome'],
+  }),
+  makeCounterProvider({
+    name: INVENTORY_RESERVE_STATEMENTS_TOTAL,
+    help: 'Stock reservation steps of the inventory Try that returned, by strategy (pessimistic/optimistic/conditional) and outcome: won = an UPDATE that reserved, cas_lost = an optimistic UPDATE another writer beat (the line is then retried, found held or short, or answered CONTENDED), shortfall = a line refused for lack of stock, held = a line the order already held. One per UPDATE, or per line settled without one, rolled-back Trys included. A statement that timed out on a lock or failed is not counted here: tcc_branch_total{participant="inventory",op="try",outcome="error"} counts those Trys.',
+    labelNames: ['strategy', 'outcome'],
+  }),
+  makeHistogramProvider({
+    name: INVENTORY_RESERVE_DURATION_SECONDS,
+    help: 'Time the inventory Try spent reserving stock for every line of one order, lock waits included, by strategy.',
+    labelNames: ['strategy'],
+    buckets: STOCK_RESERVE_BUCKETS,
+  }),
+  makeHistogramProvider({
+    name: INVENTORY_TRY_TRANSACTION_SECONDS,
+    help: 'Inventory Try transactions from their first statement to COMMIT or ROLLBACK, by strategy: the longest a Try can hold a stock row lock. The pool wait before the first statement is not in it.',
+    labelNames: ['strategy'],
+    buckets: STOCK_RESERVE_BUCKETS,
   }),
   makeCounterProvider({
     name: PAYMENT_CAPTURE_CONFLICT_TOTAL,

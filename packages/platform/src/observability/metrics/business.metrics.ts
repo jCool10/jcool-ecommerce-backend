@@ -21,6 +21,8 @@ import type {
   SagaStep,
   SagaStepOutcome,
   SessionEpochLookupResult,
+  StockReserveOutcome,
+  StockReserveStrategy,
   TccBranchOutcome,
   TccOp,
   TccParticipant,
@@ -35,6 +37,9 @@ import {
   CIRCUIT_BREAKER_CALLS_TOTAL,
   CIRCUIT_BREAKER_STATE,
   CIRCUIT_BREAKER_TRANSITIONS_TOTAL,
+  INVENTORY_RESERVE_DURATION_SECONDS,
+  INVENTORY_RESERVE_STATEMENTS_TOTAL,
+  INVENTORY_TRY_TRANSACTION_SECONDS,
   MAIL_SEND_FAILURES_TOTAL,
   MEDIA_BYTES_RECLAIMED_TOTAL,
   MESSAGING_CONSUME_RETRIES_TOTAL,
@@ -94,6 +99,9 @@ export class BusinessMetrics implements MetricsPort {
     @InjectMetric(RATE_LIMIT_REJECTIONS_TOTAL) private readonly rateLimitRejections: Counter<string>,
     @InjectMetric(SESSION_EPOCH_LOOKUPS_TOTAL) private readonly sessionEpochLookups: Counter<string>,
     @InjectMetric(TCC_BRANCH_TOTAL) private readonly tccBranches: Counter<string>,
+    @InjectMetric(INVENTORY_RESERVE_STATEMENTS_TOTAL) private readonly reserveStatements: Counter<string>,
+    @InjectMetric(INVENTORY_RESERVE_DURATION_SECONDS) private readonly reserveDuration: Histogram<string>,
+    @InjectMetric(INVENTORY_TRY_TRANSACTION_SECONDS) private readonly tryTransaction: Histogram<string>,
     @InjectMetric(PAYMENT_CAPTURE_CONFLICT_TOTAL) private readonly captureConflicts: Counter<string>,
     @InjectMetric(PAYMENT_REFUND_UNTRACKED_TOTAL) private readonly untrackedRefunds: Counter<string>,
     private readonly logger: PinoLogger,
@@ -208,6 +216,18 @@ export class BusinessMetrics implements MetricsPort {
 
   recordTccBranch(participant: TccParticipant, op: TccOp, outcome: TccBranchOutcome): void {
     this.safely('tcc_branch', () => this.tccBranches.inc({ participant, op, outcome }));
+  }
+
+  recordStockReserveStatement(strategy: StockReserveStrategy, outcome: StockReserveOutcome): void {
+    this.safely('inventory_reserve_statement', () => this.reserveStatements.inc({ strategy, outcome }));
+  }
+
+  observeStockReserveDuration(strategy: StockReserveStrategy, seconds: number): void {
+    this.safely('inventory_reserve_duration', () => this.reserveDuration.observe({ strategy }, seconds));
+  }
+
+  observeTryTransaction(strategy: StockReserveStrategy, seconds: number): void {
+    this.safely('inventory_try_transaction', () => this.tryTransaction.observe({ strategy }, seconds));
   }
 
   recordCaptureConflict(): void {

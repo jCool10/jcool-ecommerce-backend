@@ -59,22 +59,81 @@ describe('InventoryParticipantService', () => {
       );
 
       expect(insertHeader).toHaveBeenCalledWith(FAKE_TX, { orderId: ORDER, holdUntil: HOLD_UNTIL });
-      expect(reservePessimistic).toHaveBeenCalledWith(FAKE_TX, ORDER, LINES, {
-        expiresAt: HOLD_UNTIL,
-        reservationIds: IDS,
-      });
+      expect(reservePessimistic).toHaveBeenCalledWith(
+        FAKE_TX,
+        ORDER,
+        LINES,
+        expect.objectContaining({ expiresAt: HOLD_UNTIL, reservationIds: IDS }),
+      );
       expect(metrics.recordTccBranch).toHaveBeenCalledWith('inventory', 'try', 'reserved');
     });
 
-    it('takes the optimistic path when configured', async () => {
-      const reserveOptimistic = vi.fn().mockResolvedValue(undefined);
-      const reservePessimistic = vi.fn();
-      const { service } = build({ reserveOptimistic, reservePessimistic }, 'optimistic');
+    it.each([
+      ['pessimistic', 'reservePessimistic'],
+      ['optimistic', 'reserveOptimistic'],
+      ['conditional', 'reserveConditional'],
+    ] as const)('takes the %s path when configured', async (strategy, method) => {
+      const methods = {
+        reservePessimistic: vi.fn().mockResolvedValue(undefined),
+        reserveOptimistic: vi.fn().mockResolvedValue(undefined),
+        reserveConditional: vi.fn().mockResolvedValue(undefined),
+      };
+      const { service } = build(methods, strategy);
 
       await service.tryReserve({ orderId: ORDER, lines: LINES, holdUntil: HOLD_UNTIL });
 
-      expect(reserveOptimistic).toHaveBeenCalledOnce();
-      expect(reservePessimistic).not.toHaveBeenCalled();
+      expect(Object.entries(methods).filter(([, reserve]) => reserve.mock.calls.length > 0)).toEqual([
+        [method, methods[method]],
+      ]);
+    });
+
+    it.each(['won', 'cas_lost', 'shortfall', 'held'] as const)(
+      'counts each %s statement the reserve reports under its strategy',
+      async (outcome) => {
+        const reserveConditional = vi.fn<StockRepositoryPort['reserveConditional']>((_tx, _order, _lines, options) => {
+          options.onStatement?.(outcome);
+          return Promise.resolve();
+        });
+        const { service, metrics } = build({ reserveConditional }, 'conditional');
+
+        await service.tryReserve({ orderId: ORDER, lines: LINES, holdUntil: HOLD_UNTIL });
+
+        expect(metrics.recordStockReserveStatement).toHaveBeenCalledExactlyOnceWith('conditional', outcome);
+      },
+    );
+
+    it.each([
+      ['a reserve that holds', () => Promise.resolve()],
+      ['a shortfall', () => Promise.reject(new InsufficientStockError(LINES[0].variantId, 2, 1))],
+    ])('times the reserve and the whole transaction for %s', async (_case, reserveOptimistic) => {
+      const { service, metrics } = build({ reserveOptimistic }, 'optimistic');
+
+      await service.tryReserve({ orderId: ORDER, lines: LINES, holdUntil: HOLD_UNTIL });
+
+      expect(metrics.observeStockReserveDuration).toHaveBeenCalledExactlyOnceWith('optimistic', expect.any(Number));
+      expect(metrics.observeTryTransaction).toHaveBeenCalledExactlyOnceWith('optimistic', expect.any(Number));
+    });
+
+    it('times the transaction of a repeated Try, which reserves nothing', async () => {
+      const { service, metrics } = build({
+        insertHeader: () => Promise.resolve(false),
+        findHeaderForUpdate: () => header('HELD'),
+      });
+
+      await service.tryReserve({ orderId: ORDER, lines: LINES, holdUntil: HOLD_UNTIL });
+
+      expect(metrics.observeStockReserveDuration).not.toHaveBeenCalled();
+      expect(metrics.observeTryTransaction).toHaveBeenCalledExactlyOnceWith('pessimistic', expect.any(Number));
+    });
+
+    it('times no transaction that failed before its first statement', async () => {
+      const { service, metrics } = build({ transaction: () => Promise.reject(new Error('pool exhausted')) });
+
+      await expect(service.tryReserve({ orderId: ORDER, lines: LINES, holdUntil: HOLD_UNTIL })).rejects.toThrow(
+        'pool exhausted',
+      );
+
+      expect(metrics.observeTryTransaction).not.toHaveBeenCalled();
     });
 
     it.each([

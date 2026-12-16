@@ -46,6 +46,7 @@ Conventions used below:
     - [Rotate the token](#rotate-the-token)
     - [When export fails](#when-export-fails)
   - [Datastores](#datastores)
+    - [Datastores on Railway](#datastores-on-railway)
     - [Datastore alerts](#datastore-alerts)
       - [RedisMemoryHigh](#redismemoryhigh)
       - [RedisMaxmemoryUnset](#redismaxmemoryunset)
@@ -785,7 +786,7 @@ A new attribute source (an instrumentation, a span attribute set in code) is che
 
 ## Datastores
 
-Prometheus reads every Postgres and every Redis from the server side through two multi-target exporters. `postgres-exporter` answers `/probe?target=<host:port/database>&auth_module=metrics`, signed in as the `metrics` role, and `redis-exporter` answers `/scrape?target=redis://<host>:6379`. On job `postgres` the `instance` label is the database name (`jcool_ecommerce`, `users`, `inventory`, `payment`, `order`, `temporal`); on job `redis` it is the Redis host. The exporters' own process metrics are jobs `postgres-exporter` and `redis-exporter`. Grafana's "JCool — Datastores" dashboard draws them.
+Prometheus reads every Postgres and every Redis from the server side through two multi-target exporters. `postgres-exporter` answers `/probe?target=<host:port/database>&auth_module=metrics`, signed in as the `metrics` role, and `redis-exporter` answers `/scrape?target=redis://<host>:6379`. Locally, on job `postgres` the `instance` label is the database name (`jcool_ecommerce`, `users`, `inventory`, `payment`, `order`, `temporal`); on job `redis` it is the Redis host. On Railway both are the service name ([Datastores on Railway](#datastores-on-railway)). The exporters' own process metrics are jobs `postgres-exporter` and `redis-exporter`. Grafana's "JCool — Datastores" dashboard draws them.
 
 Locally all of it is in the `observability` profile. Every compose Postgres preloads `pg_stat_statements`, and the one-shot `pg-monitor-init` creates, on each server, the `metrics` role (`pg_monitor` only, password `PG_METRICS_PASSWORD`) and the extension. It runs on every `up` and is idempotent; a database that shows no `pg_stat_statements_*` series needs only a rerun:
 
@@ -796,9 +797,41 @@ docker compose --profile observability run --rm --no-deps pg-monitor-init
 
 The user-service's Postgres runs only under `--profile user-service`. Without it, `pg-monitor-init` skips that server, `users` reads `pg_up 0`, and `PostgresDown{instance="users"}` fires.
 
+### Datastores on Railway
+
+`postgres-exporter` and `redis-exporter` are private services in `.railway/railway.ts`, built from `infra/postgres-exporter/Dockerfile` and `infra/redis-exporter/Dockerfile`. Like Prometheus they have no repo source, so CD never deploys them. Prometheus reaches them through `POSTGRES_EXPORTER_TARGET` and `REDIS_EXPORTER_TARGET`, and the servers through `PG_TARGETS` (one `host:port/database` per Postgres, built from each database's `PGHOST`, `PGPORT` and `PGDATABASE`) and `REDIS_TARGETS`. Every Railway Postgres names its database `railway`, so on Railway `instance` is the service name (`postgres`, `user-postgres`, `inventory-postgres`, `payment-postgres`, `order-postgres`, `temporal-postgres`, and `redis` on job `redis`). redis-exporter signs in with `REDIS_PASSWORD`, a reference to the Redis service's own, so the scrape config holds no password.
+
+First deploy, in this order:
+
+1. Redis: once AOF and `noeviction` are on ([Redis durability](#redis-durability)), set `maxmemory` to 75% of the service's memory limit, with `CONFIG SET maxmemory <bytes>` and then `--maxmemory <bytes>` in its start command so a restart keeps it. Record the value here.
+2. `railway config apply` (CD does it on merge), then `railway variable set "PG_METRICS_PASSWORD=$(openssl rand -hex 24)" --service postgres-exporter`.
+3. On each Postgres, in `railway ssh --service <name>`, run `psql -n` (no history file); it signs in with the service's own `PG*` variables. `SHOW shared_preload_libraries;` must list `pg_stat_statements`, which the template image preloads. Then turn off utility tracking for the whole server, since otherwise an `ALTER ROLE … PASSWORD` run by anyone is stored verbatim, and the exporter publishes query text as a label. Then create the role with the exporter's password, copied from its Variables tab:
+
+```sql
+ALTER SYSTEM SET pg_stat_statements.track_utility = off;
+SELECT pg_reload_conf();
+\set metrics_password '<PG_METRICS_PASSWORD>'
+-- then paste the statements of infra/postgres-exporter/init-monitoring.sql
+SELECT count(*) FROM pg_stat_statements WHERE query ILIKE '%password%';   -- must be 0, else SELECT pg_stat_statements_reset();
+```
+
+4. `railway up --ci --service postgres-exporter` and `railway up --ci --service redis-exporter`, each followed by `scripts/railway-wait-for-rollout.sh <service>`, then [Redeploy Prometheus](#redeploy-prometheus).
+5. In `railway ssh --service prometheus`:
+
+```sh
+# container (prometheus)
+wget -qO- 'localhost:9090/api/v1/query?query=up'                                        # jobs postgres (six), redis, postgres-exporter and redis-exporter all 1
+wget -qO- 'localhost:9090/api/v1/query?query=instance:pg_connections:utilization'      # six series
+wget -qO- 'localhost:9090/api/v1/query?query=instance:redis_memory:utilization'        # one series; none means maxmemory is 0
+```
+
+To rotate the password, set a new value on `postgres-exporter` (the variable change redeploys it), then rerun the role statements of step 3 on every server. Probes fail in between; done within a minute per server, `PostgresDown` stays quiet. To add a Postgres, add its service name to `PG_TARGETS` in `.railway/railway.ts`, run step 3 on it, merge, and redeploy Prometheus.
+
+`/probe` takes any `target`, so any service on the private network can make `postgres-exporter` sign in as `metrics`, password included and without TLS, to a host of its choosing. That is acceptable only while every service on the network is the project's own. `pg_monitor` reads statistics, never table rows.
+
 ### Datastore alerts
 
-The rules are in `infra/prometheus/rules/datastores.yml`, with their tests in `infra/prometheus/tests/datastores.test.yml`; read the firing ones as for [the saga's](#its-alerts). The SQL below runs as a superuser on the database the alert's `instance` names, locally `docker exec -it jcool-<service>-postgres psql -U <user> <database>` (the api's is `jcool-postgres`); the Redis commands run in `docker exec -it jcool-redis redis-cli`.
+The rules are in `infra/prometheus/rules/datastores.yml`, with their tests in `infra/prometheus/tests/datastores.test.yml`; read the firing ones as for [the saga's](#its-alerts). The SQL below runs as a superuser on the database the alert's `instance` names, locally `docker exec -it jcool-<service>-postgres psql -U <user> <database>` (the api's is `jcool-postgres`) and on Railway `psql -n` in `railway ssh --service <instance>`; the Redis commands run in `docker exec -it jcool-redis redis-cli`, or `railway connect Redis`.
 
 #### RedisMemoryHigh
 
@@ -811,7 +844,7 @@ INFO keyspace
 ```
 
 - **One queue's keys are the biggest.** Jobs are piling up behind a consumer that is not draining ([MessagingQueueConsumerLagging](#messagingqueueconsumerlagging)); the memory comes back as the queue drains.
-- **Growth that follows traffic.** Raise `maxmemory` (locally `REDIS_MAXMEMORY`, then recreate the container). Never change the policy away from `noeviction`.
+- **Growth that follows traffic.** Raise `maxmemory` (locally `REDIS_MAXMEMORY`, then recreate the container; on Railway, as in [step 1](#datastores-on-railway)). Never change the policy away from `noeviction`.
 
 #### RedisMaxmemoryUnset
 
@@ -877,7 +910,7 @@ ORDER BY xact_start;
 ```
 
 - **A blocker that is `idle in transaction`.** A session holds its locks without working; `SELECT pg_terminate_backend(<pid>)` rolls it back and frees the waiters.
-- **Many waiters on stock rows during a burst.** Checkouts for one SKU queue on its row under `INVENTORY_LOCK_STRATEGY=pessimistic`; this clears when the burst does.
+- **Many waiters on stock rows during a burst.** Checkouts for one SKU queue on its row under `INVENTORY_LOCK_STRATEGY=pessimistic` or `conditional`; this clears when the burst does.
 
 #### PostgresIdleInTransaction
 
@@ -1728,7 +1761,7 @@ Nothing moves checkout back into the api. The contract step dropped the api's or
 
 ### Redeploy Prometheus
 
-Prometheus is deployed by hand and bakes its rules and scrape config into its image, so CD never runs it ([Deploy the monitoring stack](#deploy-the-monitoring-stack)). After a merge that touches `infra/prometheus/`, redeploy it from the latest `main`. When the merge also adds a scrape target, `railway config apply` that declares the target variable comes first: the image refuses to start without `API_TARGET`, `ORDER_TARGET`, `INVENTORY_TARGET`, `PAYMENT_TARGET` and `LOKI_TARGET`.
+Prometheus is deployed by hand and bakes its rules and scrape config into its image, so CD never runs it ([Deploy the monitoring stack](#deploy-the-monitoring-stack)). After a merge that touches `infra/prometheus/`, redeploy it from the latest `main`. When the merge also adds a scrape target, `railway config apply` that declares the target variable comes first: the image refuses to start without `API_TARGET`, `ORDER_TARGET`, `INVENTORY_TARGET`, `PAYMENT_TARGET`, `LOKI_TARGET`, `POSTGRES_EXPORTER_TARGET`, `REDIS_EXPORTER_TARGET`, `PG_TARGETS` and `REDIS_TARGETS`.
 
 ```bash
 railway up --ci --service prometheus
@@ -1741,7 +1774,7 @@ Then check in its container (`railway ssh --service prometheus`) that the rules 
 # container (prometheus)
 wget -qO- localhost:9090/api/v1/rules | grep -o '"file":"[^"]*"' | sort -u          # the eight files under rules/
 wget -qO- 'localhost:9090/api/v1/query?query=checkout_saga_engine_up'                # one series, job jcool-order, value 1
-wget -qO- 'localhost:9090/api/v1/query?query=up'                                     # jcool-api, jcool-order, jcool-inventory and jcool-payment all 1
+wget -qO- 'localhost:9090/api/v1/query?query=up'                                     # jcool-api, jcool-order, jcool-inventory, jcool-payment and the datastore jobs all 1
 ```
 
 ### Run the system test
@@ -2045,7 +2078,7 @@ To turn AOF on, do it live first, then make it permanent:
 
 1. `CONFIG SET appendonly yes`. Redis writes the AOF from what it holds in memory. Wait until `INFO persistence` shows `aof_enabled:1` and `aof_rewrite_in_progress:0`.
 2. `CONFIG SET maxmemory-policy noeviction` if it is not already.
-3. Put both in the Redis service's start command (Settings → Custom Start Command), for example `redis-server --appendonly yes --maxmemory-policy noeviction` plus whatever the command already carried, so a restart keeps them.
+3. Put both in the Redis service's start command (Settings → Custom Start Command), for example `redis-server --appendonly yes --maxmemory-policy noeviction --maxmemory <bytes>` plus whatever the command already carried, so a restart keeps them. `maxmemory` is 75% of the service's memory limit ([Datastores on Railway](#datastores-on-railway)).
 
 Doing it in this order matters: a Redis that restarts with AOF newly enabled and no AOF file on disk can come up empty instead of loading its RDB snapshot.
 

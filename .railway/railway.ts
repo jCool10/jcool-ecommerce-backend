@@ -12,6 +12,8 @@ const INVENTORY_SERVICE_PORT = '3000';
 const PAYMENT_SERVICE_PORT = '3000';
 const ORDER_SERVICE_PORT = '3000';
 const PROMETHEUS_PORT = '9090';
+const POSTGRES_EXPORTER_PORT = '9187';
+const REDIS_EXPORTER_PORT = '9121';
 const GRAFANA_PORT = '3000';
 const LOKI_PORT = '3100';
 const ELASTICSEARCH_PORT = '9200';
@@ -125,6 +127,18 @@ const preserved = (names: string[]) => Object.fromEntries(names.map((name) => [n
 // the URLs in step with the databases and draws the links on Railway's canvas.
 const API_DATABASE_URL = '${{Postgres.DATABASE_URL}}';
 const REDIS_URL = '${{Redis.REDIS_URL}}';
+
+// What postgres-exporter probes, one host:port/database per server.
+const PG_TARGETS = [
+  'Postgres',
+  'user-postgres',
+  'inventory-postgres',
+  'payment-postgres',
+  'order-postgres',
+  'temporal-postgres',
+]
+  .map((name) => `\${{${name}.PGHOST}}:\${{${name}.PGPORT}}/\${{${name}.PGDATABASE}}`)
+  .join(' ');
 
 export default defineRailway(() => {
   const api = service(API_SERVICE, {
@@ -479,6 +493,33 @@ export default defineRailway(() => {
       PAYMENT_TARGET: `\${{payment-service.RAILWAY_PRIVATE_DOMAIN}}:${PAYMENT_SERVICE_PORT}`,
       ORDER_TARGET: `\${{order-service.RAILWAY_PRIVATE_DOMAIN}}:${ORDER_SERVICE_PORT}`,
       LOKI_TARGET: `\${{loki.RAILWAY_PRIVATE_DOMAIN}}:${LOKI_PORT}`,
+      POSTGRES_EXPORTER_TARGET: `\${{postgres-exporter.RAILWAY_PRIVATE_DOMAIN}}:${POSTGRES_EXPORTER_PORT}`,
+      REDIS_EXPORTER_TARGET: `\${{redis-exporter.RAILWAY_PRIVATE_DOMAIN}}:${REDIS_EXPORTER_PORT}`,
+      PG_TARGETS,
+      REDIS_TARGETS: 'redis://${{Redis.REDISHOST}}:${{Redis.REDISPORT}}',
+    },
+  });
+
+  // Deployed by hand with `railway up`, like Prometheus (RUNBOOK "Datastores on Railway"). No domain: `/probe`
+  // signs in to whatever target it is handed, which is safe only while every service on the private
+  // network is the project's own.
+  const postgresExporter = service('postgres-exporter', {
+    build: { builder: 'DOCKERFILE', dockerfilePath: 'infra/postgres-exporter/Dockerfile' },
+    deploy: { numReplicas: 1, healthcheckPath: '/metrics', healthcheckTimeout: 60, restartPolicyMaxRetries: 5 },
+    env: {
+      // The `metrics` role's password on every server, set by hand with the role.
+      ...preserved(['PG_METRICS_PASSWORD']),
+      PORT: POSTGRES_EXPORTER_PORT,
+    },
+  });
+
+  const redisExporter = service('redis-exporter', {
+    build: { builder: 'DOCKERFILE', dockerfilePath: 'infra/redis-exporter/Dockerfile' },
+    deploy: { numReplicas: 1, healthcheckPath: '/health', healthcheckTimeout: 60, restartPolicyMaxRetries: 5 },
+    env: {
+      PORT: REDIS_EXPORTER_PORT,
+      // Sent to every target whose URL carries none, so the scrape config holds no password.
+      REDIS_PASSWORD: '${{Redis.REDISPASSWORD}}',
     },
   });
 
@@ -550,6 +591,8 @@ export default defineRailway(() => {
       elasticsearch,
       prometheusData,
       prometheus,
+      postgresExporter,
+      redisExporter,
       lokiChunks,
       lokiData,
       loki,

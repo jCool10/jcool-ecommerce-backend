@@ -25,6 +25,8 @@ const ORDER_B = testId();
 const LAST_UNIT = 1;
 
 type Hold = (tx: DrizzleTx, orderId: string) => Promise<void>;
+const STRATEGIES = ['pessimistic', 'optimistic', 'conditional'] as const;
+type Strategy = (typeof STRATEGIES)[number];
 
 // The holder commits only once the contender is parked on its row lock, so the contender
 // re-evaluates against an empty shelf.
@@ -52,14 +54,13 @@ async function raceForTheLastUnit(db: DrizzleDB, pool: Pool, holder: Hold, conte
   return result;
 }
 
-// A rolling deploy runs both lock strategies against one database, so each must be safe against the
-// other. Both live on the repository, so one app races them.
+// A rolling deploy runs two lock strategies against one database, so each must be safe against every
+// other. All live on the repository, so one app races them.
 describe('Inventory reserve across a mixed-strategy fleet (integration, real Postgres)', () => {
   let app: INestApplication;
   let pool: Pool;
   let db: DrizzleDB;
-  let pessimistic: Hold;
-  let optimistic: Hold;
+  const holds = {} as Record<Strategy, Hold>;
 
   beforeAll(async () => {
     // Pinned against a local .env; with nothing available the shortfall throws before any retry.
@@ -67,8 +68,9 @@ describe('Inventory reserve across a mixed-strategy fleet (integration, real Pos
     const repo = app.get<StockRepositoryPort>(STOCK_REPOSITORY);
     const lines = [{ variantId: SKU, quantity: LAST_UNIT }];
     const options = () => ({ expiresAt: new Date(Date.now() + 60 * 60_000), reservationIds: [testId()] });
-    pessimistic = (tx, orderId) => repo.reservePessimistic(tx, orderId, lines, options());
-    optimistic = (tx, orderId) => repo.reserveOptimistic(tx, orderId, lines, options());
+    holds.pessimistic = (tx, orderId) => repo.reservePessimistic(tx, orderId, lines, options());
+    holds.optimistic = (tx, orderId) => repo.reserveOptimistic(tx, orderId, lines, options());
+    holds.conditional = (tx, orderId) => repo.reserveConditional(tx, orderId, lines, options());
   });
   closeAppAfterAll(() => app);
   resetDatabaseBeforeEach(() => pool);
@@ -84,16 +86,12 @@ describe('Inventory reserve across a mixed-strategy fleet (integration, real Pos
     expect(rows.map((row) => row.orderId)).toEqual([ORDER_A]);
   }
 
-  // The optimistic UPDATE parks on the holder's row lock and re-evaluates its predicate afterwards.
-  it('refuses an optimistic contender for a unit a pessimistic holder took', async () => {
+  // An UPDATE contender parks on the holder's row lock and re-evaluates its predicate afterwards.
+  it.each(
+    STRATEGIES.flatMap((holder) => STRATEGIES.filter((c) => c !== holder).map((contender) => [contender, holder])),
+  )('refuses a %s contender for a unit a %s holder took', async (contender, holder) => {
     await seedStock(app, SKU, LAST_UNIT);
 
-    await expectSoldOutWithoutOverselling(await raceForTheLastUnit(db, pool, pessimistic, optimistic));
-  });
-
-  it('refuses a pessimistic contender for a unit an optimistic holder took', async () => {
-    await seedStock(app, SKU, LAST_UNIT);
-
-    await expectSoldOutWithoutOverselling(await raceForTheLastUnit(db, pool, optimistic, pessimistic));
+    await expectSoldOutWithoutOverselling(await raceForTheLastUnit(db, pool, holds[holder], holds[contender]));
   });
 });

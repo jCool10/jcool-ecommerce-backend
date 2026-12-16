@@ -53,3 +53,55 @@ scrape_configs:
       - source_labels: [__name__]
         regex: loki_(request_duration_seconds_count|discarded_samples_total|ingester_chunks_flush_failures_total)
         action: keep
+
+  # The datastore jobs of prometheus.yml. Every Railway Postgres names its database `railway`, so
+  # `instance` is the host's first label, which is the service name, on both jobs.
+  - job_name: postgres
+    metrics_path: /probe
+    params:
+      auth_module: [metrics]
+    static_configs:
+      - targets: [__PG_TARGETS__]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        regex: '([^.:]+).*'
+        target_label: instance
+      - target_label: __address__
+        replacement: '__POSTGRES_EXPORTER_TARGET__'
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: pg_settings_max_connections
+        target_label: __tmp_keep
+        replacement: 'true'
+      - source_labels: [__name__, __tmp_keep]
+        regex: 'pg_settings_.+;'
+        action: drop
+      - regex: __tmp_keep
+        action: labeldrop
+
+  - job_name: redis
+    metrics_path: /scrape
+    static_configs:
+      - targets: [__REDIS_TARGETS__]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        regex: 'redis://([^.:/]+).*'
+        target_label: instance
+      - target_label: __address__
+        replacement: '__REDIS_EXPORTER_TARGET__'
+
+  - job_name: postgres-exporter
+    static_configs:
+      - targets: ['__POSTGRES_EXPORTER_TARGET__']
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'pg_.+'
+        action: drop
+
+  - job_name: redis-exporter
+    static_configs:
+      - targets: ['__REDIS_EXPORTER_TARGET__']

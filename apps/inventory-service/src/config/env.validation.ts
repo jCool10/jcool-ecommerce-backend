@@ -16,6 +16,7 @@ import {
 export enum InventoryLockStrategy {
   Pessimistic = 'pessimistic',
   Optimistic = 'optimistic',
+  Conditional = 'conditional',
 }
 
 const PlatformEnv = ResilienceEnv(ObservabilityEnv(RedisEnv(DatabaseEnv(ThrottleEnv(AppEnv(EmptyEnv))))));

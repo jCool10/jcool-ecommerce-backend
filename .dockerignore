@@ -43,9 +43,14 @@ bruno
 k6
 test/load
 
-# Railway has no bind mounts: the prometheus, grafana, loki and elasticsearch images bake their config
-# instead, so these files must be in the context. Last match wins, which is why the secrets directory
-# is re-excluded below — it must stay out of every image, including the api's `COPY . .`.
+# Railway has no bind mounts: the prometheus, grafana, loki, elasticsearch and exporter images bake their
+# config instead, so these files must be in the context. Last match wins, which is why the secrets
+# directory is re-excluded below — it must stay out of every image, including the api's `COPY . .`.
+!infra/postgres-exporter/Dockerfile
+!infra/postgres-exporter/entrypoint.sh
+!infra/postgres-exporter/postgres_exporter.yml
+!infra/postgres-exporter/queries.yml
+!infra/redis-exporter/Dockerfile
 !infra/prometheus/Dockerfile
 !infra/prometheus/prometheus.railway.yml
 !infra/prometheus/railway-entrypoint.sh

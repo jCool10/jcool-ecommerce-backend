@@ -110,7 +110,7 @@ describe('Inventory participant over the internal API (integration, real Postgre
     });
   });
 
-  describe.each(['pessimistic', 'optimistic'] as const)('%s strategy', (strategy) => {
+  describe.each(['pessimistic', 'optimistic', 'conditional'] as const)('%s strategy', (strategy) => {
     let app: INestApplication;
     let pool: Pool;
     const { tryReserve: tryLines, command } = api(() => app);

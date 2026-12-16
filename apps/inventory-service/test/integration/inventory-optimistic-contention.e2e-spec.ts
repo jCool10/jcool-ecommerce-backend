@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { beforeAll, describe, expect, it } from 'vitest';
+import type { StockReserveOutcome } from '@jcool/metrics-port';
 import type { DrizzleDB } from '../../src/database';
 import {
   STOCK_REPOSITORY,
@@ -42,6 +43,7 @@ interface Contenders {
 async function forceCasMiss(
   { db, pool, repo }: Contenders,
   line: ReservationLine,
+  bStatements: StockReserveOutcome[] = [],
 ): Promise<PromiseSettledResult<void>> {
   let releaseA!: () => void;
   const aMayCommit = new Promise<void>((resolve) => (releaseA = resolve));
@@ -56,7 +58,10 @@ async function forceCasMiss(
   await aHasReserved;
 
   const b = db.transaction(async (tx) => {
-    await repo.reserveOptimistic(tx, ORDER_B, [line], holdOptions());
+    await repo.reserveOptimistic(tx, ORDER_B, [line], {
+      ...holdOptions(),
+      onStatement: (outcome) => bStatements.push(outcome),
+    });
   });
   // B is expected to reject, and it is not observed until the `allSettled` below. Marking it handled
   // at creation keeps a failure before that point from surfacing as an unhandled rejection at pool
@@ -89,8 +94,10 @@ describe('Inventory optimistic reserve under version contention (integration, re
 
       // The no-retry sibling below is the canary: if forcing ever failed to force, that one goes
       // red. So reaching reserved=2 here means B recovered via retry, not that it never contended.
-      const result = await forceCasMiss({ db, pool, repo }, { variantId: SKU, quantity: 1 });
+      const statements: StockReserveOutcome[] = [];
+      const result = await forceCasMiss({ db, pool, repo }, { variantId: SKU, quantity: 1 }, statements);
       expect(result.status).toBe('fulfilled');
+      expect(statements).toEqual(['cas_lost', 'won']);
 
       const stock = await readStock(app, SKU);
       expect(stock.quantityReserved).toBe(2);
@@ -121,7 +128,9 @@ describe('Inventory optimistic reserve under version contention (integration, re
     it('fails a lost CAS with no retries as a conflict, not a shortfall', async () => {
       await seedStock(app, SKU, 10); // ample stock: the failure must be contention, not a shortfall
 
-      const result = await forceCasMiss({ db, pool, repo }, { variantId: SKU, quantity: 1 });
+      const statements: StockReserveOutcome[] = [];
+      const result = await forceCasMiss({ db, pool, repo }, { variantId: SKU, quantity: 1 }, statements);
+      expect(statements).toEqual(['cas_lost']);
 
       // Distinct from a real shortfall, so the boundary can answer 409 "retry" rather than sold out.
       expect(result.status).toBe('rejected');
