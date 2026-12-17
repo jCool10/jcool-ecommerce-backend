@@ -23,6 +23,14 @@ const DASHBOARD = {
   panels: [
     { targets: [{ expr: 'sum(rate(orders_created_total[5m]))' }, { expr: 'vector(1)' }] },
     {
+      targets: [
+        {
+          expr: 'sum by (queryid) (rate(statements_calls_total[5m])) * on (queryid) group_left (query) statement_text_info',
+        },
+        { expr: 'statement_rows_total * ignoring (le) group_right statement_text_info' },
+      ],
+    },
+    {
       panels: [
         {
           targets: [
@@ -58,6 +66,9 @@ describe('referencedMetricNames', () => {
       'http_requests_total',
       'orders_created_total',
       'queue_depth',
+      'statement_rows_total',
+      'statement_text_info',
+      'statements_calls_total',
       'up',
     ]);
   });

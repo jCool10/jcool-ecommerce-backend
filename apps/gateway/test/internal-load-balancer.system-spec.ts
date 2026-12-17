@@ -29,10 +29,13 @@ describe('gateway: internal load balancer over id-service', () => {
     replicas = await Promise.all([1, 2, 3].map(() => startFixture(network, 'fake-id-service.cjs', ID_SERVICE_ALIAS)));
     gateway = await startGateway(network, {
       // Never called here: the public site is covered by its own suite.
-      API_UPSTREAM: 'api:3000',
-      INVENTORY_UPSTREAM: 'inventory:3000',
+      API_UPSTREAM_HOST: 'api',
+      API_UPSTREAM_PORT: '3000',
+      INVENTORY_UPSTREAM_HOST: 'inventory',
+      INVENTORY_UPSTREAM_PORT: '3000',
       PAYMENT_UPSTREAM: 'payment:3000',
-      ORDER_UPSTREAM: 'order:3000',
+      ORDER_UPSTREAM_HOST: 'order',
+      ORDER_UPSTREAM_PORT: '3000',
       ID_SERVICE_HOST: ID_SERVICE_ALIAS,
       ID_SERVICE_PORT: String(ID_SERVICE_PORT),
       // Outlasts every run of requests below, so a replica seen once was seen once because it sat out.

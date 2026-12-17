@@ -141,7 +141,8 @@ groups:
       # check the row's `attempts` before treating it as a stalled relay — a climbing count is one
       # poisoned row, a flat 0 is a relay that never ran (RUNBOOK.md, "Outbox relay is not draining").
       - alert: OutboxMessageStale
-        expr: outbox_oldest_age_seconds > 60
+        # Read from the database, so every replica of a service reports the same rows.
+        expr: max by (job) (outbox_oldest_age_seconds) > 60
         for: 2m
         labels:
           severity: page
@@ -151,7 +152,7 @@ groups:
       # Sizes the incident above, and a ticket on its own: a backlog this deep with a healthy age is
       # a traffic burst the relay is still working through, not an outage.
       - alert: OutboxBacklogGrowing
-        expr: outbox_backlog_pending > 100
+        expr: max by (job) (outbox_backlog_pending) > 100
         for: 10m
         labels:
           severity: ticket

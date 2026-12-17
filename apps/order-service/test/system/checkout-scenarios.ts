@@ -1,4 +1,4 @@
-import { metricSum } from './checkout-observers';
+import { metricMax } from './checkout-observers';
 import { type Buyer, type CheckoutStack, expectStatus, waitFor } from './checkout-stack';
 
 export const ORDER_MAIL_SUBJECT = 'Your order is confirmed';
@@ -81,8 +81,9 @@ export function checkoutScenarios(stack: () => CheckoutStack) {
     return row.reserved;
   }
 
+  /** The most open of the replicas' breakers: 2 once any has opened, 0 once all have closed. */
   async function breakerState(breaker: string): Promise<number> {
-    return metricSum(
+    return metricMax(
       await stack().scrapeOrderMetrics(),
       'circuit_breaker_state',
       (labels) => labels.breaker === breaker,

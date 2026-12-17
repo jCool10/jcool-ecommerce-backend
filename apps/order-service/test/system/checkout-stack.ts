@@ -50,6 +50,18 @@ const APP_IMAGES: Record<AppService, { dockerfile: string; tag: string }> = {
   'order-service': { dockerfile: 'apps/order-service/Dockerfile', tag: 'jcool-order-service:system-test' },
 };
 const TEMPORAL_IMAGE = { dockerfile: 'infra/temporal/Dockerfile', tag: 'jcool-temporal:system-test' };
+
+/** Containers per replicated service, all behind its one network alias, as docker-compose.replicas.yml runs them. */
+export const SYSTEM_REPLICAS = replicaCount(process.env.SYSTEM_REPLICAS);
+// The services the gateway resolves itself; the others keep one container whatever the count.
+const REPLICATED: ReadonlySet<AppService> = new Set(['api', 'inventory-service', 'order-service']);
+
+function replicaCount(value: string | undefined): number {
+  const count = Number(value ?? 1);
+  if (!Number.isInteger(count) || count < 1)
+    throw new Error(`SYSTEM_REPLICAS must be a whole number >= 1, got ${value}`);
+  return count;
+}
 // Covers the saga worker's longest reconnect backoff (30s plus jitter).
 const RESTORE_MS = 60_000;
 
@@ -79,9 +91,11 @@ const RESTORE_ORDER: ServiceName[] = [
 type Env = Record<string, string>;
 
 interface Slot {
-  container: StartedTestContainer;
+  /** One per replica. */
+  containers: StartedTestContainer[];
   /** A fresh container of the service, the way a redeploy brings one up. */
   launch: (env: Env) => Promise<StartedTestContainer>;
+  replicas: number;
   env: Env;
   overridden: boolean;
   /** Stopped and removed by a recreate whose launch then failed. */
@@ -208,65 +222,79 @@ export class CheckoutStack {
   async stop(): Promise<void> {
     await this.sagaObserver?.close();
     await Promise.allSettled([...this.pools.values()].map((pool) => pool.end()));
-    await Promise.allSettled([...this.slots.values()].map(({ container }) => container.stop()));
+    await Promise.allSettled([...this.slots.values()].flatMap(({ containers }) => containers.map((c) => c.stop())));
     await Promise.allSettled(this.infra.map((container) => container.stop()));
     await this.network.stop();
   }
 
   // --- lifecycle -------------------------------------------------------------------------------
+  // A service-wide fault takes every replica of the service; killReplica takes one.
 
-  /** SIGKILL: no shutdown hook runs, and the container stays to be started again. */
+  /** SIGKILL: no shutdown hook runs, and the containers stay to be started again. */
   async killService(name: ServiceName): Promise<void> {
-    const { client, container } = await this.docker(name);
-    await client.container.getById(container.getId()).kill({ signal: 'SIGKILL' });
+    await Promise.all(this.slot(name).containers.map((_, replica) => this.killReplica(name, replica)));
+  }
+
+  async killReplica(name: ServiceName, replica: number): Promise<void> {
+    const client = await getContainerRuntimeClient();
+    await client.container.getById(this.replica(name, replica).getId()).kill({ signal: 'SIGKILL' });
   }
 
   /** SIGTERM, with the grace Railway gives a draining deployment. */
   async stopService(name: ServiceName, graceMs = 30_000): Promise<void> {
-    const { client, container } = await this.docker(name);
-    await client.container.stop(client.container.getById(container.getId()), { timeout: graceMs });
+    const client = await getContainerRuntimeClient();
+    await Promise.all(
+      this.slot(name).containers.map((container) =>
+        client.container.stop(client.container.getById(container.getId()), { timeout: graceMs }),
+      ),
+    );
   }
 
-  /** The same container again; ports are re-read, since Docker maps new ones on every start. */
+  /** The same containers again; ports are re-read, since Docker maps new ones on every start. */
   async startService(name: ServiceName): Promise<void> {
-    await this.slot(name).container.restart();
+    await Promise.all(this.slot(name).containers.map((container) => container.restart()));
     if (name === 'temporal') {
       await this.sagaObserver?.close();
       this.sagaObserver = await SagaObserver.connect(this.address('temporal', TEMPORAL_PORT));
     }
   }
 
-  /** A new container with `overrides` on top of the service's env, ready by its own healthcheck. */
+  /** New containers with `overrides` on top of the service's env, ready by their own healthcheck. */
   async recreateService(name: ServiceName, overrides: Env): Promise<void> {
     const slot = this.slot(name);
-    if (!slot.removed) await slot.container.stop({ timeout: 30_000 });
+    if (!slot.removed) await Promise.all(slot.containers.map((container) => container.stop({ timeout: 30_000 })));
     slot.removed = true;
-    slot.container = await slot.launch({ ...slot.env, ...overrides });
+    slot.containers = await this.launchReplicas(slot.launch, { ...slot.env, ...overrides }, slot.replicas);
     slot.removed = false;
     slot.overridden = Object.entries(overrides).some(([key, value]) => slot.env[key] !== value);
   }
 
-  async isRunning(name: ServiceName): Promise<boolean> {
-    const { client, container } = await this.docker(name);
-    return (await client.container.inspect(client.container.getById(container.getId()))).State.Running;
-  }
-
-  /** Back to the stack every scenario starts from: no toxics, a clean fake, every service up. */
+  /** Back to the stack every scenario starts from: no toxics, a clean fake, every replica up. */
   async restore(): Promise<void> {
     await this.toxiproxy.clearToxics();
     await this.stripe.reset();
     for (const name of RESTORE_ORDER) {
       const slot = this.slots.get(name);
       if (slot === undefined) continue;
-      if (slot.overridden || slot.removed) await this.recreateService(name, {});
-      else if (!(await this.isRunning(name))) await this.startService(name);
+      if (slot.overridden || slot.removed) {
+        await this.recreateService(name, {});
+        continue;
+      }
+      const stopped = [];
+      for (const container of slot.containers) if (!(await this.containerRunning(container))) stopped.push(container);
+      if (stopped.length === slot.containers.length) await this.startService(name);
+      else await Promise.all(stopped.map((container) => container.restart()));
     }
     // A scenario that failed midway can leave the saga worker reconnecting; the next must not start on it.
-    await waitFor(
-      async () => (await this.direct('order-service', 'GET', '/health/ready')).status,
-      (status) => status === 200,
-      RESTORE_MS,
-      'order-service ready',
+    await Promise.all(
+      this.slot('order-service').containers.map((container, replica) =>
+        waitFor(
+          async () => (await request('GET', `${this.urlOf(container, APP_PORT)}/health/ready`, {})).status,
+          (status) => status === 200,
+          RESTORE_MS,
+          `order-service replica ${replica} ready`,
+        ),
+      ),
     );
     await this.waitForSagaWorker();
   }
@@ -274,6 +302,7 @@ export class CheckoutStack {
   /**
    * Temporal answering is not enough: after an outage each poller of the saga worker comes back on
    * its own backoff, and a cancel needs the activity one. Paced, as each scrape spends visibility calls.
+   * Every replica's engine must be up, since any of them may be handed the next request.
    */
   async waitForSagaWorker(): Promise<void> {
     const pollers = (samples: MetricSample[], type: string) =>
@@ -287,7 +316,7 @@ export class CheckoutStack {
           activity: pollers(samples, 'activity'),
         };
       },
-      ({ up, workflow, activity }) => up === 1 && workflow > 0 && activity > 0,
+      ({ up, workflow, activity }) => up === this.slot('order-service').replicas && workflow > 0 && activity > 0,
       RESTORE_MS,
       'saga worker polling',
       1_000,
@@ -490,9 +519,20 @@ export class CheckoutStack {
     return this.sagaObserver;
   }
 
+  /** Every running replica's samples, each labelled with its `replica`: sum a counter, take the max of a gauge. */
   async scrapeMetrics(name: AppService): Promise<MetricSample[]> {
-    const res = expectStatus(await this.direct(name, 'GET', '/metrics', { token: this.secrets.metricsToken }), 200);
-    return parseMetrics(res.body as string);
+    const scrapes = await Promise.all(
+      this.slot(name).containers.map(async (container, replica) => {
+        if (!(await this.containerRunning(container))) return [];
+        const url = `${this.urlOf(container, APP_PORT)}/metrics`;
+        const res = expectStatus(await request('GET', url, { token: this.secrets.metricsToken }), 200);
+        return parseMetrics(res.body as string).map((sample) => ({
+          ...sample,
+          labels: { ...sample.labels, replica: String(replica) },
+        }));
+      }),
+    );
+    return scrapes.flat();
   }
 
   scrapeOrderMetrics(): Promise<MetricSample[]> {
@@ -513,8 +553,9 @@ export class CheckoutStack {
 
   // --- wiring ----------------------------------------------------------------------------------
 
+  /** The first replica's: how the harness reaches a service's /internal and /health. */
   private address(name: ServiceName, port: number): string {
-    const { container } = this.slot(name);
+    const container = this.replica(name, 0);
     return `${container.getHost()}:${container.getMappedPort(port)}`;
   }
 
@@ -528,24 +569,41 @@ export class CheckoutStack {
     return slot;
   }
 
-  private async docker(name: ServiceName) {
-    return { client: await getContainerRuntimeClient(), container: this.slot(name).container };
+  private replica(name: ServiceName, replica: number): StartedTestContainer {
+    const container = this.slot(name).containers[replica];
+    if (container === undefined) throw new Error(`${name} has no replica ${replica}`);
+    return container;
   }
 
-  private async launch(name: ServiceName, env: Env, launch: Slot['launch']): Promise<void> {
-    this.slots.set(name, { container: await launch(env), launch, env, overridden: false, removed: false });
+  private async containerRunning(container: StartedTestContainer): Promise<boolean> {
+    const client = await getContainerRuntimeClient();
+    return (await client.container.inspect(client.container.getById(container.getId()))).State.Running;
+  }
+
+  private async launch(name: ServiceName, env: Env, launch: Slot['launch'], replicas = 1): Promise<void> {
+    const containers = await this.launchReplicas(launch, env, replicas);
+    this.slots.set(name, { containers, launch, replicas, env, overridden: false, removed: false });
+  }
+
+  private launchReplicas(launch: Slot['launch'], env: Env, replicas: number): Promise<StartedTestContainer[]> {
+    return Promise.all(Array.from({ length: replicas }, () => launch(env)));
   }
 
   private launchApp(app: AppService): Promise<void> {
-    return this.launch(app, this.env[app], (env) =>
-      new GenericContainer(APP_IMAGES[app].tag)
-        .withNetwork(this.network)
-        .withNetworkAliases(app)
-        .withEnvironment(env)
-        .withExposedPorts(APP_PORT)
-        .withWaitStrategy(Wait.forHttp('/health/ready', APP_PORT))
-        .withStartupTimeout(120_000)
-        .start(),
+    const replicas = REPLICATED.has(app) ? SYSTEM_REPLICAS : 1;
+    return this.launch(
+      app,
+      this.env[app],
+      (env) =>
+        new GenericContainer(APP_IMAGES[app].tag)
+          .withNetwork(this.network)
+          .withNetworkAliases(app)
+          .withEnvironment(env)
+          .withExposedPorts(APP_PORT)
+          .withWaitStrategy(Wait.forHttp('/health/ready', APP_PORT))
+          .withStartupTimeout(120_000)
+          .start(),
+      replicas,
     );
   }
 
@@ -641,12 +699,15 @@ export class CheckoutStack {
   private gatewayEnv(): Env {
     return {
       PORT: String(GATEWAY_PORT),
-      API_UPSTREAM: `api:${APP_PORT}`,
+      API_UPSTREAM_HOST: 'api',
+      API_UPSTREAM_PORT: String(APP_PORT),
       AUTH_UPSTREAM: `user-service:${APP_PORT}`,
       AUTH_UPSTREAM_REQUIRED: 'true',
-      INVENTORY_UPSTREAM: `inventory-service:${APP_PORT}`,
+      INVENTORY_UPSTREAM_HOST: 'inventory-service',
+      INVENTORY_UPSTREAM_PORT: String(APP_PORT),
       PAYMENT_UPSTREAM: `payment-service:${APP_PORT}`,
-      ORDER_UPSTREAM: `order-service:${APP_PORT}`,
+      ORDER_UPSTREAM_HOST: 'order-service',
+      ORDER_UPSTREAM_PORT: String(APP_PORT),
       ID_LB_PORT: '4000',
       ID_SERVICE_HOST: 'id-service',
       ID_SERVICE_PORT: String(APP_PORT),

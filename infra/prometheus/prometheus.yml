@@ -24,8 +24,13 @@ scrape_configs:
     authorization:
       type: Bearer
       credentials_file: /etc/prometheus/secrets/metrics-token
-    static_configs:
-      - targets: ['app:3000']
+    # One target per replica, with its address as `instance`: the service name resolves to every
+    # replica under docker-compose.replicas.yml, and a static target would scrape whichever answered.
+    dns_sd_configs:
+      - names: ['app']
+        type: A
+        port: 3000
+        refresh_interval: 15s
 
   # Same token: compose passes the api's METRICS_TOKEN to every service.
   - job_name: jcool-inventory
@@ -33,8 +38,11 @@ scrape_configs:
     authorization:
       type: Bearer
       credentials_file: /etc/prometheus/secrets/metrics-token
-    static_configs:
-      - targets: ['inventory-service:3000']
+    dns_sd_configs:
+      - names: ['inventory-service']
+        type: A
+        port: 3000
+        refresh_interval: 15s
 
   - job_name: jcool-payment
     metrics_path: /metrics
@@ -49,8 +57,11 @@ scrape_configs:
     authorization:
       type: Bearer
       credentials_file: /etc/prometheus/secrets/metrics-token
-    static_configs:
-      - targets: ['order-service:3000']
+    dns_sd_configs:
+      - names: ['order-service']
+        type: A
+        port: 3000
+        refresh_interval: 15s
 
   # Down while the user-service profile is off; nothing alerts on it.
   - job_name: jcool-user

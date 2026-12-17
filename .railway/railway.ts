@@ -237,13 +237,18 @@ export default defineRailway(() => {
       drainingSeconds: 20,
     },
     // IPv6 only: the private DNS answers both families and Go dials IPv4 first, while the api trusts
-    // fd12::/16 alone. Legacy, IPv6-only environments agree.
+    // fd12::/16 alone. Legacy, IPv6-only environments agree. The api, inventory and order upstreams
+    // are resolved by the gateway itself (UPSTREAM_IP_VERSIONS); the payment one is dialled as tcp6/.
     env: {
       PORT: '8080',
-      API_UPSTREAM: `tcp6/\${{${API_SERVICE}.RAILWAY_PRIVATE_DOMAIN}}:${API_PORT}`,
-      INVENTORY_UPSTREAM: `tcp6/\${{inventory-service.RAILWAY_PRIVATE_DOMAIN}}:${INVENTORY_SERVICE_PORT}`,
+      API_UPSTREAM_HOST: `\${{${API_SERVICE}.RAILWAY_PRIVATE_DOMAIN}}`,
+      API_UPSTREAM_PORT: API_PORT,
+      INVENTORY_UPSTREAM_HOST: '${{inventory-service.RAILWAY_PRIVATE_DOMAIN}}',
+      INVENTORY_UPSTREAM_PORT: INVENTORY_SERVICE_PORT,
+      ORDER_UPSTREAM_HOST: '${{order-service.RAILWAY_PRIVATE_DOMAIN}}',
+      ORDER_UPSTREAM_PORT: ORDER_SERVICE_PORT,
+      UPSTREAM_IP_VERSIONS: 'ipv6',
       PAYMENT_UPSTREAM: `tcp6/\${{payment-service.RAILWAY_PRIVATE_DOMAIN}}:${PAYMENT_SERVICE_PORT}`,
-      ORDER_UPSTREAM: `tcp6/\${{order-service.RAILWAY_PRIVATE_DOMAIN}}:${ORDER_SERVICE_PORT}`,
       ID_SERVICE_HOST: idService.env.RAILWAY_PRIVATE_DOMAIN,
       ID_SERVICE_PORT,
       ID_LB_PORT,
@@ -298,7 +303,7 @@ export default defineRailway(() => {
     defaultMountPath: '/var/lib/postgresql/data',
   });
 
-  // No source, like the id-service: CD uploads it. No domain: the gateway's INVENTORY_UPSTREAM and the
+  // No source, like the id-service: CD uploads it. No domain: the gateway's inventory upstream and the
   // order-service's internal calls are the only ways in.
   const inventoryService = service('inventory-service', {
     build: { builder: 'DOCKERFILE', dockerfilePath: 'apps/inventory-service/Dockerfile' },
@@ -380,7 +385,7 @@ export default defineRailway(() => {
     defaultMountPath: '/var/lib/postgresql/data',
   });
 
-  // No source, like the payment-service. No domain: the gateway's ORDER_UPSTREAM is the only way in.
+  // No source, like the payment-service. No domain: the gateway's order upstream is the only way in.
   const orderService = service('order-service', {
     build: { builder: 'DOCKERFILE', dockerfilePath: 'apps/order-service/Dockerfile' },
     deploy: {

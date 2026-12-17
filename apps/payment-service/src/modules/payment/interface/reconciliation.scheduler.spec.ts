@@ -93,6 +93,17 @@ describe('ReconciliationScheduler', () => {
     );
   });
 
+  it('stays quiet on a tick another replica took', async () => {
+    const { make, info, error } = build({}, vi.fn().mockResolvedValue(null));
+    const scheduler = make();
+    info.mockClear();
+
+    await scheduler.tick();
+
+    expect(info).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it('skips a tick while the previous sweep is still working', async () => {
     let release: () => void = () => {};
     const execute = vi.fn(() => new Promise<ReconcileTccSummary>((resolve) => (release = () => resolve(IDLE))));

@@ -118,6 +118,23 @@ tests:
         alertname: CheckoutSagaEngineDown
         exp_alerts: []
 
+  # One replica of two loses Temporal: the healthy one does not hide it.
+  - interval: 1m
+    input_series:
+      - series: 'checkout_saga_engine_up{job="jcool-order", instance="10.0.0.2:3000"}'
+        values: '1x25'
+      - series: 'checkout_saga_engine_up{job="jcool-order", instance="10.0.0.3:3000"}'
+        values: '1x5 0x10 1x10'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: CheckoutSagaEngineDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: 'The order-service cannot read the checkout sagas from Temporal'
+              description: 'The saga collector has not read Temporal within 2s for 2 minutes, and every other saga gauge is withdrawn meanwhile. With Temporal down, checkout answers 503, no saga moves, and the order-service''s /health/ready is down too, so a deploy stops at it; the api, the gateway and a freeze flip are unaffected. With only its visibility store slow, checkout still works but every saga alert is blind. RUNBOOK → The checkout saga → CheckoutSagaEngineDown.'
+
   # One Failed run: it fires at the first sample above 0, with no hold, and clears once the run
   # leaves the gauge's one-hour window.
   - interval: 1m

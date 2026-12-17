@@ -14,8 +14,7 @@ const INTERVAL_NAME = 'payment-reconcile';
 /**
  * Owns the schedule and nothing else, so the sweep stays a plain use case a test can call directly.
  * The interval is registered dynamically rather than via `@Cron`, whose decorator is evaluated long
- * before ConfigService exists. Single-instance by design — replicas stay correct but duplicate
- * gateway calls.
+ * before ConfigService exists. Every replica ticks; the use case lets one sweep run at a time across them.
  */
 @Injectable()
 export class ReconciliationScheduler implements OnModuleInit, OnModuleDestroy {
@@ -70,8 +69,8 @@ export class ReconciliationScheduler implements OnModuleInit, OnModuleDestroy {
       const summary = await runInJobContext(this.cls, INTERVAL_NAME, () =>
         withSpan('payment.reconcile', () => this.reconcileTccPayments.execute(this.sweep)),
       );
-      // Idle sweeps are the common case; logging them buries the ticks that did something.
-      if (summary.scanned > 0) {
+      // Idle sweeps, and ticks another replica took, are the common case; logging them buries the rest.
+      if (summary !== null && summary.scanned > 0) {
         this.logger.info(summary, 'reconciliation sweep completed');
       }
     } catch (error) {

@@ -319,6 +319,24 @@ tests:
               summary: 'Outbox backlog above 100 rows'
               description: 'Sustained backlog — read against outbox_oldest_age_seconds to tell a burst from a stall.'
 
+  - name: two replicas reading one stale outbox page once for their service
+    interval: 15s
+    input_series:
+      - series: 'outbox_oldest_age_seconds{job="jcool-order", instance="10.0.0.2:3000"}'
+        values: '61+2x40'
+      - series: 'outbox_oldest_age_seconds{job="jcool-order", instance="10.0.0.3:3000"}'
+        values: '61+2x40'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: OutboxMessageStale
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: jcool-order
+            exp_annotations:
+              summary: 'Outbox relay is not draining'
+              description: 'Oldest unpublished outbox row older than 60s for 2m — events are committed but never delivered.'
+
   - name: a single dead letter pages at once and resolves once it ages out
     interval: 15s
     input_series:

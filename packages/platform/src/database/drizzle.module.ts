@@ -51,7 +51,8 @@ export class DrizzleModule implements OnModuleInit, OnApplicationShutdown {
         },
         ...POOL_METRIC_PROVIDERS,
       ],
-      exports: [DRIZZLE],
+      // The pool for what needs one connection throughout, like a session-level advisory lock.
+      exports: [DRIZZLE, PG_POOL],
     };
   }
 

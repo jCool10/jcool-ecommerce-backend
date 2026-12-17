@@ -61,7 +61,8 @@ function metricNames(exprs: string[]): string[] {
       .replace(/"[^"]*"/g, '')
       .replace(/\{[^}]*\}/g, '')
       .replace(/\[[^\]]*\]/g, '')
-      .replace(/\b(by|without|on|ignoring)\s*\([^)]*\)/g, '');
+      .replace(/\b(by|without|on|ignoring)\s*\([^)]*\)/g, '')
+      .replace(/\bgroup_(left|right)(\s*\([^)]*\))?/g, '');
     for (const token of bare.match(/(?<![\w.])[a-zA-Z_:][\w:]*(?![\w:]|\s*\()/g) ?? []) {
       if (PROMQL_OPERATORS.has(token) || token.includes(':')) continue;
       names.add(token.replace(/_(bucket|count|sum)$/, ''));

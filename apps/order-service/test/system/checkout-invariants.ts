@@ -6,7 +6,7 @@ import {
   type StockStanding,
 } from '../../src/modules/order/domain/checkout-invariants';
 import type { OrderStatus } from '../../src/modules/order/domain/order-status';
-import { metricSum, type SagaRun } from './checkout-observers';
+import type { SagaRun } from './checkout-observers';
 import { type CheckoutStack, waitFor } from './checkout-stack';
 
 export interface ExpectedOrder {
@@ -141,22 +141,33 @@ async function expectStockBalanced(stack: CheckoutStack): Promise<void> {
   expect(unbalanced, 'stock levels against their HELD reservations').toEqual([]);
 }
 
-// One full checker pass that started after the scenario settled, then it reports exactly what is expected.
+// One full checker pass on every running replica that started after the scenario settled, then each
+// reports exactly what is expected: every replica runs the checker and keeps its own gauge.
 async function expectCheckerReports(stack: CheckoutStack, expected: CheckoutInvariantKind[]): Promise<void> {
-  const passes = async () =>
-    metricSum(
-      await stack.scrapeOrderMetrics(),
-      'checkout_invariant_check_total',
-      (labels) => labels.result !== 'error',
-    );
+  const passes = async () => {
+    const perReplica = new Map<string, number>();
+    for (const sample of await stack.scrapeOrderMetrics()) {
+      // Every scraped replica counts from 0, so one whose checker never got through is waited for too.
+      const count = perReplica.get(sample.labels.replica) ?? 0;
+      const pass = sample.name === 'checkout_invariant_check_total' && sample.labels.result !== 'error';
+      perReplica.set(sample.labels.replica, pass ? count + sample.value : count);
+    }
+    return perReplica;
+  };
   const before = await passes();
-  await waitFor(passes, (count) => count >= before + 2, 10_000, 'two more checker passes');
-
-  const reported = Object.fromEntries(
-    (await stack.scrapeOrderMetrics())
-      .filter((sample) => sample.name === 'checkout_invariant_violations' && sample.value !== 0)
-      .map((sample) => [sample.labels.kind, sample.value]),
+  expect(before.size, 'running order-service replicas').toBeGreaterThan(0);
+  await waitFor(
+    passes,
+    (now) => [...before].every(([replica, count]) => (now.get(replica) ?? 0) >= count + 2),
+    10_000,
+    'two more checker passes on every replica',
   );
+
+  const reported: Record<string, number> = {};
+  for (const sample of await stack.scrapeOrderMetrics()) {
+    if (sample.name !== 'checkout_invariant_violations' || sample.value === 0) continue;
+    reported[sample.labels.kind] = Math.max(reported[sample.labels.kind] ?? 0, sample.value);
+  }
   const counts: Record<string, number> = {};
   for (const kind of expected) counts[kind] = (counts[kind] ?? 0) + 1;
   expect(reported, 'checkout_invariant_violations').toEqual(counts);

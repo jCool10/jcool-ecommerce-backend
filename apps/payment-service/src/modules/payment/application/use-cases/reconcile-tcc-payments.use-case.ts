@@ -5,6 +5,7 @@ import { PaymentStatus } from '../../domain/payment-status';
 import type { Payment } from '../../domain/payment.entity';
 import { PAYMENT_GATEWAY, type PaymentGatewayPort } from '../ports/payment-gateway.port';
 import { PAYMENT_REPOSITORY, type PaymentRepositoryPort } from '../ports/payment-repository.port';
+import { RECONCILE_SWEEP_LOCK, type ReconcileSweepLockPort } from '../ports/reconcile-sweep-lock.port';
 import { CancelPaymentUseCase } from './cancel-payment.use-case';
 import { heldCharge, RecordAuthorizationUseCase } from './record-authorization.use-case';
 
@@ -32,12 +33,22 @@ export class ReconcileTccPaymentsUseCase {
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGatewayPort,
     private readonly recordAuthorization: RecordAuthorizationUseCase,
     private readonly cancelPayment: CancelPaymentUseCase,
+    @Inject(RECONCILE_SWEEP_LOCK) private readonly lock: ReconcileSweepLockPort,
     private readonly logger: PinoLogger,
   ) {
     logger.setContext(LOG_CONTEXT);
   }
 
-  async execute({ staleAfterSec, batchSize }: ReconcileTccInput): Promise<ReconcileTccSummary> {
+  /**
+   * Null when another process is running the sweep: the stale rows are read without a claim, so two
+   * sweeps at once would each call Stripe for every one of them.
+   */
+  async execute(input: ReconcileTccInput): Promise<ReconcileTccSummary | null> {
+    const run = await this.lock.tryRun(() => this.sweep(input));
+    return run.ran ? run.value : null;
+  }
+
+  private async sweep({ staleAfterSec, batchSize }: ReconcileTccInput): Promise<ReconcileTccSummary> {
     const stale = await this.payments.findStaleTcc({
       updatedBefore: new Date(Date.now() - staleAfterSec * 1_000),
       limit: batchSize,

@@ -9,10 +9,13 @@ interface Echo {
 }
 
 const UPSTREAMS = {
-  API_UPSTREAM: 'api:3000',
-  INVENTORY_UPSTREAM: 'inventory:3000',
+  API_UPSTREAM_HOST: 'api',
+  API_UPSTREAM_PORT: '3000',
+  INVENTORY_UPSTREAM_HOST: 'inventory',
+  INVENTORY_UPSTREAM_PORT: '3000',
   PAYMENT_UPSTREAM: 'payment:3000',
-  ORDER_UPSTREAM: 'order:3000',
+  ORDER_UPSTREAM_HOST: 'order',
+  ORDER_UPSTREAM_PORT: '3000',
 };
 
 // Checkout left the api; everything else under /orders and /admin/orders follows it.

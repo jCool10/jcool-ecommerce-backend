@@ -1,7 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import type { Pool } from 'pg';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   PAYMENT_PARTICIPANT,
   type OpenSessionInput,
@@ -11,6 +11,7 @@ import type { DrizzleDB } from '../../src/database';
 import * as schema from '../../src/database/schema';
 import { ReconcileTccPaymentsUseCase } from '../../src/modules/payment/application/use-cases';
 import type { FakeSignerGatewayAdapter } from '../../src/modules/payment/infrastructure/gateway/fake-signer-gateway.adapter';
+import { RECONCILE_SWEEP_LOCK_KEY } from '../../src/modules/payment/infrastructure/pg-advisory-reconcile-sweep-lock';
 import { postWebhook, readPayment, readPaymentOrder } from '../setup/fixtures/payment.fixture';
 import { closeAppAfterAll, createTestAppWithFakeGateway, resetDatabaseBeforeEach } from '../setup/harness';
 import { testId } from '../setup/id-service-stub';
@@ -99,5 +100,46 @@ describe('Participant reconcile (integration, real Postgres, fake Stripe)', () =
     expect(gateway.wasVoided(intentId)).toBe(true);
     expect(await readPayment(app, orderId)).toMatchObject({ status: 'VOIDED' });
     expect(await readPaymentOrder(app, orderId)).toMatchObject({ status: 'CANCELLED' });
+  });
+
+  async function agedHolds(count: number) {
+    const orders = await Promise.all(Array.from({ length: count }, () => opened()));
+    for (const { orderId, sessionId } of orders) {
+      gateway.authorize(sessionId);
+      await age(orderId);
+    }
+    return orders;
+  }
+
+  // Another replica is another session: the lock lives in Postgres, not in this process.
+  it('stands aside while another session holds the sweep lock, and sweeps once it is let go', async () => {
+    const orders = await agedHolds(3);
+    const retrieve = vi.spyOn(gateway, 'retrieveAuthorization');
+    const other = await pool.connect();
+    try {
+      await other.query('select pg_advisory_lock($1, $2)', [...RECONCILE_SWEEP_LOCK_KEY]);
+
+      await expect(reconcile.execute(SWEEP)).resolves.toBeNull();
+      expect(retrieve).not.toHaveBeenCalled();
+
+      await other.query('select pg_advisory_unlock($1, $2)', [...RECONCILE_SWEEP_LOCK_KEY]);
+    } finally {
+      other.release();
+    }
+
+    await expect(reconcile.execute(SWEEP)).resolves.toMatchObject({ scanned: orders.length, recorded: orders.length });
+    expect(retrieve).toHaveBeenCalledTimes(orders.length);
+  });
+
+  it('asks Stripe once per stale payment when two sweeps start together', async () => {
+    const orders = await agedHolds(5);
+    const retrieve = vi.spyOn(gateway, 'retrieveAuthorization');
+
+    const summaries = await Promise.all([reconcile.execute(SWEEP), reconcile.execute(SWEEP)]);
+
+    expect(retrieve).toHaveBeenCalledTimes(orders.length);
+    expect(summaries.reduce((recorded, summary) => recorded + (summary?.recorded ?? 0), 0)).toBe(orders.length);
+    const events = await db.select().from(schema.outbox).where(eq(schema.outbox.eventType, 'payment.authorized'));
+    expect(events).toHaveLength(orders.length);
   });
 });

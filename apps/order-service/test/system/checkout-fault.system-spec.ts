@@ -4,7 +4,7 @@ import { metricSum } from './checkout-observers';
 import { ORDER_PAID_CONSUMER_ATTEMPTS, SAGA_TIMINGS } from './checkout-stack-env';
 import { expectCheckoutInvariants } from './checkout-invariants';
 import { checkoutScenarios, ORDER_MAIL_SUBJECT } from './checkout-scenarios';
-import { type Buyer, CheckoutStack, expectStatus, type HttpResult, waitFor } from './checkout-stack';
+import { type Buyer, CheckoutStack, expectStatus, type HttpResult, SYSTEM_REPLICAS, waitFor } from './checkout-stack';
 
 const SEEDED_ON_HAND = 1_000_000_000;
 // A restarted service is ready before this, and the saga has resumed by then.
@@ -627,6 +627,77 @@ describe('checkout across every service, under real faults', () => {
     expect(stats.captures).toBe(1);
     await expectCheckoutInvariants(stack, [{ orderId, status: 'PAID' }]);
   });
+
+  // --- one replica of two killed ---------------------------------------------------------------
+
+  it.runIf(SYSTEM_REPLICAS >= 2)(
+    'carries every order on when an order-service replica and an inventory replica are killed mid-saga',
+    async () => {
+      // Each waits for an authorization that lands while the replicas are dead.
+      const waiting = await Promise.all([1, 2, 3].map(() => awaitingAuthorization()));
+      // Each has its Try in flight when they die.
+      const buyers = await Promise.all([1, 2, 3, 4].map(() => stack.buyer()));
+      await stack.addToxic('order-to-inventory', {
+        type: 'latency',
+        stream: 'downstream',
+        attributes: { latency: 800 },
+      });
+      const checkouts = Promise.all(buyers.map((buyer) => stack.checkout(buyer)));
+      const tried = await Promise.all(
+        buyers.map(async (buyer) => {
+          const [order] = await waitFor(
+            () => ordersOf(buyer),
+            (orders) => orders.length === 1,
+            10_000,
+            'order row',
+          );
+          return { buyer, orderId: order.id };
+        }),
+      );
+
+      await Promise.all([stack.killReplica('order-service', 0), stack.killReplica('inventory-service', 0)]);
+      for (const { sessionId } of waiting) {
+        expect((await stack.authorize(sessionId, { deliverWebhook: true })).body.webhook?.status).toBe(200);
+      }
+      await stack.clearToxics();
+
+      // A checkout the killed replica was answering is cut off, or replayed by the gateway to the other
+      // replica (a body-less POST with an Idempotency-Key counts as replayable), which finds its key
+      // still claimed and answers 409.
+      const answered = await checkouts;
+      for (const res of answered) {
+        expect([201, 409, 502, 503], JSON.stringify(res.body)).toContain(res.status);
+        if (res.status === 409) expect(JSON.stringify(res.body)).toContain('already in progress');
+      }
+      // The gateway sent half of them to the replica that died, so the kill cut at least one off.
+      expect(
+        answered.map((res) => res.status),
+        'a checkout cut off by the kill',
+      ).not.toEqual(answered.map(() => 201));
+      for (const { orderId } of waiting) await stack.waitForOrderStatus(orderId, 'PAID', STALLED_MS);
+      const placed = await Promise.all(
+        tried.map(({ orderId }) =>
+          waitFor(
+            () => stack.orderStatus(orderId),
+            (status) => status === 'PENDING' || status === 'REJECTED',
+            STALLED_MS,
+            `order ${orderId} past its Try`,
+          ),
+        ),
+      );
+      // Nobody pays for a placed one here: its buyer cancels it, and its stock comes back.
+      for (const [i, { buyer, orderId }] of tried.entries()) {
+        if (placed[i] === 'PENDING') expectStatus(await stack.cancel(buyer, orderId), 200);
+      }
+      for (const { buyer } of tried) expect(await ordersOf(buyer)).toHaveLength(1);
+
+      await expectCheckoutInvariants(stack, [
+        ...waiting.map(({ orderId }) => ({ orderId, status: 'PAID' })),
+        ...tried.map(({ orderId }, i) => ({ orderId, status: placed[i] === 'PENDING' ? 'CANCELLED' : 'REJECTED' })),
+      ]);
+    },
+    300_000,
+  );
 
   // --- Temporal down ---------------------------------------------------------------------------
 

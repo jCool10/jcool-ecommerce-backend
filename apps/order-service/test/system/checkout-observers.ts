@@ -104,6 +104,15 @@ export function metricSum(
   return samples.filter((s) => s.name === name && where(s.labels)).reduce((sum, s) => sum + s.value, 0);
 }
 
+/** For a gauge each replica reports for itself: summed across replicas it would mean nothing. */
+export function metricMax(
+  samples: MetricSample[],
+  name: string,
+  where: (labels: Record<string, string>) => boolean = () => true,
+): number {
+  return samples.filter((s) => s.name === name && where(s.labels)).reduce((max, s) => Math.max(max, s.value), 0);
+}
+
 export interface Mail {
   ID: string;
   Subject: string;

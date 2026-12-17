@@ -126,12 +126,16 @@ describe('gateway: the api behind it', () => {
       .start();
     containers.push(api);
     gateway = await gatewayContainer(network, {
-      // Railway's value: without tcp6/ the gateway dials IPv4 and the api believes none of it.
-      API_UPSTREAM: `tcp6/api:${API_PORT}`,
+      API_UPSTREAM_HOST: 'api',
+      API_UPSTREAM_PORT: String(API_PORT),
+      // Railway's value: resolving IPv4 as well, the gateway dials it and the api believes none of it.
+      UPSTREAM_IP_VERSIONS: 'ipv6',
       // Required to boot; no case here reaches stock, payments or orders.
-      INVENTORY_UPSTREAM: 'inventory-service.invalid:3000',
+      INVENTORY_UPSTREAM_HOST: 'inventory-service.invalid',
+      INVENTORY_UPSTREAM_PORT: '3000',
       PAYMENT_UPSTREAM: 'payment-service.invalid:3000',
-      ORDER_UPSTREAM: 'order-service.invalid:3000',
+      ORDER_UPSTREAM_HOST: 'order-service.invalid',
+      ORDER_UPSTREAM_PORT: '3000',
       TRUSTED_PROXY_CIDRS: `${edge.getIpAddress(network.getName())}/32`,
     })
       .withNetworkAliases('gateway')

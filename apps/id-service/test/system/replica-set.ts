@@ -91,10 +91,13 @@ export async function startStack(count = 3, { env = {}, freeNodes }: StackOption
       ID_SERVICE_HOST: ID_SERVICE_ALIAS,
       ID_SERVICE_PORT: '3000',
       // Required by the public site, which these tests never call.
-      API_UPSTREAM: 'api:3000',
-      INVENTORY_UPSTREAM: 'inventory:3000',
+      API_UPSTREAM_HOST: 'api',
+      API_UPSTREAM_PORT: '3000',
+      INVENTORY_UPSTREAM_HOST: 'inventory',
+      INVENTORY_UPSTREAM_PORT: '3000',
       PAYMENT_UPSTREAM: 'payment:3000',
-      ORDER_UPSTREAM: 'order:3000',
+      ORDER_UPSTREAM_HOST: 'order',
+      ORDER_UPSTREAM_PORT: '3000',
       GATEWAY_SHUTDOWN_DELAY: '0s',
       // Zero would be an endless grace period to Caddy.
       GATEWAY_GRACE_PERIOD: '1ms',
