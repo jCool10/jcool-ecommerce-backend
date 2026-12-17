@@ -1,0 +1,28 @@
+# Two of each service the gateway resolves itself (the api, the inventory-service and the
+# order-service), and the id-service at three. On top of the base file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.replicas.yml up -d
+#
+# A replica can keep neither a fixed container name nor a host port, so both go here: reach the
+# replicas through the gateway, or one of them with `docker compose exec --index N <service>`.
+services:
+  app:
+    container_name: !reset null
+    deploy:
+      replicas: 2
+
+  inventory-service:
+    container_name: !reset null
+    ports: !reset []
+    deploy:
+      replicas: 2
+
+  order-service:
+    container_name: !reset null
+    ports: !reset []
+    deploy:
+      replicas: 2
+
+  id-service:
+    deploy:
+      replicas: 3

@@ -17,7 +17,7 @@
     "test:e2e": "turbo run test:e2e",
     "dev": "turbo watch dev",
     "dev:link-env": "ln -sf ../../.env apps/api/.env",
-    "dev:gateway": "docker compose stop id-service && API_UPSTREAM=host.docker.internal:3000 AUTH_UPSTREAM=host.docker.internal:3002 INVENTORY_UPSTREAM=host.docker.internal:3004 PAYMENT_UPSTREAM=host.docker.internal:3005 ORDER_UPSTREAM=host.docker.internal:3006 ID_SERVICE_HOST=host.docker.internal ID_SERVICE_PORT=3003 docker compose up -d --no-deps gateway",
+    "dev:gateway": "docker compose stop id-service && API_UPSTREAM_HOST=host.docker.internal API_UPSTREAM_PORT=3000 AUTH_UPSTREAM=host.docker.internal:3002 INVENTORY_UPSTREAM_HOST=host.docker.internal INVENTORY_UPSTREAM_PORT=3004 PAYMENT_UPSTREAM=host.docker.internal:3005 ORDER_UPSTREAM_HOST=host.docker.internal ORDER_UPSTREAM_PORT=3006 ID_SERVICE_HOST=host.docker.internal ID_SERVICE_PORT=3003 docker compose up -d --no-deps gateway",
     "format": "pnpm --filter @jcool/api format",
     "start": "pnpm --filter @jcool/api start",
     "start:dev": "pnpm --filter @jcool/api start:dev",
@@ -44,15 +44,7 @@
     "storage:verify:prod": "pnpm --filter @jcool/api storage:verify:prod",
     "railway:check-flip-vars": "node scripts/check-railway-flip-vars.mjs",
     "alerts:check": "promtool check rules infra/prometheus/rules/*.yml",
-    "alerts:test": "promtool test rules infra/prometheus/tests/*.test.yml",
-    "load:baseline": "k6 run k6/baseline.js",
-    "load:smoke": "k6 run test/load/smoke/smoke.js",
-    "load:register:write": "k6 run test/load/register-uniqueness/write-mix.js",
-    "load:register:dup": "k6 run test/load/register-uniqueness/duplicate-mix.js",
-    "load:cache-stampede": "OUT=${OUT_DIR:-plans/260911-0904-k6-performance-program/results/cache-stampede/${ARM:-protected}}; mkdir -p \"$OUT\" && k6 run --summary-export=\"$OUT/k6-summary.json\" test/load/cache-stampede/catalog-read.js",
-    "load:breakpoint": "OUT=${OUT_DIR:-plans/260911-0904-k6-performance-program/results/breakpoint/${PROFILE:-read}}; mkdir -p \"$OUT\" && k6 run --summary-export=\"$OUT/k6-summary.json\" test/load/breakpoint/breakpoint.js",
-    "load:sku-contention": "OUT=${OUT_DIR:-plans/260911-0904-k6-performance-program/results/inventory-contention/${MODE:-c1}/${STRATEGY:-pessimistic}/level-${RATE:-40}}; mkdir -p \"$OUT\" && k6 run --summary-export=\"$OUT/k6-summary.json\" test/load/inventory-contention/sku-contention.js",
-    "load:public-read": "OUT=${OUT_DIR:-plans/260911-0904-k6-performance-program/results/public-read/${PROFILE:-steady}}; mkdir -p \"$OUT\" && k6 run --summary-export=\"$OUT/k6-summary.json\" test/load/public-read/read-profile.js"
+    "alerts:test": "promtool test rules infra/prometheus/tests/*.test.yml"
   },
   "devDependencies": {
     "railway": "^3.16.0",

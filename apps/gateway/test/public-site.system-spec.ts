@@ -70,10 +70,13 @@ describe('gateway: public site', () => {
       startFixture(network, 'fake-edge.cjs', 'edge', { UPSTREAM: 'gateway:8080' }),
     ]);
     baseEnv = {
-      API_UPSTREAM: 'api:3000',
-      INVENTORY_UPSTREAM: 'inventory:3000',
+      API_UPSTREAM_HOST: 'api',
+      API_UPSTREAM_PORT: '3000',
+      INVENTORY_UPSTREAM_HOST: 'inventory',
+      INVENTORY_UPSTREAM_PORT: '3000',
       PAYMENT_UPSTREAM: 'payment:3000',
-      ORDER_UPSTREAM: 'order:3000',
+      ORDER_UPSTREAM_HOST: 'order',
+      ORDER_UPSTREAM_PORT: '3000',
       ID_SERVICE_HOST: 'id-service',
       ID_SERVICE_PORT: '3000',
       TRUSTED_PROXY_CIDRS: `${edge.getIpAddress(network.getName())}/32`,
@@ -382,26 +385,16 @@ describe('gateway: public site', () => {
         .withStartupTimeout(20_000)
         .start();
 
-    it('refuses to start without API_UPSTREAM', async () => {
-      const { API_UPSTREAM: _missing, ...env } = baseEnv;
-
-      await expect(exitsWith(env)).rejects.toThrow(/failed to start/);
-    });
-
-    it('refuses to start without INVENTORY_UPSTREAM', async () => {
-      const { INVENTORY_UPSTREAM: _missing, ...env } = baseEnv;
-
-      await expect(exitsWith(env)).rejects.toThrow(/failed to start/);
-    });
-
-    it('refuses to start without PAYMENT_UPSTREAM', async () => {
-      const { PAYMENT_UPSTREAM: _missing, ...env } = baseEnv;
-
-      await expect(exitsWith(env)).rejects.toThrow(/failed to start/);
-    });
-
-    it('refuses to start without ORDER_UPSTREAM', async () => {
-      const { ORDER_UPSTREAM: _missing, ...env } = baseEnv;
+    it.each([
+      'API_UPSTREAM_HOST',
+      'API_UPSTREAM_PORT',
+      'INVENTORY_UPSTREAM_HOST',
+      'INVENTORY_UPSTREAM_PORT',
+      'PAYMENT_UPSTREAM',
+      'ORDER_UPSTREAM_HOST',
+      'ORDER_UPSTREAM_PORT',
+    ])('refuses to start without %s', async (name) => {
+      const { [name]: _missing, ...env } = baseEnv;
 
       await expect(exitsWith(env)).rejects.toThrow(/failed to start/);
     });

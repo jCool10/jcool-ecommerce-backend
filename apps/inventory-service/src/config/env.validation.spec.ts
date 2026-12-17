@@ -58,6 +58,7 @@ describe('validate', () => {
   it('bounds the stock settings as before they moved here', () => {
     const cases: Array<[string, string, boolean]> = [
       ['INVENTORY_LOCK_STRATEGY', 'optimistic', true],
+      ['INVENTORY_LOCK_STRATEGY', 'conditional', true],
       ['INVENTORY_LOCK_STRATEGY', 'mutex', false],
       ['INVENTORY_OPTIMISTIC_MAX_RETRIES', '10', true],
       ['INVENTORY_OPTIMISTIC_MAX_RETRIES', '11', false],

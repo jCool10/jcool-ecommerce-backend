@@ -45,6 +45,19 @@ Conventions used below:
     - [Lower the ratio, or turn export off](#lower-the-ratio-or-turn-export-off)
     - [Rotate the token](#rotate-the-token)
     - [When export fails](#when-export-fails)
+  - [Datastores](#datastores)
+    - [Datastores on Railway](#datastores-on-railway)
+    - [Datastore alerts](#datastore-alerts)
+      - [RedisMemoryHigh](#redismemoryhigh)
+      - [RedisMaxmemoryUnset](#redismaxmemoryunset)
+      - [RedisDown](#redisdown)
+      - [RedisRejectedConnections](#redisrejectedconnections)
+      - [PostgresDown](#postgresdown)
+      - [PostgresConnectionsNearMax](#postgresconnectionsnearmax)
+      - [PostgresLockWaitsHigh](#postgreslockwaitshigh)
+      - [PostgresIdleInTransaction](#postgresidleintransaction)
+      - [PostgresDeadlocks](#postgresdeadlocks)
+      - [DatastoreExporterDown](#datastoreexporterdown)
   - [Deploy Elasticsearch](#deploy-elasticsearch)
     - [First release](#first-release)
     - [Roll back](#roll-back)
@@ -563,6 +576,22 @@ pnpm db:migrate && pnpm db:seed
 
 The user-service's database comes back the same way — its container runs its own migrate step (`--profile user-service`). Back up first if anything in there is worth keeping; see [Backup and restore](#backup-and-restore). The id-service's etcd volume goes with them, and the `id-floors` one-shot in front of its replicas lifts the fresh keyspace's floors.
 
+### Index migrations lock the table they index
+
+The migrator runs every migration inside one transaction, so its index statements are the plain kind, and every lock they take is held until that transaction commits. A `CREATE INDEX` blocks inserts, updates and deletes on its table while reads go on. A `DROP INDEX` blocks reads too. The order-service's `0002_order_list_sort_indexes.sql` builds three indexes on `orders`, which blocks writes for the length of the builds (10 to 11 seconds on 10 million orders locally). It then drops `idx_orders_user`, which blocks every read of `orders` from the drop until the commit, a moment once the builds are done. A lock request also waits behind any transaction already open on `orders`, and every statement after it waits behind the request. On today's small tables none of this is noticeable. On a table holding millions of live orders, checkout would wait for the builds. In that case, skip the migrator for `0002` and do its work online:
+
+```sql
+-- psql on the order database, before the deploy; CONCURRENTLY cannot run inside a transaction
+CREATE INDEX CONCURRENTLY idx_orders_user_created_id ON orders (user_id, created_at DESC, id DESC);
+CREATE INDEX CONCURRENTLY idx_orders_created_id ON orders (created_at DESC, id DESC);
+CREATE INDEX CONCURRENTLY idx_orders_status_created_id ON orders (status, created_at DESC, id DESC);
+```
+
+1. Build the three indexes as above. A `CONCURRENTLY` build that fails leaves an `INVALID` index behind (`\d orders` shows it); drop it and build again.
+2. Mark `0002` applied, or the deploy runs it and fails on `already exists`: insert a row into `drizzle.__drizzle_migrations` with `hash` set to the sha256 of the `.sql` file and `created_at` to its journal `when`.
+3. Deploy.
+4. `DROP INDEX CONCURRENTLY idx_orders_user;`
+
 ---
 
 ## Change Railway service config
@@ -768,6 +797,164 @@ Create a second token, set the new header value on the api in the dashboard, the
 A request or a boot never waits on the backend, and a shutdown waits at most 3 seconds for the last flush. Each failed batch prints one line to stderr, which Railway's log explorer shows, and its spans are dropped once the exporter's retries run out: `"name":"OTLPExporterError","message":"Unauthorized","code":"401"` is a wrong or revoked token, a connection error such as `"code":"ECONNREFUSED"` a wrong endpoint or a backend outage.
 
 A new attribute source (an instrumentation, a span attribute set in code) is checked against the scrubber's rules before it ships: its unit spec is `scrubbing-span-exporter.spec.ts`, and `trace-export-scrubbing.e2e-spec.ts` decodes what would be sent.
+
+---
+
+## Datastores
+
+Prometheus reads every Postgres and every Redis from the server side through two multi-target exporters. `postgres-exporter` answers `/probe?target=<host:port/database>&auth_module=metrics`, signed in as the `metrics` role, and `redis-exporter` answers `/scrape?target=redis://<host>:6379`. Locally, on job `postgres` the `instance` label is the database name (`jcool_ecommerce`, `users`, `inventory`, `payment`, `order`, `temporal`); on job `redis` it is the Redis host. On Railway both are the service name ([Datastores on Railway](#datastores-on-railway)). The exporters' own process metrics are jobs `postgres-exporter` and `redis-exporter`. Grafana's "JCool — Datastores" dashboard draws them.
+
+Locally all of it is in the `observability` profile. Every compose Postgres preloads `pg_stat_statements`, and the one-shot `pg-monitor-init` creates, on each server, the `metrics` role (`pg_monitor` only, password `PG_METRICS_PASSWORD`) and the extension. It runs on every `up` and is idempotent; a database that shows no `pg_stat_statements_*` series needs only a rerun:
+
+```bash
+# local
+docker compose --profile observability run --rm --no-deps pg-monitor-init
+```
+
+The user-service's Postgres runs only under `--profile user-service`. Without it, `pg-monitor-init` skips that server, `users` reads `pg_up 0`, and `PostgresDown{instance="users"}` fires.
+
+### Datastores on Railway
+
+`postgres-exporter` and `redis-exporter` are private services in `.railway/railway.ts`, built from `infra/postgres-exporter/Dockerfile` and `infra/redis-exporter/Dockerfile`. Like Prometheus they have no repo source, so CD never deploys them. Prometheus reaches them through `POSTGRES_EXPORTER_TARGET` and `REDIS_EXPORTER_TARGET`, and the servers through `PG_TARGETS` (one `host:port/database` per Postgres, built from each database's `PGHOST`, `PGPORT` and `PGDATABASE`) and `REDIS_TARGETS`. Every Railway Postgres names its database `railway`, so on Railway `instance` is the service name (`postgres`, `user-postgres`, `inventory-postgres`, `payment-postgres`, `order-postgres`, `temporal-postgres`, and `redis` on job `redis`). redis-exporter signs in with `REDIS_PASSWORD`, a reference to the Redis service's own, so the scrape config holds no password.
+
+First deploy, in this order:
+
+1. Redis: once AOF and `noeviction` are on ([Redis durability](#redis-durability)), set `maxmemory` to 75% of the service's memory limit, with `CONFIG SET maxmemory <bytes>` and then `--maxmemory <bytes>` in its start command so a restart keeps it. Record the value here.
+2. `railway config apply` (CD does it on merge), then `railway variable set "PG_METRICS_PASSWORD=$(openssl rand -hex 24)" --service postgres-exporter`.
+3. On each Postgres, in `railway ssh --service <name>`, run `psql -n` (no history file); it signs in with the service's own `PG*` variables. `SHOW shared_preload_libraries;` must list `pg_stat_statements`, which the template image preloads. Then turn off utility tracking for the whole server, since otherwise an `ALTER ROLE … PASSWORD` run by anyone is stored verbatim, and the exporter publishes query text as a label. Then create the role with the exporter's password, copied from its Variables tab:
+
+```sql
+ALTER SYSTEM SET pg_stat_statements.track_utility = off;
+SELECT pg_reload_conf();
+\set metrics_password '<PG_METRICS_PASSWORD>'
+-- then paste the statements of infra/postgres-exporter/init-monitoring.sql
+SELECT count(*) FROM pg_stat_statements WHERE query ILIKE '%password%';   -- must be 0, else SELECT pg_stat_statements_reset();
+```
+
+4. `railway up --ci --service postgres-exporter` and `railway up --ci --service redis-exporter`, each followed by `scripts/railway-wait-for-rollout.sh <service>`, then [Redeploy Prometheus](#redeploy-prometheus).
+5. In `railway ssh --service prometheus`:
+
+```sh
+# container (prometheus)
+wget -qO- 'localhost:9090/api/v1/query?query=up'                                        # jobs postgres (six), redis, postgres-exporter and redis-exporter all 1
+wget -qO- 'localhost:9090/api/v1/query?query=instance:pg_connections:utilization'      # six series
+wget -qO- 'localhost:9090/api/v1/query?query=instance:redis_memory:utilization'        # one series; none means maxmemory is 0
+```
+
+To rotate the password, set a new value on `postgres-exporter` (the variable change redeploys it), then rerun the role statements of step 3 on every server. Probes fail in between; done within a minute per server, `PostgresDown` stays quiet. To add a Postgres, add its service name to `PG_TARGETS` in `.railway/railway.ts`, run step 3 on it, merge, and redeploy Prometheus.
+
+`/probe` takes any `target`, so any service on the private network can make `postgres-exporter` sign in as `metrics`, password included and without TLS, to a host of its choosing. That is acceptable only while every service on the network is the project's own. `pg_monitor` reads statistics, never table rows.
+
+### Datastore alerts
+
+The rules are in `infra/prometheus/rules/datastores.yml`, with their tests in `infra/prometheus/tests/datastores.test.yml`; read the firing ones as for [the saga's](#its-alerts). The SQL below runs as a superuser on the database the alert's `instance` names, locally `docker exec -it jcool-<service>-postgres psql -U <user> <database>` (the api's is `jcool-postgres`) and on Railway `psql -n` in `railway ssh --service <instance>`; the Redis commands run in `docker exec -it jcool-redis redis-cli`, or `railway connect Redis`.
+
+#### RedisMemoryHigh
+
+Redis has held more than 80% of `maxmemory` for 5 minutes. It runs `noeviction` ([Redis durability](#redis-durability)), so at 100% it refuses every write: the throttler answers 500 on every request, the outbox relays cannot enqueue, and a logout cannot be recorded. Find what holds the memory:
+
+```sh
+INFO memory        # used_memory_human, maxmemory_human, mem_fragmentation_ratio
+INFO keyspace
+--bigkeys          # run as `redis-cli --bigkeys`; it samples, so it is safe on a live instance
+```
+
+- **One queue's keys are the biggest.** Jobs are piling up behind a consumer that is not draining ([MessagingQueueConsumerLagging](#messagingqueueconsumerlagging)); the memory comes back as the queue drains.
+- **Growth that follows traffic.** Raise `maxmemory` (locally `REDIS_MAXMEMORY`, then recreate the container; on Railway, as in [step 1](#datastores-on-railway)). Never change the policy away from `noeviction`.
+
+#### RedisMaxmemoryUnset
+
+`maxmemory` has been 0 for 10 minutes: Redis grows until its container's memory limit kills it, and `RedisMemoryHigh` has nothing to divide by. `CONFIG SET maxmemory <bytes>` fixes the running instance; put it in the start command too so a restart keeps it (locally `REDIS_MAXMEMORY`, default `512mb`).
+
+#### RedisDown
+
+`redis_up` has been 0 for a minute, or the scrape through a running exporter timed out. Every service's `/health/ready` checks Redis and answers 503; the BullMQ workers and the outbox relays stop; and every authenticated request fails, since each one reads the token denylist and the session epoch from it. Read why from the target page (`lastError`) and from Redis itself:
+
+```bash
+# local
+docker compose ps redis
+docker compose logs --tail 50 redis
+```
+
+A Redis that restarted reloads its AOF before it answers, so a large AOF makes the gap longer; the services reconnect on their own.
+
+#### RedisRejectedConnections
+
+`rejected_connections` rose in the last 5 minutes: Redis reached `maxclients` and refused new connections. A service that opens a connection per request instead of reusing one is the usual cause:
+
+```sh
+INFO clients                                    # connected_clients against maxclients
+CLIENT LIST                                     # group by addr to find the service holding most of them
+```
+
+Restarting that service releases its connections; the fix is in its client setup.
+
+#### PostgresDown
+
+`pg_up` has been 0 for a minute, or the scrape through a running exporter timed out. The target's `lastError` and the exporter's logs (`docker compose logs --tail 50 postgres-exporter`) tell the cases apart:
+
+- **`password authentication failed for user "metrics"`.** The database is fine and only the probe fails. Postgres says this both when the role is missing, as on a server whose volume was created after `pg-monitor-init` last ran (the user-service's, brought up under its profile alone), and when `PG_METRICS_PASSWORD` differs between the exporter and the role. Rerun `pg-monitor-init` with the exporter's value.
+- **Connection refused, or no such host.** The server is down; its container's logs say why. Locally, `users` is down whenever the `user-service` profile is off.
+- **A timeout.** The server accepts connections but does not answer; look for a saturated server in `pg_stat_activity` from a superuser session.
+
+#### PostgresConnectionsNearMax
+
+More than 80% of `max_connections` has been in use for 5 minutes, counted over every database on the server. Each process opens at most `DB_POOL_MAX` connections, so the server's total is the sum over the processes that use it, plus migrations and the exporter. Who holds them:
+
+```sql
+SELECT datname, usename, application_name, state, count(*)
+FROM pg_stat_activity
+WHERE backend_type = 'client backend'
+GROUP BY 1, 2, 3, 4
+ORDER BY 5 DESC;
+```
+
+- **Mostly `idle`.** The pools are larger than the load needs, or more processes share the server than its limit was sized for: lower `DB_POOL_MAX`, or raise `max_connections` (locally `PG_MAX_CONNECTIONS`, which needs a restart).
+- **Mostly `idle in transaction`.** [PostgresIdleInTransaction](#postgresidleintransaction).
+- **Mostly `active`.** The database itself is the bottleneck; the dashboard's top statements name the queries.
+
+#### PostgresLockWaitsHigh
+
+Every 5-minute window for 10 minutes saw at least one backend waiting on a lock. Who blocks whom:
+
+```sql
+SELECT pid, state, now() - xact_start AS xact_age, pg_blocking_pids(pid) AS blocked_by, left(query, 120) AS query
+FROM pg_stat_activity
+WHERE wait_event_type = 'Lock'
+   OR pid IN (SELECT unnest(pg_blocking_pids(pid)) FROM pg_stat_activity)
+ORDER BY xact_start;
+```
+
+- **A blocker that is `idle in transaction`.** A session holds its locks without working; `SELECT pg_terminate_backend(<pid>)` rolls it back and frees the waiters.
+- **Many waiters on stock rows during a burst.** Checkouts for one SKU queue on its row under `INVENTORY_LOCK_STRATEGY=pessimistic` or `conditional`; this clears when the burst does.
+
+#### PostgresIdleInTransaction
+
+A transaction has sat `idle in transaction` for more than 60 seconds. It keeps its row locks, so writers on the same rows wait behind it, and vacuum cannot remove rows it might still see. The last statement it ran locates the code or the operator:
+
+```sql
+SELECT pid, usename, application_name, now() - xact_start AS xact_age, left(query, 120) AS last_query
+FROM pg_stat_activity
+WHERE state LIKE 'idle in transaction%'
+ORDER BY xact_start;
+```
+
+A `psql` session left open is the usual cause. `SELECT pg_terminate_backend(<pid>)` rolls it back.
+
+#### PostgresDeadlocks
+
+Postgres found a deadlock in the last 15 minutes and aborted one of its transactions; the request behind that transaction failed. The server log names both statements:
+
+```bash
+# local
+docker compose logs <postgres service> | grep -A6 'deadlock detected'
+```
+
+Two code paths take the same row locks in different orders. Make them lock in one order, such as by id.
+
+#### DatastoreExporterDown
+
+Prometheus has not scraped `postgres-exporter` or `redis-exporter` for 5 minutes, or one of the four datastore jobs (`postgres`, `redis` and the two exporters' own) is missing from the scrape config while its partner is there. Every datastore alert that reads the job is blind meanwhile, and `PostgresDown` and `RedisDown` stay quiet on purpose while their exporter is down. A Prometheus that scrapes none of the four, as one whose config predates the exporters, stays quiet too. Locally, `docker compose --profile observability ps postgres-exporter redis-exporter` and their logs say why one is not answering.
 
 ---
 
@@ -1590,7 +1777,7 @@ Nothing moves checkout back into the api. The contract step dropped the api's or
 
 ### Redeploy Prometheus
 
-Prometheus is deployed by hand and bakes its rules and scrape config into its image, so CD never runs it ([Deploy the monitoring stack](#deploy-the-monitoring-stack)). After a merge that touches `infra/prometheus/`, redeploy it from the latest `main`. When the merge also adds a scrape target, `railway config apply` that declares the target variable comes first: the image refuses to start without `API_TARGET`, `ORDER_TARGET`, `INVENTORY_TARGET`, `PAYMENT_TARGET` and `LOKI_TARGET`.
+Prometheus is deployed by hand and bakes its rules and scrape config into its image, so CD never runs it ([Deploy the monitoring stack](#deploy-the-monitoring-stack)). After a merge that touches `infra/prometheus/`, redeploy it from the latest `main`. When the merge also adds a scrape target, `railway config apply` that declares the target variable comes first: the image refuses to start without `API_TARGET`, `ORDER_TARGET`, `INVENTORY_TARGET`, `PAYMENT_TARGET`, `LOKI_TARGET`, `POSTGRES_EXPORTER_TARGET`, `REDIS_EXPORTER_TARGET`, `PG_TARGETS` and `REDIS_TARGETS`.
 
 ```bash
 railway up --ci --service prometheus
@@ -1601,9 +1788,9 @@ Then check in its container (`railway ssh --service prometheus`) that the rules 
 
 ```sh
 # container (prometheus)
-wget -qO- localhost:9090/api/v1/rules | grep -o '"file":"[^"]*"' | sort -u          # the seven files under rules/
+wget -qO- localhost:9090/api/v1/rules | grep -o '"file":"[^"]*"' | sort -u          # the eight files under rules/
 wget -qO- 'localhost:9090/api/v1/query?query=checkout_saga_engine_up'                # one series, job jcool-order, value 1
-wget -qO- 'localhost:9090/api/v1/query?query=up'                                     # jcool-api, jcool-order, jcool-inventory and jcool-payment all 1
+wget -qO- 'localhost:9090/api/v1/query?query=up'                                     # jcool-api, jcool-order, jcool-inventory, jcool-payment and the datastore jobs all 1
 ```
 
 ### Run the system test
@@ -1613,6 +1800,8 @@ wget -qO- 'localhost:9090/api/v1/query?query=up'                                
 What it starts, all on one network ([`checkout-stack.ts`](./apps/order-service/test/system/checkout-stack.ts)): one Postgres with five databases (`api`, `users`, `inventory`, `payment`, `orders`), Redis, Mailpit, Temporal, etcd with an id-service, the gateway, every service built from its own `Dockerfile` and run with `NODE_ENV=production`, Toxiproxy on the order-service's paths to the inventory-service and the payment-service, and a stateful fake Stripe ([`fake-stripe.mjs`](./apps/order-service/test/system/fixtures/fake-stripe.mjs)) with idempotency keys, refunds capped at what was captured, signed webhooks and injectable faults. Every secret is generated per run, and the stack's short deadlines pass the same env validation as production.
 
 What it does ([`checkout-fault.system-spec.ts`](./apps/order-service/test/system/checkout-fault.system-spec.ts)): kills or stops containers in the middle of a saga (the order-service at each step, the payment-service, the inventory-service, Temporal), delays or cuts the internal calls, makes Stripe hang, fail or apply and then fail, and delivers a webhook five times or after the order expired. [`refund-fault.system-spec.ts`](./apps/order-service/test/system/refund-fault.system-spec.ts) does the same to admin refunds, on a stack of its own: concurrent calls from two admins, Stripe failing, holding or failing a refund late, a refund made in the dashboard with no metadata, Temporal, the payment-service and the order-service killed mid-refund, the inventory-service and the mail server cut. After each scenario it checks the invariants across the three databases, the fake Stripe, Temporal's visibility and the checker's `/metrics` ([`checkout-invariants.ts`](./apps/order-service/test/system/checkout-invariants.ts)): no oversell, one capture at most, no authorization left on a dead order, never more refunded than captured, a refunded order's money and stock both back, every run closed `Completed`, and no violation counted but the one a scenario causes on purpose.
+
+`SYSTEM_REPLICAS=2` (default 1) starts the api, the inventory-service and the order-service as that many containers behind each name, every scenario runs against them, and one more scenario runs: it kills one order-service replica and one inventory-service replica mid-saga. Give it to the order-service's command or to `pnpm turbo run test:system`, which passes it through. At two replicas the order-service's whole tier took about 25 minutes (1472s, one run, images built).
 
 The payment-service reaches the fake through `STRIPE_API_HOST`, `STRIPE_API_PORT` and `STRIPE_API_PROTOCOL`. They exist for this test alone: env validation refuses a host unless `STRIPE_SECRET_KEY` starts with `sk_test_`, in every `NODE_ENV`, and nothing in `.railway/railway.ts` sets them.
 
@@ -1784,7 +1973,7 @@ Done: the public domain is on the gateway and the api's direct domain is deleted
 
 The `gateway` service (Caddy, `apps/gateway`) hands every public route to its service unchanged (the api, or the order-service, inventory-service and payment-service for theirs), answers `/internal/*` with 404, and tells each upstream who the client is. CD creates and deploys it without a public domain. Moving `jcool-ecommerce.up.railway.app` onto it is this manual step. Do it off-peak, because between the two renames the name routes nowhere for a few seconds.
 
-**How the client address travels.** Railway's edge reaches the gateway from `100.64.0.0/10` and names the client in `X-Real-IP`. That is the only header Railway documents: its `X-Forwarded-For` arrives with two entries, and the last one is not the client. The gateway believes `X-Real-IP` only from `TRUSTED_PROXY_CIDRS`, and sends the api `X-Forwarded-For` with one entry, the client. It dials the api over IPv6 (`API_UPSTREAM=tcp6/…`): the private DNS also answers IPv4, and Go would dial that first. The api believes the header only from the private network's IPv6 range (`TRUST_PROXY=fd12::/16`), and the edge is not in it. So the same api value is right before the flip, after it, and after a rollback.
+**How the client address travels.** Railway's edge reaches the gateway from `100.64.0.0/10` and names the client in `X-Real-IP`. That is the only header Railway documents: its `X-Forwarded-For` arrives with two entries, and the last one is not the client. The gateway believes `X-Real-IP` only from `TRUSTED_PROXY_CIDRS`, and sends the api `X-Forwarded-For` with one entry, the client. It dials the api over IPv6 (`UPSTREAM_IP_VERSIONS=ipv6`): the private DNS also answers IPv4, and the gateway would dial that too. The api believes the header only from the private network's IPv6 range (`TRUST_PROXY=fd12::/16`), and the edge is not in it. So the same api value is right before the flip, after it, and after a rollback.
 
 ### Before the gateway change reaches `main`
 
@@ -1825,7 +2014,7 @@ API=https://jcool-ecommerce.up.railway.app
 4. **Two clients stay two clients.**
    - From two networks (a laptop and a phone hotspot), take turns running `curl -si "$GW/products" | grep -i x-ratelimit-remaining`.
    - Each network must count down on its own.
-   - If they count down together, the api is not believing the gateway. Either `API_UPSTREAM` lost its `tcp6/` prefix, or the gateway's private address is outside `TRUST_PROXY`. Fix that before going on.
+   - If they count down together, the api is not believing the gateway. Either the gateway's `UPSTREAM_IP_VERSIONS` is no longer `ipv6`, so it dials the api over IPv4, or the gateway's private address is outside `TRUST_PROXY`. Fix that before going on.
 
 ### Flip
 
@@ -1859,14 +2048,14 @@ If the direct domain is already gone, create one with `railway domain --service 
 
 ### Route `/auth` to another service
 
-- `AUTH_UPSTREAM` on the gateway sends `/auth`, `/auth/*` and `/.well-known/jwks.json` there. Give it as `tcp6/<private domain>:<port>`, for the same reason as `API_UPSTREAM`.
+- `AUTH_UPSTREAM` on the gateway sends `/auth`, `/auth/*` and `/.well-known/jwks.json` there. Give it as `tcp6/<private domain>:<port>`, for the same reason the api is resolved as IPv6 only (`UPSTREAM_IP_VERSIONS=ipv6`).
 - `AUTH_UPSTREAM_REQUIRED=true` is on: the gateway refuses to start without `AUTH_UPSTREAM`, so losing the variable fails the deploy instead of routing auth to an api that answers 404.
 - `AUTH_WRITE_FREEZE=true` answers every write under `/auth` with `503` and `Retry-After: 120`, reads untouched. Use it while a migration must not race a login or a password change, and unset it after. It is off unless set.
 - All three are set by hand and kept across every apply.
 
 ### Overload: the api answers 503, or requests wait at the gateway
 
-Two limits sit in front of the api's one event loop. The gateway holds at most `UPSTREAM_MAX_CONNS` (64) connections to each upstream and queues the rest, with no deadline of its own. The api admits `HTTP_MAX_IN_FLIGHT` (48) requests at once and answers the rest `503` with `Retry-After: HTTP_SHED_RETRY_AFTER_SEC` (1) and `"message": "Service is overloaded, retry later"`, before any guard runs. Keep the second below the first, or the excess waits at the gateway instead of being refused.
+Two limits sit in front of the api's one event loop. The gateway holds at most `UPSTREAM_MAX_CONNS` (64) connections to each api replica and queues the rest, with no deadline of its own. The api admits `HTTP_MAX_IN_FLIGHT` (48) requests at once and answers the rest `503` with `Retry-After: HTTP_SHED_RETRY_AFTER_SEC` (1) and `"message": "Service is overloaded, retry later"`, before any guard runs. Keep the second below the first, or the excess waits at the gateway instead of being refused.
 
 **Shed requests are not in `http_requests_total`**, so the burn-rate SLOs and the 5xx panels do not see them. Read them directly:
 
@@ -1877,7 +2066,17 @@ max_over_time(http_requests_in_flight{job="jcool-api"}[5m]) # at the limit means
 
 **A shed rate that holds** means the api is short of CPU: add a replica, or find what made requests slower (`nodejs_eventloop_lag_p99_seconds`, `cache_rebuild_duration_seconds`). Raising `HTTP_MAX_IN_FLIGHT` only moves the queue into the process. `0` turns shedding off.
 
-**Slow responses with no shedding and an idle api** mean requests are queued at the gateway: the api is not reading them fast enough to refuse them (its event loop is saturated), or an upstream holds its connections on long requests (checkout waits up to `CHECKOUT_RESERVE_WAIT_MS`). The cap is per dial address: an upstream scaled to several replicas behind one private domain shares one cap, so raise `UPSTREAM_MAX_CONNS` with the replica count.
+**Slow responses with no shedding and an idle api** mean requests are queued at the gateway: the api is not reading them fast enough to refuse them (its event loop is saturated), or an upstream holds its connections on long requests (checkout waits up to `CHECKOUT_RESERVE_WAIT_MS`). The cap is per dial address. The gateway resolves the api, the inventory-service and the order-service itself, so each of their replicas gets its own `UPSTREAM_MAX_CONNS`; the auth and payment upstreams are static names, whose replicas would share one cap.
+
+### Replicas behind the gateway
+
+The api, the inventory-service and the order-service are reached by `dynamic a` upstreams: the gateway resolves `<SERVICE>_UPSTREAM_HOST` every `UPSTREAM_DNS_REFRESH` (5s), round-robins over every address it gets, and takes a replica out for `UPSTREAM_FAIL_DURATION` (2s) after a failed dial or a broken response. A failed dial is retried on another replica for up to `UPSTREAM_TRY_DURATION` (3s); a request that reached a replica is retried only if it is a `GET`, or a body-less request with an `Idempotency-Key`, which Go's transport replays when the connection drops before an answer. A checkout cut off by a dying replica is one: the other replica answers `409` "already in progress" while the dead one's claim holds (30s), and the client's retry with the same key after that finds the same order and answers with its outcome. A `503` does not take a replica out: it is an overloaded or degraded replica answering, and the others would get its share on top of theirs. On Railway `UPSTREAM_IP_VERSIONS=ipv6` keeps the gateway dialling the address the api trusts; the auth and payment upstreams stay `tcp6/` strings.
+
+The first deploy after the change from `API_UPSTREAM`, `INVENTORY_UPSTREAM` and `ORDER_UPSTREAM` to host and port variables: CD's plan deletes those three variables from the gateway, so the run waits at `production-destructive` ([Review a destructive change](#review-a-destructive-change)). Approve it only for exactly those three deletions and the seven additions (`API_UPSTREAM_HOST`, `API_UPSTREAM_PORT`, `INVENTORY_UPSTREAM_HOST`, `INVENTORY_UPSTREAM_PORT`, `ORDER_UPSTREAM_HOST`, `ORDER_UPSTREAM_PORT`, `UPSTREAM_IP_VERSIONS`). The variables change before any deploy, but the running gateway keeps the values it booted with until CD deploys it, last. Once it is live, check `/health/ready`, `/products`, `/orders` and `/admin/inventory` through the public domain. To roll back, redeploy the previous gateway image and set the three old variables back to `tcp6/${{<service>.RAILWAY_PRIVATE_DOMAIN}}:<port>`.
+
+Every request on these three routes now needs the gateway's DNS cache for its upstream to be fresh: once an entry is older than `UPSTREAM_DNS_REFRESH`, the next request looks the name up again, and a failed lookup leaves no upstream for that route, so its requests retry until `UPSTREAM_TRY_DURATION` and then answer `503`. A slow lookup also holds the cache for every dynamic upstream, the id-service's load balancer included, which already depended on it. A private DNS outage that used to fail only new connections now fails these routes within 5 seconds; raise `UPSTREAM_DNS_REFRESH` to narrow that window at the cost of picking new replicas up later.
+
+Before raising `numReplicas` for any of the three on Railway, change its scrape job in `infra/prometheus/prometheus.railway.yml` from a static target to `dns_sd_configs` (type `AAAA`) on its private domain, as `infra/prometheus/prometheus.yml` does in Compose: a static target scrapes whichever replica answers, and every switch reads as a counter reset, which fires the burn-rate and dead-letter alerts.
 
 ---
 
@@ -1907,13 +2106,13 @@ To turn AOF on, do it live first, then make it permanent:
 
 1. `CONFIG SET appendonly yes`. Redis writes the AOF from what it holds in memory. Wait until `INFO persistence` shows `aof_enabled:1` and `aof_rewrite_in_progress:0`.
 2. `CONFIG SET maxmemory-policy noeviction` if it is not already.
-3. Put both in the Redis service's start command (Settings → Custom Start Command), for example `redis-server --appendonly yes --maxmemory-policy noeviction` plus whatever the command already carried, so a restart keeps them.
+3. Put both in the Redis service's start command (Settings → Custom Start Command), for example `redis-server --appendonly yes --maxmemory-policy noeviction --maxmemory <bytes>` plus whatever the command already carried, so a restart keeps them. `maxmemory` is 75% of the service's memory limit ([Datastores on Railway](#datastores-on-railway)).
 
 Doing it in this order matters: a Redis that restarts with AOF newly enabled and no AOF file on disk can come up empty instead of loading its RDB snapshot.
 
-`noeviction` means a full Redis refuses writes. The catalog cache already reads through to Postgres when a `SET` fails, but the throttler writes on every request and answers 500 when it cannot. Keep `used_memory` under 80% of `maxmemory` and alert on it.
+`noeviction` means a full Redis refuses writes. The catalog cache already reads through to Postgres when a `SET` fails, but the throttler writes on every request and answers 500 when it cannot. Keep `used_memory` under 80% of `maxmemory`: [RedisMemoryHigh](#redismemoryhigh) fires above it.
 
-Locally, `docker-compose.yml` starts Redis with `--appendonly yes`. If the `redisdata` volume holds something you want to keep, run `docker exec jcool-redis redis-cli CONFIG SET appendonly yes` before recreating the container.
+Locally, `docker-compose.yml` starts Redis with `--appendonly yes --maxmemory ${REDIS_MAXMEMORY:-512mb} --maxmemory-policy noeviction`. If the `redisdata` volume holds something you want to keep, run `docker exec jcool-redis redis-cli CONFIG SET appendonly yes` before recreating the container.
 
 ### Change a user's role
 
@@ -2046,7 +2245,7 @@ The api's payment tables were dropped by `0034_drop_retired_payment_tables.sql` 
 
 ## The order-service
 
-`apps/order-service` owns checkout and orders: `orders`, `order_items`, `idempotency_keys`, an `outbox` and an `inbox`, on its own Postgres (`order-postgres`). It runs the checkout saga's Temporal worker and client, which also run `RefundOrder` ([Refunds](#refunds)), the reaper, the saga and refunding collectors and the invariant checker, and is the only consumer of `order-events`: `payment.authorized` signals a saga, `order.paid` sends the confirmation mail and `order.refunded` the refund mail, through `SMTP_URL`. The gateway routes `/orders`, `/orders/*`, `/admin/orders` and `/admin/orders/*` to it (`ORDER_UPSTREAM`, which the gateway refuses to start without), and it has no public domain. CD deploys it after the payment-service and before the api. Its routes and variables are in its [README](./apps/order-service/README.md).
+`apps/order-service` owns checkout and orders: `orders`, `order_items`, `idempotency_keys`, an `outbox` and an `inbox`, on its own Postgres (`order-postgres`). It runs the checkout saga's Temporal worker and client, which also run `RefundOrder` ([Refunds](#refunds)), the reaper, the saga and refunding collectors and the invariant checker, and is the only consumer of `order-events`: `payment.authorized` signals a saga, `order.paid` sends the confirmation mail and `order.refunded` the refund mail, through `SMTP_URL`. The gateway routes `/orders`, `/orders/*`, `/admin/orders` and `/admin/orders/*` to it (`ORDER_UPSTREAM_HOST` and `ORDER_UPSTREAM_PORT`, which the gateway refuses to start without), and it has no public domain. CD deploys it after the payment-service and before the api. Its routes and variables are in its [README](./apps/order-service/README.md).
 
 It calls four services, each with a token of its own ([Per-caller internal tokens](#per-caller-internal-tokens)), and the id-service for every row it writes (`x-caller: order-service`):
 

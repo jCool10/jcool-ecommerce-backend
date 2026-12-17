@@ -1,3 +1,4 @@
+import type { StockReserveOutcome } from '@jcool/metrics-port';
 import type { DrizzleTx } from '../../../../database';
 import type { ReservationOrderStatus } from '../../domain/reservation-order-status';
 import type { ReservationLine } from '../public/inventory-participant.port';
@@ -32,6 +33,8 @@ export interface HoldOptions {
   expiresAt: Date;
   /** One per line, minted by the caller before its transaction opened. */
   reservationIds: string[];
+  /** Told the outcome of every stock UPDATE, and of every line settled without one, as it happens. */
+  onStatement?: (outcome: StockReserveOutcome) => void;
 }
 
 export interface ReservationOrderHeader {
@@ -48,10 +51,18 @@ export interface StockRepositoryPort {
   /**
    * Version-CAS with a bounded retry budget; throws `InsufficientStockError` on a real shortfall and
    * `ReservationConflictError` once the budget is spent. Idempotent per (order, SKU) like the
-   * pessimistic path, concurrent duplicates of one order included. On the participant path the order's
-   * header lock already serializes duplicates before they reach this.
+   * pessimistic path, concurrent duplicates of one order included when they run the same strategy. On the
+   * participant path the order's header lock already serializes duplicates before they reach this.
    */
   reserveOptimistic(tx: DrizzleTx, orderId: string, lines: ReservationLine[], options: HoldOptions): Promise<void>;
+
+  /**
+   * One UPDATE per line guarded by the available quantity alone, so a concurrent writer makes it wait on
+   * the row lock instead of fail; throws `InsufficientStockError` only on a real shortfall, never retries.
+   * Idempotent per (order, SKU), concurrent duplicates of one order on this strategy included: a duplicate
+   * on another strategy can deadlock with it (40P01), which the participant's header rules out.
+   */
+  reserveConditional(tx: DrizzleTx, orderId: string, lines: ReservationLine[], options: HoldOptions): Promise<void>;
 
   /** HELD → COMMITTED, dropping both `onHand` and `reserved`. Guarded on HELD, so a re-run is a no-op. */
   commitReservations(tx: DrizzleTx, orderId: string): Promise<StockResolveResult>;

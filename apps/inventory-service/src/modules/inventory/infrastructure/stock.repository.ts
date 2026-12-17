@@ -35,6 +35,21 @@ const STOCK_DELTA: Record<LineTransition['to'], (quantity: number) => Record<str
   }),
 };
 
+const reserveDelta = (quantity: number) => ({
+  quantityReserved: sql`${stockLevels.quantityReserved} + ${quantity}`,
+  version: sql`${stockLevels.version} + 1`,
+});
+
+const hasAvailable = (quantity: number) =>
+  sql`${stockLevels.quantityOnHand} - ${stockLevels.quantityReserved} >= ${quantity}`;
+
+// Every path that writes stock rows takes them in this order, so two orders sharing SKUs cannot deadlock.
+// A JS string compare, not SQL: ORDER BY on the bigint column would sort numerically.
+const byVariantId = (a: { variantId: string }, b: { variantId: string }) => a.variantId.localeCompare(b.variantId);
+const byVariant = <T extends { variantId: string }>(lines: T[]): T[] => [...lines].sort(byVariantId);
+
+const ignoreStatement = (): void => undefined;
+
 @Injectable()
 export class StockRepository implements StockRepositoryPort {
   private readonly maxRetries: number;
@@ -55,35 +70,31 @@ export class StockRepository implements StockRepositoryPort {
     tx: DrizzleTx,
     orderId: string,
     lines: ReservationLine[],
-    { expiresAt, reservationIds: ids }: HoldOptions,
+    { expiresAt, reservationIds: ids, onStatement = ignoreStatement }: HoldOptions,
   ): Promise<void> {
-    // Lock rows in a deterministic order so two orders holding the same SKUs can't deadlock.
-    const ordered = [...lines].sort((a, b) => a.variantId.localeCompare(b.variantId));
-    for (const [index, { variantId, quantity }] of ordered.entries()) {
+    for (const [index, { variantId, quantity }] of byVariant(lines).entries()) {
       await this.deadlines.limit(tx);
       const [stock] = await tx.select().from(stockLevels).where(eq(stockLevels.variantId, variantId)).for('update');
       if (!stock) {
+        onStatement('shortfall');
         throw new InsufficientStockError(variantId, quantity, 0);
       }
 
       // Idempotent per (order, SKU): a repeat hold must not raise reserved twice. Checked
       // under the row lock, so a concurrent duplicate serializes here and sees this hold.
       if (await this.isHeld(tx, orderId, variantId)) {
+        onStatement('held');
         continue;
       }
 
       const available = stock.quantityOnHand - stock.quantityReserved;
       if (available < quantity) {
+        onStatement('shortfall');
         throw new InsufficientStockError(variantId, quantity, available);
       }
 
-      await tx
-        .update(stockLevels)
-        .set({
-          quantityReserved: sql`${stockLevels.quantityReserved} + ${quantity}`,
-          version: sql`${stockLevels.version} + 1`,
-        })
-        .where(eq(stockLevels.id, stock.id));
+      await tx.update(stockLevels).set(reserveDelta(quantity)).where(eq(stockLevels.id, stock.id));
+      onStatement('won');
 
       await this.insertHold(tx, { id: ids[index], orderId, variantId, quantity, expiresAt });
     }
@@ -93,16 +104,73 @@ export class StockRepository implements StockRepositoryPort {
     tx: DrizzleTx,
     orderId: string,
     lines: ReservationLine[],
-    { expiresAt, reservationIds: ids }: HoldOptions,
+    { expiresAt, reservationIds: ids, onStatement = ignoreStatement }: HoldOptions,
   ): Promise<void> {
-    // A successful UPDATE still holds a row write-lock until the tx ends, so keep the same
-    // deterministic order as the pessimistic path to rule out a cross-order deadlock.
-    const ordered = [...lines].sort((a, b) => a.variantId.localeCompare(b.variantId));
-    for (const [index, { variantId, quantity }] of ordered.entries()) {
-      if (await this.casReserve(tx, orderId, variantId, quantity)) {
+    for (const [index, { variantId, quantity }] of byVariant(lines).entries()) {
+      if (await this.casReserve(tx, orderId, variantId, quantity, onStatement)) {
         await this.insertHold(tx, { id: ids[index], orderId, variantId, quantity, expiresAt });
       }
     }
+  }
+
+  async reserveConditional(
+    tx: DrizzleTx,
+    orderId: string,
+    lines: ReservationLine[],
+    { expiresAt, reservationIds: ids, onStatement = ignoreStatement }: HoldOptions,
+  ): Promise<void> {
+    const ordered = byVariant(lines);
+    if (ordered.length === 0) return;
+
+    // Every hold first and the stock rows last, so a hot row stays locked only from its UPDATE to COMMIT.
+    // A duplicate of this order waits on the unique key here and then finds the line held, which is why
+    // the UPDATE needs no NOT EXISTS; a shortfall below rolls these holds back with everything else. On the
+    // participant path the header already serialized duplicates, so this insert never waits there.
+    const newlyHeld = await this.insertHolds(
+      tx,
+      ordered.map(({ variantId, quantity }, index) => ({ id: ids[index], orderId, variantId, quantity, expiresAt })),
+    );
+    for (const { variantId, quantity } of ordered) {
+      if (!newlyHeld.delete(variantId)) {
+        onStatement('held');
+        continue;
+      }
+
+      await this.deadlines.limit(tx);
+      const won = await tx
+        .update(stockLevels)
+        .set(reserveDelta(quantity))
+        .where(and(eq(stockLevels.variantId, variantId), hasAvailable(quantity)))
+        .returning({ id: stockLevels.id });
+      if (won.length === 1) {
+        onStatement('won');
+        continue;
+      }
+
+      onStatement('shortfall');
+      throw new InsufficientStockError(variantId, quantity, await this.availableOf(tx, variantId));
+    }
+  }
+
+  /** The SKUs this call newly holds; one the order already holds is left out. */
+  private async insertHolds(
+    tx: DrizzleTx,
+    holds: { id: string; orderId: string; variantId: string; quantity: number; expiresAt: Date }[],
+  ): Promise<Set<string>> {
+    const inserted = await tx
+      .insert(reservations)
+      .values(holds.map((hold) => ({ ...hold, status: ReservationStatus.HELD })))
+      .onConflictDoNothing({ target: [reservations.orderId, reservations.variantId] })
+      .returning({ variantId: reservations.variantId });
+    return new Set(inserted.map(({ variantId }) => variantId));
+  }
+
+  private async availableOf(tx: DrizzleTx, variantId: string): Promise<number> {
+    const [row] = await tx
+      .select({ onHand: stockLevels.quantityOnHand, reserved: stockLevels.quantityReserved })
+      .from(stockLevels)
+      .where(eq(stockLevels.variantId, variantId));
+    return row ? row.onHand - row.reserved : 0;
   }
 
   private holdOf(tx: DrizzleTx, orderId: string, variantId: string) {
@@ -133,11 +201,18 @@ export class StockRepository implements StockRepositoryPort {
   // The retry never backs off: under READ COMMITTED a lost CAS is only visible once the
   // conflicting writer has committed and dropped its row lock, so sleeping relieves no
   // contention while extending the write locks this transaction already holds on earlier lines.
-  private async casReserve(tx: DrizzleTx, orderId: string, variantId: string, quantity: number): Promise<boolean> {
+  private async casReserve(
+    tx: DrizzleTx,
+    orderId: string,
+    variantId: string,
+    quantity: number,
+    onStatement: NonNullable<HoldOptions['onStatement']>,
+  ): Promise<boolean> {
     for (let attempt = 0; ; attempt++) {
       // Before the shortfall and budget checks: the writer this CAS lost to may be a duplicate of
       // this order, and the stock it took is this order's own hold, not a shortfall.
       if (await this.isHeld(tx, orderId, variantId)) {
+        onStatement('held');
         return false;
       }
 
@@ -151,11 +226,13 @@ export class StockRepository implements StockRepositoryPort {
         .from(stockLevels)
         .where(eq(stockLevels.variantId, variantId));
       if (!row) {
+        onStatement('shortfall');
         throw new InsufficientStockError(variantId, quantity, 0);
       }
       // Real shortfalls never consume a retry, so this precedes the budget check.
       const available = row.onHand - row.reserved;
       if (available < quantity) {
+        onStatement('shortfall');
         throw new InsufficientStockError(variantId, quantity, available);
       }
       if (attempt > this.maxRetries) {
@@ -165,23 +242,22 @@ export class StockRepository implements StockRepositoryPort {
       await this.deadlines.limit(tx);
       const won = await tx
         .update(stockLevels)
-        .set({
-          quantityReserved: sql`${stockLevels.quantityReserved} + ${quantity}`,
-          version: sql`${stockLevels.version} + 1`,
-        })
+        .set(reserveDelta(quantity))
         .where(
           and(
             eq(stockLevels.id, row.id),
             eq(stockLevels.version, row.version),
-            sql`${stockLevels.quantityOnHand} - ${stockLevels.quantityReserved} >= ${quantity}`,
+            hasAvailable(quantity),
             // A duplicate that committed its hold after the isHeld read above, before this statement.
             notExists(this.holdOf(tx, orderId, variantId)),
           ),
         )
         .returning({ id: stockLevels.id });
       if (won.length === 1) {
+        onStatement('won');
         return true;
       }
+      onStatement('cas_lost');
     }
   }
 
@@ -209,9 +285,7 @@ export class StockRepository implements StockRepositoryPort {
     if (rows.length === 0) {
       return { applied: false, alreadyResolved: false, count: 0 };
     }
-    // Sort in JS with the exact comparator reservePessimistic/reserveOptimistic use, so the lock order is
-    // identical to reserve (the SQL sort orders bigint ids numerically, not as this string compare does).
-    const pending = rows.filter((r) => r.status === from).sort((a, b) => a.variantId.localeCompare(b.variantId));
+    const pending = byVariant(rows.filter((r) => r.status === from));
     if (pending.length === 0) {
       return { applied: false, alreadyResolved: true, count: 0 };
     }

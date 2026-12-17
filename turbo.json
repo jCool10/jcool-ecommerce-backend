@@ -52,7 +52,7 @@
     "test:system": {
       "dependsOn": ["^build"],
       "cache": false,
-      "passThroughEnv": ["TESTCONTAINERS_*", "DOCKER_*"]
+      "passThroughEnv": ["TESTCONTAINERS_*", "DOCKER_*", "SYSTEM_REPLICAS"]
     }
   }
 }

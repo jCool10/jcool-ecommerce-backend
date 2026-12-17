@@ -22,6 +22,7 @@ import { ApiCheckoutUnavailableResponse, CheckoutUnavailableFilter } from './che
 import { ListAdminOrdersQueryDto } from './dto/list-orders-query.dto';
 import { OrderResponseDto } from './dto/order-response.dto';
 import { PaginatedOrdersResponseDto } from './dto/paginated-orders-response.dto';
+import { ORDER_LIST_MODES, toOrderListQuery } from './order-list-cursor';
 
 // Force-cancel is the same `CancelOrderUseCase` as the buyer's, differing only in the audit reason
 // it stamps, so an admin cannot reach an outcome a buyer's own cancel could not. Refund is admin-only.
@@ -29,7 +30,9 @@ import { PaginatedOrdersResponseDto } from './dto/paginated-orders-response.dto'
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing, expired, or invalid access token' })
 @ApiForbiddenResponse({ description: 'Authenticated but not an admin' })
-@ApiBadRequestResponse({ description: 'Malformed id or invalid query' })
+@ApiBadRequestResponse({
+  description: 'Malformed id or invalid query, including `INVALID_CURSOR` and `CURSOR_WITH_PAGE`',
+})
 @Roles(Role.Admin)
 @UseFilters(CheckoutUnavailableFilter)
 @Controller('admin/orders')
@@ -41,12 +44,11 @@ export class AdminOrderController {
   ) {}
 
   @Get()
-  @ApiOkResponse({ type: PaginatedOrdersResponseDto })
+  @ApiOkResponse({ type: PaginatedOrdersResponseDto, description: ORDER_LIST_MODES })
   async list(@Query() query: ListAdminOrdersQueryDto): Promise<PaginatedOrdersResponseDto> {
     return PaginatedOrdersResponseDto.fromPage(
       await this.orderQueryService.adminList({
-        page: query.page,
-        pageSize: query.pageSize,
+        ...toOrderListQuery(query),
         status: query.status,
         userId: query.userId,
       }),

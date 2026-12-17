@@ -8,6 +8,7 @@ import { PAYMENT_GATEWAY, type PaymentGatewayPort } from './application/ports/pa
 import { TRANSACTION_RUNNER } from './application/ports/transaction-runner.port';
 import { PAYMENT_ORDER_REPOSITORY } from './application/ports/payment-order-repository.port';
 import { PAYMENT_REFUND_REPOSITORY } from './application/ports/payment-refund-repository.port';
+import { RECONCILE_SWEEP_LOCK } from './application/ports/reconcile-sweep-lock.port';
 import { PAYMENT_PARTICIPANT } from './application/public/payment-participant.port';
 import { PaymentParticipantFacade } from './application/payment-participant.facade';
 import {
@@ -28,6 +29,7 @@ import { DrizzlePaymentOrderRepository } from './infrastructure/payment-order.re
 import { DrizzlePaymentRefundRepository } from './infrastructure/payment-refund.repository';
 import { DrizzleWebhookEventRepository } from './infrastructure/webhook-event.repository';
 import { DrizzleTransactionRunner } from './infrastructure/drizzle-transaction-runner';
+import { PgAdvisoryReconcileSweepLock } from './infrastructure/pg-advisory-reconcile-sweep-lock';
 import { PAYMENT_AUTHORIZATION_COLLECTOR_PROVIDERS } from './infrastructure/payment-authorization.collector';
 import { StripeGatewayAdapter, type StripeGatewayOptions } from './infrastructure/gateway/stripe-gateway.adapter';
 import { isStripeUnavailable } from './infrastructure/gateway/stripe-fault-classification';
@@ -78,6 +80,7 @@ function createPaymentGateway(config: ConfigService, breakers: CircuitBreakerFac
     { provide: TRANSACTION_RUNNER, useClass: DrizzleTransactionRunner },
     { provide: PAYMENT_ORDER_REPOSITORY, useClass: DrizzlePaymentOrderRepository },
     { provide: PAYMENT_REFUND_REPOSITORY, useClass: DrizzlePaymentRefundRepository },
+    { provide: RECONCILE_SWEEP_LOCK, useClass: PgAdvisoryReconcileSweepLock },
     ProcessWebhookEventUseCase,
     ProcessTccWebhookEventUseCase,
     ProcessRefundWebhookEventUseCase,

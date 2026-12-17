@@ -4,6 +4,7 @@ import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import { PaymentStatus } from '../../domain/payment-status';
 import { PaymentOrderStatus } from '../../domain/payment-order-status';
 import { PaymentGatewayError, type PaymentGatewayPort } from '../ports/payment-gateway.port';
+import type { ReconcileSweepLockPort } from '../ports/reconcile-sweep-lock.port';
 import { fakePaymentGateway } from '../../testing/payment-port.doubles';
 import { InMemoryParticipantStore } from '../../testing/in-memory-participant-store';
 import { CancelPaymentUseCase } from './cancel-payment.use-case';
@@ -12,7 +13,9 @@ import { ReconcileTccPaymentsUseCase } from './reconcile-tcc-payments.use-case';
 
 const SWEEP = { staleAfterSec: 60, batchSize: 50 };
 
-function setup() {
+const freeLock: ReconcileSweepLockPort = { tryRun: async (work) => ({ ran: true, value: await work() }) };
+
+function setup(lock: ReconcileSweepLockPort = freeLock) {
   const store = new InMemoryParticipantStore();
   const retrieveAuthorization = vi.fn<PaymentGatewayPort['retrieveAuthorization']>();
   const voidIntent = vi.fn<PaymentGatewayPort['voidIntent']>().mockResolvedValue('voided');
@@ -37,7 +40,7 @@ function setup() {
     metrics,
     logger,
   );
-  const useCase = new ReconcileTccPaymentsUseCase(store.paymentRepo, gateway, record, cancel, logger);
+  const useCase = new ReconcileTccPaymentsUseCase(store.paymentRepo, gateway, record, cancel, lock, logger);
   return { store, useCase, retrieveAuthorization, voidIntent };
 }
 
@@ -56,6 +59,17 @@ describe('ReconcileTccPaymentsUseCase', () => {
     expect(findStaleTcc).toHaveBeenCalledWith({ updatedBefore: expect.any(Date) as unknown, limit: 50 });
     const cutoff = findStaleTcc.mock.calls[0][0].updatedBefore.getTime();
     expect(Date.now() - cutoff).toBeGreaterThanOrEqual(60_000);
+  });
+
+  it('reads nothing and answers null while another process holds the sweep', async () => {
+    const { store, useCase, retrieveAuthorization } = setup({ tryRun: () => Promise.resolve({ ran: false }) });
+    pendingUnderOpen(store, 'ord_held', 'pay_held');
+    const findStaleTcc = vi.spyOn(store.paymentRepo, 'findStaleTcc');
+
+    await expect(useCase.execute(SWEEP)).resolves.toBeNull();
+
+    expect(findStaleTcc).not.toHaveBeenCalled();
+    expect(retrieveAuthorization).not.toHaveBeenCalled();
   });
 
   it('records a hold the webhook never delivered', async () => {

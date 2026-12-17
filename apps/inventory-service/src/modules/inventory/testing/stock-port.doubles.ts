@@ -11,6 +11,7 @@ export function fakeStockRepository(overrides: Partial<StockRepositoryPort> = {}
     transaction: (work) => work(FAKE_TX),
     reservePessimistic: () => Promise.resolve(),
     reserveOptimistic: () => Promise.resolve(),
+    reserveConditional: () => Promise.resolve(),
     commitReservations: () => Promise.resolve(NOTHING_RESOLVED),
     releaseReservations: () => Promise.resolve(NOTHING_RESOLVED),
     restockReservations: () => Promise.resolve(NOTHING_RESOLVED),

@@ -138,6 +138,15 @@ export type TccBranchOutcome =
   | 'not_refundable'
   | 'error';
 
+export type StockReserveStrategy = 'pessimistic' | 'optimistic' | 'conditional';
+
+/**
+ * One per stock UPDATE a reserve ran and got an answer from, or per line it settled without one: `cas_lost`
+ * is an UPDATE that matched nothing because another writer moved the row first, `held` a line this order
+ * already holds. A statement that timed out or failed reports nothing; the Try's `error` outcome counts it.
+ */
+export type StockReserveOutcome = 'won' | 'cas_lost' | 'shortfall' | 'held';
+
 /**
  * Every `string` parameter below is a Prometheus LABEL: callers pass only bounded values, never an
  * id/email/sku/concrete path (those belong on logs and spans).
@@ -183,6 +192,11 @@ export interface MetricsPort {
   recordMediaBytesReclaimed(bytes: number): void;
   recordSessionEpochLookup(result: SessionEpochLookupResult): void;
   recordTccBranch(participant: TccParticipant, op: TccOp, outcome: TccBranchOutcome): void;
+  recordStockReserveStatement(strategy: StockReserveStrategy, outcome: StockReserveOutcome): void;
+  /** The reserve call alone, shortfalls included. */
+  observeStockReserveDuration(strategy: StockReserveStrategy, seconds: number): void;
+  /** A Try's transaction from its first statement to COMMIT or ROLLBACK: how long it can hold a stock row. */
+  observeTryTransaction(strategy: StockReserveStrategy, seconds: number): void;
   /** Money was captured on a payment the order had already cancelled. Each one needs a human. */
   recordCaptureConflict(): void;
   /** A refund the shop did not issue landed on a captured order; the order still reads paid. */

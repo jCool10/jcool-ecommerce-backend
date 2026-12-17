@@ -25,8 +25,10 @@ groups:
           summary: 'Checkout saga tasks are not being picked up'
           description: 'A checkout task queue has had no poller, or a task waiting over 2 minutes, for 5 minutes: Temporal answers but no worker is running the saga, so checkouts neither start nor settle. The order-service stays ready while a worker that is running polls nothing, so readiness does not catch this. If Temporal itself is unwell, RUNBOOK → Temporal down. RUNBOOK → The checkout saga → CheckoutSagaWorkerStalled.'
 
+      # `min`: a replica that lost Temporal answers its share of checkouts 503 while the others keep
+      # the gauge up, and the gateway keeps routing to it.
       - alert: CheckoutSagaEngineDown
-        expr: max(checkout_saga_engine_up) == 0
+        expr: min(checkout_saga_engine_up) == 0
         for: 2m
         labels:
           severity: page

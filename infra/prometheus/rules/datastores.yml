@@ -1,0 +1,121 @@
+# Every Postgres and every Redis, read from the server side through two multi-target exporters.
+# `instance` is the database name on job `postgres` and the Redis host on job `redis`; the exporters'
+# own /metrics are jobs `postgres-exporter` and `redis-exporter`.
+groups:
+  - name: datastores
+    rules:
+      - record: instance:pg_connections:utilization
+        expr: |
+          sum by (instance) (pg_stat_database_numbackends{job="postgres"})
+          / max by (instance) (pg_settings_max_connections{job="postgres"})
+
+      - record: instance:pg_lock_waits:max5m
+        expr: max_over_time((sum by (instance) (pg_lock_waits_waiting{job="postgres"}))[5m:])
+
+      - record: instance:redis_memory:utilization
+        expr: |
+          max by (instance) (redis_memory_used_bytes{job="redis"})
+          / max by (instance) (redis_memory_max_bytes{job="redis"} > 0)
+
+      - record: instance:redis_commands:rate1m
+        expr: sum by (instance) (rate(redis_commands_processed_total{job="redis"}[1m]))
+
+      - alert: RedisMemoryHigh
+        expr: instance:redis_memory:utilization > 0.8
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: 'Redis {{ $labels.instance }} is above 80% of maxmemory'
+          description: 'Redis {{ $labels.instance }} holds {{ $value | humanizePercentage }} of its maxmemory. It runs noeviction, so once full it refuses every write: the throttler answers 500, no job can be queued and no logout can be recorded. RUNBOOK → Datastores → RedisMemoryHigh.'
+
+      - alert: RedisMaxmemoryUnset
+        expr: redis_memory_max_bytes{job="redis"} == 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'Redis {{ $labels.instance }} has no maxmemory'
+          description: 'maxmemory is 0 on Redis {{ $labels.instance }}, so it grows until its container is killed, and RedisMemoryHigh has nothing to divide by. RUNBOOK → Datastores → RedisMaxmemoryUnset.'
+
+      # A probe that times out leaves redis_up stale rather than 0, so the probe's own `up` counts too,
+      # unless the exporter is down as a whole, which DatastoreExporterDown owns.
+      - alert: RedisDown
+        expr: redis_up{job="redis"} == 0 or (up{job="redis"} == 0 unless on() (up{job="redis-exporter"} == 0))
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: 'Redis {{ $labels.instance }} is down'
+          description: 'The exporter has not reached Redis {{ $labels.instance }} for a minute, or the scrape through it timed out. Every service on it loses its queues, its cache and the auth state it reads on each request. RUNBOOK → Datastores → RedisDown.'
+
+      - alert: RedisRejectedConnections
+        expr: increase(redis_rejected_connections_total{job="redis"}[5m]) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: 'Redis {{ $labels.instance }} is refusing connections'
+          description: 'Redis {{ $labels.instance }} rejected connections in the last 5 minutes because it reached maxclients, so a service that reconnects or adds a replica cannot reach it. RUNBOOK → Datastores → RedisRejectedConnections.'
+
+      # Same shape as RedisDown.
+      - alert: PostgresDown
+        expr: pg_up{job="postgres"} == 0 or (up{job="postgres"} == 0 unless on() (up{job="postgres-exporter"} == 0))
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: 'Postgres {{ $labels.instance }} is down'
+          description: 'The exporter has not connected to database {{ $labels.instance }} for a minute, or the scrape through it timed out. The service that owns it fails its readiness and every request that touches it. RUNBOOK → Datastores → PostgresDown.'
+
+      - alert: PostgresConnectionsNearMax
+        expr: instance:pg_connections:utilization > 0.8
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: 'Postgres {{ $labels.instance }} is above 80% of max_connections'
+          description: '{{ $value | humanizePercentage }} of max_connections are in use on {{ $labels.instance }}. Past the limit Postgres refuses new connections, and a pool that cannot open one queues its queries until they time out. RUNBOOK → Datastores → PostgresConnectionsNearMax.'
+
+      # The 5m max outlasts a single sampled waiter by exactly the window, so the 10m hold needs waiters
+      # in every window: a held lock or steady queueing, never one unlucky scrape.
+      - alert: PostgresLockWaitsHigh
+        expr: instance:pg_lock_waits:max5m > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'Backends keep waiting on locks in {{ $labels.instance }}'
+          description: 'Every 5-minute window for 10 minutes saw a backend of {{ $labels.instance }} waiting on a lock, up to {{ $value }} at once in the last one. A session holds a lock it does not release, or writers queue on one hot row. RUNBOOK → Datastores → PostgresLockWaitsHigh.'
+
+      - alert: PostgresIdleInTransaction
+        expr: max by (instance) (pg_stat_activity_max_tx_duration{job="postgres", state=~"idle in transaction.*"}) > 60
+        for: 1m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'A transaction in {{ $labels.instance }} has sat idle for over a minute'
+          description: 'The oldest transaction left idle in {{ $labels.instance }} began {{ $value | humanizeDuration }} ago. It keeps its locks and its snapshot, so writers on the same rows wait and vacuum cannot clean behind it. RUNBOOK → Datastores → PostgresIdleInTransaction.'
+
+      - alert: PostgresDeadlocks
+        expr: sum by (instance) (increase(pg_stat_database_deadlocks{job="postgres"}[15m])) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'Postgres {{ $labels.instance }} broke a deadlock'
+          description: 'Postgres aborted at least one transaction in {{ $labels.instance }} in the last 15 minutes to break a deadlock, and the request behind it failed. RUNBOOK → Datastores → PostgresDeadlocks.'
+
+      # Every Prometheus loads these rules, including one whose config scrapes no datastore yet, so a
+      # missing job counts only while its partner job is scraped.
+      - alert: DatastoreExporterDown
+        expr: |
+          up{job=~"postgres-exporter|redis-exporter"} == 0
+          or (absent(up{job="postgres-exporter"}) and on() (count(up{job="postgres"}) > 0))
+          or (absent(up{job="postgres"}) and on() (count(up{job="postgres-exporter"}) > 0))
+          or (absent(up{job="redis-exporter"}) and on() (count(up{job="redis"}) > 0))
+          or (absent(up{job="redis"}) and on() (count(up{job="redis-exporter"}) > 0))
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'Prometheus has not scraped job {{ $labels.job }} for 5 minutes'
+          description: 'Job {{ $labels.job }} is down, unreachable from Prometheus, or missing from the scrape config, so every datastore alert that reads it is blind. RUNBOOK → Datastores → DatastoreExporterDown.'

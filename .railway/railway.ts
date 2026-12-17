@@ -12,6 +12,8 @@ const INVENTORY_SERVICE_PORT = '3000';
 const PAYMENT_SERVICE_PORT = '3000';
 const ORDER_SERVICE_PORT = '3000';
 const PROMETHEUS_PORT = '9090';
+const POSTGRES_EXPORTER_PORT = '9187';
+const REDIS_EXPORTER_PORT = '9121';
 const GRAFANA_PORT = '3000';
 const LOKI_PORT = '3100';
 const ELASTICSEARCH_PORT = '9200';
@@ -126,6 +128,18 @@ const preserved = (names: string[]) => Object.fromEntries(names.map((name) => [n
 const API_DATABASE_URL = '${{Postgres.DATABASE_URL}}';
 const REDIS_URL = '${{Redis.REDIS_URL}}';
 
+// What postgres-exporter probes, one host:port/database per server.
+const PG_TARGETS = [
+  'Postgres',
+  'user-postgres',
+  'inventory-postgres',
+  'payment-postgres',
+  'order-postgres',
+  'temporal-postgres',
+]
+  .map((name) => `\${{${name}.PGHOST}}:\${{${name}.PGPORT}}/\${{${name}.PGDATABASE}}`)
+  .join(' ');
+
 export default defineRailway(() => {
   const api = service(API_SERVICE, {
     // No branch: a branch here is Railway's autodeploy trigger, which deploys every push to main
@@ -223,13 +237,18 @@ export default defineRailway(() => {
       drainingSeconds: 20,
     },
     // IPv6 only: the private DNS answers both families and Go dials IPv4 first, while the api trusts
-    // fd12::/16 alone. Legacy, IPv6-only environments agree.
+    // fd12::/16 alone. Legacy, IPv6-only environments agree. The api, inventory and order upstreams
+    // are resolved by the gateway itself (UPSTREAM_IP_VERSIONS); the payment one is dialled as tcp6/.
     env: {
       PORT: '8080',
-      API_UPSTREAM: `tcp6/\${{${API_SERVICE}.RAILWAY_PRIVATE_DOMAIN}}:${API_PORT}`,
-      INVENTORY_UPSTREAM: `tcp6/\${{inventory-service.RAILWAY_PRIVATE_DOMAIN}}:${INVENTORY_SERVICE_PORT}`,
+      API_UPSTREAM_HOST: `\${{${API_SERVICE}.RAILWAY_PRIVATE_DOMAIN}}`,
+      API_UPSTREAM_PORT: API_PORT,
+      INVENTORY_UPSTREAM_HOST: '${{inventory-service.RAILWAY_PRIVATE_DOMAIN}}',
+      INVENTORY_UPSTREAM_PORT: INVENTORY_SERVICE_PORT,
+      ORDER_UPSTREAM_HOST: '${{order-service.RAILWAY_PRIVATE_DOMAIN}}',
+      ORDER_UPSTREAM_PORT: ORDER_SERVICE_PORT,
+      UPSTREAM_IP_VERSIONS: 'ipv6',
       PAYMENT_UPSTREAM: `tcp6/\${{payment-service.RAILWAY_PRIVATE_DOMAIN}}:${PAYMENT_SERVICE_PORT}`,
-      ORDER_UPSTREAM: `tcp6/\${{order-service.RAILWAY_PRIVATE_DOMAIN}}:${ORDER_SERVICE_PORT}`,
       ID_SERVICE_HOST: idService.env.RAILWAY_PRIVATE_DOMAIN,
       ID_SERVICE_PORT,
       ID_LB_PORT,
@@ -284,7 +303,7 @@ export default defineRailway(() => {
     defaultMountPath: '/var/lib/postgresql/data',
   });
 
-  // No source, like the id-service: CD uploads it. No domain: the gateway's INVENTORY_UPSTREAM and the
+  // No source, like the id-service: CD uploads it. No domain: the gateway's inventory upstream and the
   // order-service's internal calls are the only ways in.
   const inventoryService = service('inventory-service', {
     build: { builder: 'DOCKERFILE', dockerfilePath: 'apps/inventory-service/Dockerfile' },
@@ -366,7 +385,7 @@ export default defineRailway(() => {
     defaultMountPath: '/var/lib/postgresql/data',
   });
 
-  // No source, like the payment-service. No domain: the gateway's ORDER_UPSTREAM is the only way in.
+  // No source, like the payment-service. No domain: the gateway's order upstream is the only way in.
   const orderService = service('order-service', {
     build: { builder: 'DOCKERFILE', dockerfilePath: 'apps/order-service/Dockerfile' },
     deploy: {
@@ -479,6 +498,33 @@ export default defineRailway(() => {
       PAYMENT_TARGET: `\${{payment-service.RAILWAY_PRIVATE_DOMAIN}}:${PAYMENT_SERVICE_PORT}`,
       ORDER_TARGET: `\${{order-service.RAILWAY_PRIVATE_DOMAIN}}:${ORDER_SERVICE_PORT}`,
       LOKI_TARGET: `\${{loki.RAILWAY_PRIVATE_DOMAIN}}:${LOKI_PORT}`,
+      POSTGRES_EXPORTER_TARGET: `\${{postgres-exporter.RAILWAY_PRIVATE_DOMAIN}}:${POSTGRES_EXPORTER_PORT}`,
+      REDIS_EXPORTER_TARGET: `\${{redis-exporter.RAILWAY_PRIVATE_DOMAIN}}:${REDIS_EXPORTER_PORT}`,
+      PG_TARGETS,
+      REDIS_TARGETS: 'redis://${{Redis.REDISHOST}}:${{Redis.REDISPORT}}',
+    },
+  });
+
+  // Deployed by hand with `railway up`, like Prometheus (RUNBOOK "Datastores on Railway"). No domain: `/probe`
+  // signs in to whatever target it is handed, which is safe only while every service on the private
+  // network is the project's own.
+  const postgresExporter = service('postgres-exporter', {
+    build: { builder: 'DOCKERFILE', dockerfilePath: 'infra/postgres-exporter/Dockerfile' },
+    deploy: { numReplicas: 1, healthcheckPath: '/metrics', healthcheckTimeout: 60, restartPolicyMaxRetries: 5 },
+    env: {
+      // The `metrics` role's password on every server, set by hand with the role.
+      ...preserved(['PG_METRICS_PASSWORD']),
+      PORT: POSTGRES_EXPORTER_PORT,
+    },
+  });
+
+  const redisExporter = service('redis-exporter', {
+    build: { builder: 'DOCKERFILE', dockerfilePath: 'infra/redis-exporter/Dockerfile' },
+    deploy: { numReplicas: 1, healthcheckPath: '/health', healthcheckTimeout: 60, restartPolicyMaxRetries: 5 },
+    env: {
+      PORT: REDIS_EXPORTER_PORT,
+      // Sent to every target whose URL carries none, so the scrape config holds no password.
+      REDIS_PASSWORD: '${{Redis.REDISPASSWORD}}',
     },
   });
 
@@ -550,6 +596,8 @@ export default defineRailway(() => {
       elasticsearch,
       prometheusData,
       prometheus,
+      postgresExporter,
+      redisExporter,
       lokiChunks,
       lokiData,
       loki,

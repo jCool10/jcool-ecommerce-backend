@@ -9,10 +9,14 @@ import { OrderItem } from '../domain/order-item.entity';
 import { MAX_PENDING_ORDERS_PER_USER } from '../order.constants';
 import {
   TooManyPendingOrdersError,
+  type AdminOrderFilter,
+  type AdminOrderKeysetQuery,
   type AdminOrderPageQuery,
   type ApplyOrderChangeInput,
   type ApplyRefundChangeInput,
   type ApplyTryResultInput,
+  type OrderKeysetPage,
+  type OrderKeysetQuery,
   type OrderPage,
   type OrderPageQuery,
   type OrderRepositoryPort,
@@ -43,6 +47,16 @@ const IN_FLIGHT_STATUSES = [OrderStatus.RESERVING, OrderStatus.PENDING, OrderSta
 // Never placed as far as the buyer knows: every buyer read answers as if the order did not exist.
 const HIDDEN_FROM_BUYER = [OrderStatus.RESERVING, OrderStatus.REJECTED];
 const visibleToBuyer = (userId: string) => and(eq(orders.userId, userId), notInArray(orders.status, HIDDEN_FROM_BUYER));
+const adminFilter = ({ status, userId }: AdminOrderFilter) =>
+  and(
+    status === undefined ? undefined : eq(orders.status, status),
+    userId === undefined ? undefined : eq(orders.userId, userId),
+  );
+
+// Rendered by Postgres, not read back as a Date, so the cursor keeps the microseconds.
+const cursorText = sql<string>`to_char(${orders.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+const LIST_SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
+type ListRow = { order: OrderRow; cursorAt: string };
 
 @Injectable()
 export class DrizzleOrderRepository implements OrderRepositoryPort {
@@ -286,38 +300,60 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
     return this.readPage(visibleToBuyer(userId), query);
   }
 
+  findKeysetPageForUser(userId: string, query: OrderKeysetQuery): Promise<OrderKeysetPage> {
+    return this.readKeysetPage(visibleToBuyer(userId), query);
+  }
+
   findPage({ status, userId, ...query }: AdminOrderPageQuery): Promise<OrderPage> {
-    const filters: SQL[] = [];
-    if (status !== undefined) {
-      filters.push(eq(orders.status, status));
-    }
-    if (userId !== undefined) {
-      filters.push(eq(orders.userId, userId));
-    }
-    return this.readPage(filters.length > 0 ? and(...filters) : undefined, query);
+    return this.readPage(adminFilter({ status, userId }), query);
+  }
+
+  findKeysetPage({ status, userId, ...query }: AdminOrderKeysetQuery): Promise<OrderKeysetPage> {
+    return this.readKeysetPage(adminFilter({ status, userId }), query);
   }
 
   // Page and total read in one repeatable-read snapshot, so a checkout committing between them
   // cannot produce a total that disagrees with the page the client is looking at.
   private readPage(where: SQL | undefined, { page, pageSize }: OrderPageQuery): Promise<OrderPage> {
-    return this.db.transaction(
-      async (tx) => {
-        const [counted] = await tx.select({ value: count() }).from(orders).where(where);
-        const total = counted?.value ?? 0;
+    return this.db.transaction(async (tx) => {
+      const [counted] = await tx.select({ value: count() }).from(orders).where(where);
+      const rows = await this.selectListRows(tx, where, pageSize).offset((page - 1) * pageSize);
+      return { ...(await this.toListPage(rows, pageSize, tx)), total: counted?.value ?? 0 };
+    }, LIST_SNAPSHOT);
+  }
 
-        const orderRows = await tx
-          .select()
-          .from(orders)
-          .where(where)
-          // The id breaks ties: two orders placed in the same millisecond would otherwise be free to
-          // swap places between pages, showing one twice and the other never.
-          .orderBy(desc(orders.createdAt), desc(orders.id))
-          .limit(pageSize)
-          .offset((page - 1) * pageSize);
-        return { items: await this.withItems(orderRows, tx), total };
-      },
-      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  private readKeysetPage(where: SQL | undefined, { after, pageSize }: OrderKeysetQuery): Promise<OrderKeysetPage> {
+    const pastCursor = sql`(${orders.createdAt}, ${orders.id}) < (${after.createdAt}::timestamptz, ${after.id}::bigint)`;
+    return this.db.transaction(async (tx) => {
+      const rows = await this.selectListRows(tx, and(where, pastCursor), pageSize);
+      return this.toListPage(rows, pageSize, tx);
+    }, LIST_SNAPSHOT);
+  }
+
+  // One row past the page says whether another page follows, without a count.
+  private selectListRows(tx: DrizzleTx, where: SQL | undefined, pageSize: number) {
+    return (
+      tx
+        .select({ order: orders, cursorAt: cursorText })
+        .from(orders)
+        .where(where)
+        // The id breaks ties: two orders placed in the same microsecond would otherwise be free to
+        // swap places between pages, showing one twice and the other never.
+        .orderBy(desc(orders.createdAt), desc(orders.id))
+        .limit(pageSize + 1)
     );
+  }
+
+  private async toListPage(rows: ListRow[], pageSize: number, tx: DrizzleTx): Promise<OrderKeysetPage> {
+    const page = rows.slice(0, pageSize);
+    const last = page.at(-1);
+    return {
+      items: await this.withItems(
+        page.map((row) => row.order),
+        tx,
+      ),
+      nextCursor: rows.length > pageSize && last ? { createdAt: last.cursorAt, id: last.order.id } : null,
+    };
   }
 
   async findReservingOlderThan(cutoff: Date, limit: number): Promise<Order[]> {

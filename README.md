@@ -74,7 +74,7 @@ Queues are BullMQ on a shared Redis, which also carries session epochs and the t
 
 The parts worth reading the code for. The full write-up, with the file behind each, is [engineering-highlights.md](./docs/engineering-highlights.md).
 
-- **No oversell under contention** — stock is held inside the inventory-service's own transaction, under a row lock or a version CAS picked by config, and fenced per order so a late Try holds nothing. [code](./apps/inventory-service/src/modules/inventory/application/inventory-participant.service.ts) · [test](./apps/order-service/test/integration/checkout-oversell.e2e-spec.ts)
+- **No oversell under contention** — stock is held inside the inventory-service's own transaction, under a row lock, a version CAS or an availability-guarded `UPDATE` picked by config, and fenced per order so a late Try holds nothing. [code](./apps/inventory-service/src/modules/inventory/application/inventory-participant.service.ts) · [test](./apps/order-service/test/integration/checkout-oversell.e2e-spec.ts)
 - **Checkout across services** — a Temporal saga with stock and payment as TCC participants. Capture under Stripe manual capture is the pivot: everything before it is undone by a release and a void. [code](./apps/order-service/src/modules/order/domain/checkout-saga.ts) · [test](./apps/order-service/test/integration/checkout-saga-cancel.e2e-spec.ts)
 - **Duplicate checkout requests** — an idempotency gate replays the first answer, and a unique index on `(user_id, idempotency_key)` backs it up; a key reused with another body is `422`. [code](./apps/order-service/src/modules/order/interface/idempotency.interceptor.ts)
 - **No lost events** — a transactional outbox relayed with `FOR UPDATE SKIP LOCKED`, and an inbox claim committed in the same transaction as the effect: at-least-once delivery, exactly-once effect. [code](./packages/messaging/src/queue/domain-event.processor.ts)
@@ -147,6 +147,8 @@ k6 against the live deployment, from a single client in Vietnam. The round trip 
 | `GET /products/:slug` (cached detail) | 310.4 ms | 307.7 ms | 646.3 ms |
 
 A cached catalog read sits within about 1.5 ms of the floor, and a 32× rise in load left every median within about 5 ms. At 150 req/s offered, the deployment served about 81 req/s and shed the rest as `429` with flat latency; that ceiling is not attributed to any one component. Method, caveats and the saturation run: [engineering-highlights.md](./docs/engineering-highlights.md#measured-performance).
+
+On a local rig with every container capped (6 CPUs in all), the api sustains 800 catalog reads a second at a 6 ms p99 and sheds past its 48 in-flight slots, and checkout runs out in the saga's Postgres long before the inventory lock contends. [Local controlled rig](./docs/engineering-highlights.md#local-controlled-rig) has the numbers and their saturated layers.
 
 ## Known limits
 

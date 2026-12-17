@@ -18,19 +18,46 @@ export class TooManyPendingOrdersError extends DomainError {
   }
 }
 
+/**
+ * The last row of a list page, in the list's `(created_at, id)` order. `createdAt` is the
+ * microsecond-exact UTC text Postgres rendered: a JS Date would drop the microseconds and skip or
+ * repeat the rows sharing that millisecond.
+ */
+export interface OrderListCursor {
+  createdAt: string;
+  id: string;
+}
+
 export interface OrderPageQuery {
   /** 1-based. */
   page: number;
   pageSize: number;
 }
 
-export interface AdminOrderPageQuery extends OrderPageQuery {
+/** The page after `after`; runs no count. */
+export interface OrderKeysetQuery {
+  after: OrderListCursor;
+  pageSize: number;
+}
+
+export type OrderListQuery = OrderPageQuery | OrderKeysetQuery;
+
+export interface AdminOrderFilter {
   status?: OrderStatus;
   userId?: string;
 }
 
-export interface OrderPage {
+export type AdminOrderPageQuery = OrderPageQuery & AdminOrderFilter;
+export type AdminOrderKeysetQuery = OrderKeysetQuery & AdminOrderFilter;
+export type AdminOrderListQuery = OrderListQuery & AdminOrderFilter;
+
+export interface OrderKeysetPage {
   items: Order[];
+  /** Null when this page reaches the end of the list. */
+  nextCursor: OrderListCursor | null;
+}
+
+export interface OrderPage extends OrderKeysetPage {
   /** Rows matching the filter, not rows on this page — the client needs it to know there are more. */
   total: number;
 }
@@ -122,6 +149,9 @@ export interface OrderRepositoryPort {
   /** Newest first; leaves out RESERVING and REJECTED, from the page and the total alike. */
   findPageForUser(userId: string, query: OrderPageQuery): Promise<OrderPage>;
 
+  /** The same list walked by cursor: always scoped to `userId`, whatever order the cursor names. */
+  findKeysetPageForUser(userId: string, query: OrderKeysetQuery): Promise<OrderKeysetPage>;
+
   /** RESERVING orders placed before `cutoff`, oldest first. */
   findReservingOlderThan(cutoff: Date, limit: number): Promise<Order[]>;
 
@@ -138,6 +168,9 @@ export interface OrderRepositoryPort {
   /** Deletes up to `limit` REJECTED orders, items included, finalized before `cutoff`. Returns the count. */
   deleteRejectedBefore(cutoff: Date, limit: number): Promise<number>;
 
-  /** The same page unscoped, for the admin queue. A status filter rides `idx_orders_status_placed_at`. */
+  /** The same page unscoped, for the admin queue. A status filter rides `idx_orders_status_created_id`. */
   findPage(query: AdminOrderPageQuery): Promise<OrderPage>;
+
+  /** The admin queue walked by cursor; the filters come from the request, never from the cursor. */
+  findKeysetPage(query: AdminOrderKeysetQuery): Promise<OrderKeysetPage>;
 }

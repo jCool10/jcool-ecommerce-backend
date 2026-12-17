@@ -66,6 +66,9 @@ describe('BusinessMetrics', () => {
     metrics.recordSessionEpochLookup('miss');
     metrics.recordTccBranch('inventory', 'release', 'applied');
     metrics.recordTccBranch('payment', 'refund', 'refund_pending');
+    metrics.recordStockReserveStatement('optimistic', 'cas_lost');
+    metrics.observeStockReserveDuration('conditional', 0.004);
+    metrics.observeTryTransaction('pessimistic', 0.012);
     metrics.recordCaptureConflict();
     metrics.recordRefundOwed('refund_failed');
     metrics.recordRefundUntracked();
@@ -106,6 +109,9 @@ describe('BusinessMetrics', () => {
       'session_epoch_lookups_total{result="miss"} 1',
       'tcc_branch_total{participant="inventory",op="release",outcome="applied"} 1',
       'tcc_branch_total{participant="payment",op="refund",outcome="refund_pending"} 1',
+      'inventory_reserve_statements_total{strategy="optimistic",outcome="cas_lost"} 1',
+      'inventory_reserve_duration_seconds_count{strategy="conditional"} 1',
+      'inventory_try_transaction_seconds_count{strategy="pessimistic"} 1',
       'payment_capture_conflict_total 1',
       'payment_refund_owed_total{source="refund_failed"} 1',
       'payment_refund_untracked_total 1',

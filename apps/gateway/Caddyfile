@@ -23,10 +23,36 @@
 		keepalive 4s
 		# Unbounded, an overload makes a connection per waiting request: the gateway runs out of
 		# ephemeral ports or memory long before the upstream catches up. Bounded, the excess queues
-		# here. Per dial address, so replicas behind one name share it. Keep the api's
-		# HTTP_MAX_IN_FLIGHT below it, so a shedding api has free connections to refuse on.
+		# here. Per dial address: each replica of a replicated upstream has its own, while the
+		# replicas behind a static name share one. Keep the api's HTTP_MAX_IN_FLIGHT below it, so a
+		# shedding api has free connections to refuse on.
 		max_conns_per_host {$UPSTREAM_MAX_CONNS:64}
 		keepalive_idle_conns_per_host {$UPSTREAM_IDLE_CONNS:64}
+		# A replica that went away keeps its address until the next lookup; a dial to it fails here
+		# and goes to another replica instead of waiting out the default 3s.
+		dial_timeout {$UPSTREAM_DIAL_TIMEOUT:1s}
+	}
+}
+
+# A service run as replicas behind one private name: {args[0]} the name, {args[1]} the port.
+(replicated) {
+	reverse_proxy {
+		# Re-resolved on a timer, so replicas that come and go are picked up by address.
+		dynamic a {args[0]} {args[1]} {
+			refresh {$UPSTREAM_DNS_REFRESH:5s}
+			# Railway sets ipv6: the api believes only the gateway's IPv6 address.
+			versions {$UPSTREAM_IP_VERSIONS:ipv4 ipv6}
+		}
+		lb_policy round_robin
+		# A failed dial is retried on another replica. A request that reached one is retried if it is
+		# a GET, or a body-less request with an Idempotency-Key, which Go's transport replays when
+		# the connection drops before an answer (checkout: its key turns the replay into a 409).
+		lb_try_duration {$UPSTREAM_TRY_DURATION:3s}
+		# Passive health on failed dials and broken responses only: a 503 is an overloaded or degraded
+		# replica answering, and benching it would pile its share onto the others.
+		fail_duration {$UPSTREAM_FAIL_DURATION:2s}
+		max_fails 1
+		import upstream
 	}
 }
 
@@ -93,16 +119,12 @@
 	# Checkout and every order read belong to the order-service.
 	@orders path /orders /orders/* /admin/orders /admin/orders/*
 	handle @orders {
-		reverse_proxy {$ORDER_UPSTREAM} {
-			import upstream
-		}
+		import replicated {$ORDER_UPSTREAM_HOST} {$ORDER_UPSTREAM_PORT}
 	}
 	# Stock is the inventory-service's.
 	@inventory path /admin/inventory /admin/inventory/*
 	handle @inventory {
-		reverse_proxy {$INVENTORY_UPSTREAM} {
-			import upstream
-		}
+		import replicated {$INVENTORY_UPSTREAM_HOST} {$INVENTORY_UPSTREAM_PORT}
 	}
 	# The provider's webhook; the payment-service checks its signature over the raw body.
 	@payment path /webhooks/payment
@@ -112,9 +134,7 @@
 		}
 	}
 	handle {
-		reverse_proxy {$API_UPSTREAM} {
-			import upstream
-		}
+		import replicated {$API_UPSTREAM_HOST} {$API_UPSTREAM_PORT}
 	}
 }
 

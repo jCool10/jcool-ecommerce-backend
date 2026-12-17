@@ -35,15 +35,17 @@ pnpm workspace, tasks run through Turborepo. Packages compile to CommonJS `dist/
 
 Full stack in-network, behind the gateway as on Railway: `docker compose up -d --build`, then <http://localhost:8080>. The app container publishes no port there; the inventory-service, the payment-service, the order-service, their Postgres databases and their one-shot migrators come up with it. The payment-service runs there with `NODE_ENV=production`, so it refuses to boot without a `sk_test_` `STRIPE_SECRET_KEY` and a `STRIPE_SUCCESS_URL` in the root `.env`, which Compose passes through; `/pay` answers `502` until it is up. `pnpm db:seed` from the host then seeds the api's catalog and, through the gateway, the stock (it reads `apps/inventory-service/.env`). Tear down including volumes: `docker compose --profile '*' down -v` (without a profile, `down` leaves the profile-gated services, the user-service's Postgres and its volume included). The user-service is opt-in, since it needs `apps/user-service/.env`: `docker compose --profile user-service up -d --build user-service` serves it on <http://127.0.0.1:3002>, with its Postgres on 127.0.0.1:5434. Redis runs with AOF on, which the api and the user-service both require.
 
+Replicas: `docker compose -f docker-compose.yml -f docker-compose.replicas.yml up -d` runs the api, the inventory-service and the order-service at two replicas each and the id-service at three. The gateway resolves each service name to every replica and round-robins over them, and Prometheus scrapes each api, inventory-service and order-service replica as its own `instance` (its address). A replica keeps no fixed container name and no host port, so the inventory-service and the order-service are no longer published on 3004 and 3006: go through the gateway, or into one replica with `docker compose exec --index 2 order-service …`. Every background job is safe to run on several replicas at once; [engineering-highlights.md → Background jobs on several replicas](./engineering-highlights.md#background-jobs-on-several-replicas) lists how each one avoids acting twice.
+
 ## Local observability stack
 
 The local stack is profile-gated and binds to loopback only:
 
 ```bash
-docker compose --profile observability up -d   # Collector + Prometheus + Grafana + Jaeger
+docker compose --profile observability up -d   # Collector + Prometheus + Grafana + Jaeger + datastore exporters
 ```
 
-Prometheus <http://localhost:9090> · Grafana <http://localhost:3001> · Jaeger <http://localhost:16686>. Scraping the app locally needs `infra/prometheus/secrets/metrics-token` to match `METRICS_TOKEN` (gitignored; only the `.example` is committed), and `pnpm alerts:*` needs `promtool` on `PATH` — it is not an npm dependency, CI installs it from the pinned Prometheus release. What is wired and what runs on Railway: [engineering-highlights.md → Observability](./engineering-highlights.md#observability).
+Prometheus <http://localhost:9090> · Grafana <http://localhost:3001> · Jaeger <http://localhost:16686>. Every service with a `/metrics` is scraped, the user-service (`jcool-user`) only while its profile is up, and each exports its `pg.Pool` as `db_pool_connections{state="total|idle"}` and `db_pool_waiting_clients`. Every Postgres and the Redis are scraped from the server side through `postgres-exporter` and `redis-exporter` (unpublished, multi-target), drawn on Grafana's "JCool — Datastores" dashboard, and alerted on by `infra/prometheus/rules/datastores.yml`. Every compose Postgres preloads `pg_stat_statements` with utility statements left out, and the one-shot `pg-monitor-init` creates the `metrics` role (`pg_monitor` only, `PG_METRICS_PASSWORD`) and the extension on each server on every `up`; the user-service's Postgres is covered only when its profile is up too. Redis runs with `maxmemory` `REDIS_MAXMEMORY` (default `512mb`) and `noeviction`, and every Postgres with `max_connections` `PG_MAX_CONNECTIONS` (default `100`). What each datastore alert means: [RUNBOOK → Datastores](../RUNBOOK.md#datastores). Scraping the app locally needs `infra/prometheus/secrets/metrics-token` to match `METRICS_TOKEN` (gitignored; only the `.example` is committed), and `pnpm alerts:*` needs `promtool` on `PATH` — it is not an npm dependency, CI installs it from the pinned Prometheus release. What is wired and what runs on Railway: [engineering-highlights.md → Observability](./engineering-highlights.md#observability).
 
 ## Tests
 
@@ -67,7 +69,7 @@ Coverage floors, which tier a test belongs in and how a test deletion is proven:
 
 ## Scripts
 
-Run from the repo root with `pnpm <script>`. `build`, `typecheck`, `lint` / `lint:check`, `arch:check`, `test`, `test:cov` and `test:e2e` go through Turborepo, and `dev` through `turbo watch`; the other app scripts (`test:watch` / `test:debug` included) forward to `@jcool/api`, and `alerts:*` / `load:*` run at the root. Turborepo scripts run in every workspace project, so arguments go to one project at a time (`pnpm turbo run test --filter=@jcool/api -- src/modules/cart`, paths relative to that project); the others take them directly (`pnpm queue:replay-dlq:order --queue order-events --apply`), since pnpm forwards a literal `--` to the command.
+Run from the repo root with `pnpm <script>`. `build`, `typecheck`, `lint` / `lint:check`, `arch:check`, `test`, `test:cov` and `test:e2e` go through Turborepo, and `dev` through `turbo watch`; the other app scripts (`test:watch` / `test:debug` included) forward to `@jcool/api`, and `alerts:*` run at the root. Turborepo scripts run in every workspace project, so arguments go to one project at a time (`pnpm turbo run test --filter=@jcool/api -- src/modules/cart`, paths relative to that project); the others take them directly (`pnpm queue:replay-dlq:order --queue order-events --apply`), since pnpm forwards a literal `--` to the command.
 
 | Script | Purpose |
 | --- | --- |
@@ -88,9 +90,6 @@ Run from the repo root with `pnpm <script>`. `build`, `typecheck`, `lint` / `lin
 | `search:reindex` | Rebuild the search index from Postgres into a fresh index, then swap the `products` alias onto it, so search never goes empty |
 | `queue:replay-dlq` · `queue:replay-dlq:order` | Inspect one queue's dead-letter queue, with the api's CLI (`--queue api-events`) or the order-service's (`--queue order-events`); `--queue` is required, `--apply` to replay (dry run is the default) |
 | `storage:verify` | Reconcile bucket against `media_assets` three ways: orphan objects, `ATTACHED` rows whose object is gone, and `product_images` rows whose asset row is gone |
-| `load:baseline` · `load:register:*` | k6 mixes |
-| `load:cache-stampede` · `load:breakpoint` · `load:sku-contention` | Performance-experiment mixes (`test/load/`): cache stampede arms, open-model breakpoint ramp, single-SKU reservation contention. Each exports `--summary-export` JSON; authoritative numbers come from Prometheus, not k6 timing |
-| `load:public-read` | Anonymous read profile for a **deployed** instance (`BASE_URL=…`, `PROFILE=steady` \| `burst`). No Prometheus and no write journey — see [Measured performance](./engineering-highlights.md#measured-performance) for what it can and cannot answer |
 | `db:seed:perf-user` · `db:seed:perf` | Perf user in user-service · catalog and that user's cart in the api (resolves the user by logging in to user-service, so seed the user first). Stock comes after, from the cache bump and the inventory-service seed its last log line prints |
 | `seed:users:bulk` · `db:metrics:users` | Bulk identity seed · DB benchmark capture, both against the user-service database |
 

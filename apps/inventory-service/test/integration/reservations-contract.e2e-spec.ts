@@ -15,8 +15,9 @@ import { testId } from '../setup/id-service-stub';
 // Short, so a case on a busy row waits it out quickly; every other case finishes well inside it.
 const BUDGET_MS = 600;
 const LOCK_STOCK_ROW = 'SELECT 1 FROM stock_levels WHERE variant_id = $1 FOR UPDATE';
+const STRATEGIES = ['pessimistic', 'optimistic', 'conditional'];
 
-describe.each(['pessimistic', 'optimistic'])('Inventory contract over the internal API (%s)', (strategy) => {
+describe.each(STRATEGIES)('Inventory contract over the internal API (%s)', (strategy) => {
   let app: INestApplication;
   let pool: Pool;
   let driver: InventoryContractDriver;

@@ -4,11 +4,13 @@ import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { encode } from '@jcool/id-codec';
 import { LEASED_NODE_MAX } from '@jcool/id-generator';
+import { encodeOrderListCursor } from '../../src/modules/order/interface/order-list-cursor';
 import { apiInternalStub } from '../setup/api-internal-stub';
 import { authHeader } from '../setup/bearer.helper';
 import { idempotencyKeyHeader } from '../setup/idempotency.helper';
 import { createTestProduct, repriceSku } from '../setup/fixtures/catalog.fixture';
 import { seedStock } from '../setup/fixtures/inventory.fixture';
+import { insertOrderRows, newestFirst, stampAt, walkOrderList } from '../setup/fixtures/order-list.fixture';
 import { addToCart } from '../setup/fixtures/order-flow.fixture';
 import { createTestAdminPrincipal, createTestPrincipal, newPrincipalToken } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
@@ -186,5 +188,96 @@ describe('Order (integration, real Postgres + Redis)', () => {
     await request(server()).get(`/orders/${id}`).set(authHeader(token)).expect(404);
     const seen = await request(server()).get(`/admin/orders/${id}`).set(authHeader(admin.accessToken)).expect(200);
     expect(seen.body.status).toBe('REJECTED');
+  });
+
+  describe('GET /orders by cursor', () => {
+    const asBuyer = (token: string) => (path: string) => request(server()).get(path).set(authHeader(token));
+
+    it('walks 45 orders at pageSize 20 once each, newest first, the cursor pages without a count', async () => {
+      const { user, accessToken } = await createTestPrincipal(app);
+      const other = await createTestPrincipal(app);
+      const mine = await insertOrderRows(
+        pool,
+        Array.from({ length: 45 }, (_, i) => ({
+          userId: user.id,
+          // Three orders share one exact stamp at positions 18-20, so page 1 ends inside the tie and
+          // only the id in the cursor tells page 2 where to resume.
+          createdAt: i >= 24 && i <= 26 ? stampAt(24, 500_000) : stampAt(i, 123_456),
+        })),
+      );
+      await insertOrderRows(pool, [
+        { userId: other.user.id, createdAt: stampAt(20) },
+        { userId: user.id, createdAt: stampAt(21), status: 'REJECTED' },
+        { userId: user.id, createdAt: stampAt(22), status: 'RESERVING' },
+      ]);
+
+      const { ids, pages } = await walkOrderList(asBuyer(accessToken), '/orders', 'pageSize=20');
+
+      const tied = mine.filter((row) => row.createdAt === stampAt(24, 500_000)).map((row) => row.id);
+      expect(tied.filter((id) => pages[0].items.some((item) => item.id === id))).toHaveLength(2);
+      expect(ids).toEqual(newestFirst(mine));
+      expect(pages.map((page) => page.items.length)).toEqual([20, 20, 5]);
+      expect(pages[0]).toMatchObject({ total: 45, page: 1, pageSize: 20, totalPages: 3 });
+      expect(pages[0].nextCursor).toEqual(expect.any(String));
+      expect(pages.at(-1)?.nextCursor).toBeNull();
+    });
+
+    it('returns both orders placed in one millisecond, a microsecond apart', async () => {
+      const { user, accessToken } = await createTestPrincipal(app);
+      // The older one gets the larger id, so a cursor cut to the millisecond would skip it.
+      const [newer, older] = await insertOrderRows(pool, [
+        { userId: user.id, createdAt: stampAt(0, 345_900) },
+        { userId: user.id, createdAt: stampAt(0, 345_100) },
+      ]);
+
+      const { ids } = await walkOrderList(asBuyer(accessToken), '/orders', 'pageSize=1');
+
+      expect(ids).toEqual([newer.id, older.id]);
+    });
+
+    it('gives the last page in page mode a null nextCursor', async () => {
+      const { user, accessToken } = await createTestPrincipal(app);
+      await insertOrderRows(
+        pool,
+        Array.from({ length: 4 }, (_, i) => ({ userId: user.id, createdAt: stampAt(i) })),
+      );
+
+      const res = await asBuyer(accessToken)('/orders?page=2&pageSize=2').expect(200);
+
+      expect(res.body).toMatchObject({ total: 4, page: 2, totalPages: 2, nextCursor: null });
+      expect(res.body.items).toHaveLength(2);
+    });
+
+    it("never shows another buyer's order through a cursor naming one of theirs", async () => {
+      const victim = await createTestPrincipal(app);
+      const prober = await createTestPrincipal(app);
+      const own = await insertOrderRows(pool, [
+        { userId: prober.user.id, createdAt: stampAt(0) },
+        { userId: prober.user.id, createdAt: stampAt(1) },
+      ]);
+      const [, , newest] = await insertOrderRows(pool, [
+        { userId: victim.user.id, createdAt: stampAt(2) },
+        { userId: victim.user.id, createdAt: stampAt(3) },
+        { userId: victim.user.id, createdAt: stampAt(4) },
+      ]);
+      const crafted = encodeOrderListCursor({ createdAt: newest.createdAt, id: newest.id });
+
+      const res = await asBuyer(prober.accessToken)(`/orders?cursor=${crafted}`).expect(200);
+
+      expect(res.body.items.map((o: { id: string }) => o.id)).toEqual(newestFirst(own));
+      expect(res.body.nextCursor).toBeNull();
+    });
+
+    it('answers 400 CURSOR_WITH_PAGE for a cursor sent with page, and 400 INVALID_CURSOR for garbage', async () => {
+      const { user, accessToken } = await createTestPrincipal(app);
+      const [row] = await insertOrderRows(pool, [{ userId: user.id, createdAt: stampAt(0) }]);
+      const cursor = encodeOrderListCursor({ createdAt: row.createdAt, id: row.id });
+
+      const withPage = await asBuyer(accessToken)(`/orders?page=1&cursor=${cursor}`).expect(400);
+      const garbage = await asBuyer(accessToken)('/orders?cursor=bm90LWpzb24').expect(400);
+
+      expect(withPage.body.message).toMatchObject({ code: 'CURSOR_WITH_PAGE' });
+      expect(garbage.body.message).toMatchObject({ code: 'INVALID_CURSOR' });
+    });
   });
 });

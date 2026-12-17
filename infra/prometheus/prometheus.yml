@@ -8,6 +8,10 @@ global:
 rule_files:
   - /etc/prometheus/rules/*.yml
 
+# Optional drop-in jobs: a compose overlay can mount extra scrape configs here; none ship by default.
+scrape_config_files:
+  - /etc/prometheus/scrape.d/*.yml
+
 scrape_configs:
   - job_name: prometheus
     static_configs:
@@ -20,8 +24,13 @@ scrape_configs:
     authorization:
       type: Bearer
       credentials_file: /etc/prometheus/secrets/metrics-token
-    static_configs:
-      - targets: ['app:3000']
+    # One target per replica, with its address as `instance`: the service name resolves to every
+    # replica under docker-compose.replicas.yml, and a static target would scrape whichever answered.
+    dns_sd_configs:
+      - names: ['app']
+        type: A
+        port: 3000
+        refresh_interval: 15s
 
   # Same token: compose passes the api's METRICS_TOKEN to every service.
   - job_name: jcool-inventory
@@ -29,8 +38,11 @@ scrape_configs:
     authorization:
       type: Bearer
       credentials_file: /etc/prometheus/secrets/metrics-token
-    static_configs:
-      - targets: ['inventory-service:3000']
+    dns_sd_configs:
+      - names: ['inventory-service']
+        type: A
+        port: 3000
+        refresh_interval: 15s
 
   - job_name: jcool-payment
     metrics_path: /metrics
@@ -45,5 +57,77 @@ scrape_configs:
     authorization:
       type: Bearer
       credentials_file: /etc/prometheus/secrets/metrics-token
+    dns_sd_configs:
+      - names: ['order-service']
+        type: A
+        port: 3000
+        refresh_interval: 15s
+
+  # Down while the user-service profile is off; nothing alerts on it.
+  - job_name: jcool-user
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/metrics-token
     static_configs:
-      - targets: ['order-service:3000']
+      - targets: ['user-service:3000']
+
+  # Multi-target: each target is one database, probed through postgres-exporter; `instance` is the
+  # database name. pg_settings_* is ~260 series per server and only max_connections is read.
+  - job_name: postgres
+    metrics_path: /probe
+    params:
+      auth_module: [metrics]
+    static_configs:
+      - targets:
+          - postgres:5432/jcool_ecommerce
+          - user-postgres:5432/users
+          - inventory-postgres:5432/inventory
+          - payment-postgres:5432/payment
+          - order-postgres:5432/order
+          - temporal-postgres:5432/temporal
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        regex: '.*/(.+)'
+        target_label: instance
+      - target_label: __address__
+        replacement: postgres-exporter:9187
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: pg_settings_max_connections
+        target_label: __tmp_keep
+        replacement: 'true'
+      - source_labels: [__name__, __tmp_keep]
+        regex: 'pg_settings_.+;'
+        action: drop
+      - regex: __tmp_keep
+        action: labeldrop
+
+  - job_name: redis
+    metrics_path: /scrape
+    static_configs:
+      - targets: ['redis://redis:6379']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        regex: 'redis://([^:/]+).*'
+        target_label: instance
+      - target_label: __address__
+        replacement: redis-exporter:9121
+
+  # The exporters' own process metrics. Without a target, postgres-exporter reports a pg_up of 0 for
+  # no database at all, so that series is dropped here.
+  - job_name: postgres-exporter
+    static_configs:
+      - targets: ['postgres-exporter:9187']
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'pg_.+'
+        action: drop
+
+  - job_name: redis-exporter
+    static_configs:
+      - targets: ['redis-exporter:9121']

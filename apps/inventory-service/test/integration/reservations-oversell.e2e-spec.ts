@@ -11,8 +11,9 @@ const LOSING = new Set(['409 OUT_OF_STOCK', '409 CONTENDED']);
 // The spec is about one winner, not the budget: under pessimistic locking every Try queues on one row
 // lock, and a busy runner stretches that queue past the 2s default.
 const BUDGET_MS = 10_000;
+const STRATEGIES = ['pessimistic', 'optimistic', 'conditional'] as const;
 
-describe.each(['pessimistic', 'optimistic'] as const)('Last unit over the internal API, %s locking', (strategy) => {
+describe.each(STRATEGIES)('Last unit over the internal API, %s locking', (strategy) => {
   let app: INestApplication;
   let pool: Pool;
 

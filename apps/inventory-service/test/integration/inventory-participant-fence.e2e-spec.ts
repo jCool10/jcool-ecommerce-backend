@@ -28,7 +28,7 @@ const FUZZ_ROUNDS = 20;
 const MIN_STAGGER_WINDOW_MS = 6;
 const CONTENDERS = 8;
 
-function participantApp(strategy: 'pessimistic' | 'optimistic') {
+function participantApp(strategy: 'pessimistic' | 'optimistic' | 'conditional') {
   const ctx = {} as { app: INestApplication; pool: Pool; participant: InventoryParticipant; repo: StockRepositoryPort };
   beforeAll(async () => {
     const { app, pool } = await createTestAppWithPool({
@@ -70,8 +70,8 @@ function pauseAfterHeaderInsert(repo: StockRepositoryPort) {
 }
 
 describe('Inventory participant fence under concurrency (integration, real Postgres)', () => {
-  describe('pessimistic strategy', () => {
-    const ctx = participantApp('pessimistic');
+  describe.each(['pessimistic', 'conditional'] as const)('%s strategy', (strategy) => {
+    const ctx = participantApp(strategy);
 
     const tryReserve = (orderId: string, variantId: string, quantity = 1) =>
       ctx.participant.tryReserve({ orderId, lines: [{ variantId, quantity }], holdUntil: HOLD_UNTIL });
@@ -170,9 +170,9 @@ describe('Inventory participant fence under concurrency (integration, real Postg
     });
   });
 
-  // The optimistic CAS takes no lock up front; the header is what serializes the same order here.
-  describe('optimistic strategy', () => {
-    const ctx = participantApp('optimistic');
+  // Neither takes a lock before its UPDATE; the header is what serializes the same order here.
+  describe.each(['optimistic', 'conditional'] as const)('%s strategy', (strategy) => {
+    const ctx = participantApp(strategy);
 
     it('holds once when the same order tries twice at the same time', async () => {
       const [order, sku] = [testId(), testId()];

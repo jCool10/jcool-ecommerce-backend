@@ -115,6 +115,7 @@ export default tseslint.config(
       'src/database/migrate-cli.ts',
       'src/shared/messaging/replay-dlq.cli.ts',
       'src/modules/order/infrastructure/temporal/bundle-checkout-saga-workflows.cli.ts',
+      'scripts/**/*.ts',
       'src/**/*.spec.ts',
       'test/**/*.ts',
     ],

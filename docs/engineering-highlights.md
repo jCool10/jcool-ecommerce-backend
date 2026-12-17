@@ -6,7 +6,7 @@ The parts worth reading the code for: each problem, the approach taken, and the 
 
 | Problem | Approach | Where |
 | --- | --- | --- |
-| **Oversell under contention** | Two interchangeable strategies behind one port, picked by the inventory-service's `INVENTORY_LOCK_STRATEGY`: pessimistic `SELECT … FOR UPDATE`, or a version CAS with bounded retry (`INVENTORY_OPTIMISTIC_MAX_RETRIES`, default 3). Both run inside the participant's Try, a local transaction fenced per order by a `reservation_orders` header, so a duplicate Try holds once and a Try arriving after its release holds nothing, which is what makes a Try that timed out on the wire safe to give up on. Three `CHECK` constraints (`ck_stock_on_hand_nonneg`, `ck_stock_reserved_nonneg`, `ck_stock_no_oversell`) make the database the final authority | `apps/inventory-service/src/modules/inventory/application/inventory-participant.service.ts`, `…/infrastructure/stock.repository.ts` |
+| **Oversell under contention** | Three interchangeable strategies behind one port, picked by the inventory-service's `INVENTORY_LOCK_STRATEGY`: pessimistic `SELECT … FOR UPDATE`; a version CAS with bounded retry (`INVENTORY_OPTIMISTIC_MAX_RETRIES`, default 3); or conditional, which inserts the holds first and then runs one `UPDATE` per line guarded by the available quantity alone, so Trys on a hot SKU queue on its row lock, only a real shortfall refuses one, and the row stays locked only from that `UPDATE` to `COMMIT`. All three run inside the participant's Try, a local transaction fenced per order by a `reservation_orders` header, so a duplicate Try holds once and a Try arriving after its release holds nothing, which is what makes a Try that timed out on the wire safe to give up on. Three `CHECK` constraints (`ck_stock_on_hand_nonneg`, `ck_stock_reserved_nonneg`, `ck_stock_no_oversell`) make the database the final authority | `apps/inventory-service/src/modules/inventory/application/inventory-participant.service.ts`, `…/infrastructure/stock.repository.ts` |
 | **Checkout across databases** | The order and its stock live in different databases, so checkout is ordered steps, not one transaction. The order-service inserts the order `RESERVING` with its price-snapshot lines and claims the idempotency key under a per-buyer advisory lock, then starts the saga, whose Try holds the stock in the inventory-service's own transaction; the saga then moves the order to `PENDING` and appends `order.placed`, and only then is the key frozen on the `201`. A shortfall leaves the order `REJECTED`, answered `409` and hidden from the buyer, with no key blocking the retry. A Try past its budget answers `503` with `Retry-After`, and its late hold is fenced off | `apps/order-service/src/modules/order/application/use-cases/checkout-order.use-case.ts`, `…/infrastructure/drizzle-order.repository.ts` |
 | **Exactly-once settlement** | One workflow per order, the only writer of its status. Each move is a pure transition that lands through `applyOrderChange`: the order row lock plus a from-status guard, so a retried activity is a no-op. No distributed lock. Capture is the pivot: it runs once, idempotently, after stock has committed, and everything before it is undone by release and void | `apps/order-service/src/modules/order/domain/checkout-saga.ts`, `…/infrastructure/drizzle-order.repository.ts` |
 | **Duplicate checkout requests** | Two layers: a per-`(scope, key)` idempotency entry gate that replays the first response body and status, and a `UNIQUE (user_id, idempotency_key)` index on `orders` as the backstop. A key reused with a different request body is `422`, not a silent replay. A key left `IN_PROGRESS` by a crashed request is reclaimable after a 30 s lease; a reclaim racing a request that is still alive is safe, because checkout also takes a per-user advisory lock and the unique index still decides | `apps/order-service/src/modules/order/interface/idempotency.interceptor.ts`, `…/application/ports/idempotency-store.port.ts` |
@@ -74,6 +74,24 @@ sequenceDiagram
 | **A TCC participant across the network** | The saga's Try is one HTTP attempt inside its budget (`CHECKOUT_TRY_TIMEOUT_MS`), aborted with the activity: a lost answer is a `503`, and the release that compensates it fences the late hold. A breaker counts only the service's own faults, never a `409`, a `4xx` or a `503` coded `LOCK_BUDGET_EXHAUSTED`, so neither a sold-out SKU nor a contended one can open it. The payment-service has the same shape: `/pay` makes one attempt and answers `502` when the service fails, and its breaker counts only a `5xx` or no answer. Each internal callee admits each caller by a token of its own, and an allowlist per route says which caller may call it | `apps/order-service/src/modules/order/infrastructure/order-inventory-participant.http-adapter.ts`, `…/order-payment-participant.http-adapter.ts`, `packages/platform/src/internal-api/caller-token.guard.ts` |
 | **Trace continuity across the async hop** | The outbox writer captures the W3C `traceparent` at insert, the relay carries it onto the job, and the consumer resumes it, so one trace runs from HTTP request through outbox insert, relay publish and consumer handler. Temporal's OpenTelemetry interceptors carry it across the saga: the client call sends it in a workflow header, the sandbox spans the run, the update and the signal handlers and every activity it schedules, and the activity's own call to the inventory- or payment-service continues it. `POST /orders` and the Try it runs are one trace; a consumed `payment.authorized` and the verify, commit and capture it sets off are another, the event's. Workflow spans leave the sandbox through a sink into the preload's span processor | `apps/order-service/src/modules/order/infrastructure/temporal/workflow-tracing.ts`, `packages/messaging/src/outbox/drizzle-outbox.writer.ts`, `packages/messaging/src/queue/domain-event.processor.ts`, `apps/order-service/test/integration/checkout-saga-trace.e2e-spec.ts` |
 
+### Background jobs on several replicas
+
+Every scheduled job runs in every replica: there is no leader election, so each job has to be safe against a twin running the same tick against the same database. With the services at two replicas each, every job was read for what it claims and what it does outside its database.
+
+| Job | How two replicas stay out of each other's way | Effect of a second run |
+| --- | --- | --- |
+| Outbox relay (every service) | Claims unpublished rows `FOR UPDATE SKIP LOCKED`, publishes and marks them in one transaction | None: the other relay skips the locked rows, and a crash between publish and commit re-adds under the same job id |
+| Retention sweeps (inbox, published outbox, idempotency keys, rejected orders, webhook events, auth tokens) | `DELETE … WHERE id IN (SELECT … LIMIT n)` on rows no live path reads | None: the second delete waits on the row lock, then finds the rows gone |
+| Media sweep (api) | Claims assets with one conditional `UPDATE … SET status = 'SWEEPING'` whose predicate is re-checked after a lock wait, then deletes only rows still `SWEEPING` | None, unless a claim outlives the sweep timeout: then a second storage delete of an absent key |
+| Lapsed-hold sweep (inventory-service) | Locks each lapsed header `FOR UPDATE SKIP LOCKED` and re-checks it is still `HELD` | None: the other replica finds no row and counts the release as raced |
+| Reserving-order reaper (order-service) | Starts the order's saga under its deterministic workflow id, which Temporal refuses to start twice | One refused start |
+| Payment reconcile (payment-service) | One sweep at a time across replicas: a session advisory lock (`pg_try_advisory_lock`) held on its own connection for the tick, since the sweep calls Stripe for every stale row and must not hold a transaction across those calls | None. Before the lock both replicas asked Stripe about every stale row, and voided a hold under a cancelled order twice under one idempotency key; the state and the event were already written once |
+| Checkout invariant checker (order-service) | Read-only | The same checks twice, and a gauge per replica, which `CheckoutInvariantViolation` already reads as the maximum |
+| Session epoch reconcile (user-service) | Publishes epochs with a Redis max-set | The same writes twice, which leave the same value |
+| Search index provisioning at boot (api) | Create-if-absent, losing a create race treated as success | None |
+
+The two-replica case is pinned where a second run would act: the payment reconcile test holds the lock from another session and expects the sweep to stand aside, then runs two sweeps at once and expects one Stripe read per stale payment. Run with `SYSTEM_REPLICAS=2`, the checkout system test runs every scenario against two replicas of each service and kills one order-service and one inventory-service replica mid-saga, with the cross-database invariants checked after.
+
 ## Performance and caching
 
 | Problem | Approach | Where |
@@ -81,20 +99,18 @@ sequenceDiagram
 | **Thundering herd on cache expiry** | Reads go through stale-while-revalidate behind a Redis **single-flight rebuild lock** with a lease and jitter: one request rebuilds, everyone else is served the stale value. `cache_rebuild_duration_seconds` measures the rebuild | `apps/api/src/shared/cache/swr-cache.service.ts`, `apps/api/src/shared/cache/single-flight.lock.ts` |
 | **Thundering herd without Redis** | When Redis cannot answer (the generation counter, the read, the lock) or a waiter outlasts its lock budget, concurrent lookups of one key in a process share one Postgres read, so an outage multiplies source reads by the replica count, not by the traffic | `apps/api/src/shared/cache/swr-cache.service.ts` (`readThroughShared`) |
 | **Overload into one event loop** | The api admits at most `HTTP_MAX_IN_FLIGHT` (48) requests at once and answers the rest `503` with `Retry-After` before any Nest middleware runs; `/health*` and `/metrics` are never refused. Past a few dozen in flight a Node process only queues, until Redis and pool timeouts turn an overload into errors for everyone. Refusals count in `http_requests_shed_total`, not in `http_requests_total` | `packages/platform/src/resilience/load-shedding.middleware.ts` |
-| **Connection storms at the gateway** | Each upstream gets at most `UPSTREAM_MAX_CONNS` (64) connections, 64 kept idle. Unbounded, every request past the idle pool dialled a new connection: in each local overload run the gateway ran out of ephemeral ports or hit its memory limit, while capped runs at the same load answered without a `502` | `apps/gateway/Caddyfile` |
+| **Connection storms at the gateway** | Each upstream address gets at most `UPSTREAM_MAX_CONNS` (64) connections, 64 kept idle. Unbounded, every request past the idle pool dialled a new connection: in each local overload run the gateway ran out of ephemeral ports or hit its memory limit, while capped runs at the same load answered without a `502`. The api, the inventory-service and the order-service are resolved by the gateway itself, so the cap applies per replica and grows with the replica count | `apps/gateway/Caddyfile` |
+| **Replicas behind one name** | The gateway resolves the api, the inventory-service and the order-service on a 5s timer and round-robins over every address. A dial to a replica that went away fails within a second and the request goes to another replica, while the gateway takes the dead one out for two seconds; a `503` takes no replica out, since it is a replica shedding load or a dependency down, and benching it would pile its share onto the others. A request that reached a replica is retried only if it is a `GET`, or carries an `Idempotency-Key` and no body, which Go's transport replays when the connection drops before an answer: a checkout cut off by a dying replica reaches the other one, which finds its key still claimed and answers `409` until the 30s claim lease lets a retry find the same order | `apps/gateway/Caddyfile`, `apps/gateway/test/replicated-upstreams.system-spec.ts`, `apps/order-service/test/system/checkout-fault.system-spec.ts` |
 | **Catalog-wide invalidation** | A generation counter, not key enumeration: bumping one Redis integer retires every catalog key at once, in O(1). Staleness after a *missed* invalidation is bounded by `CATALOG_CACHE_TTL_SEC` **plus** the shared stale window and jitter (≈100s at defaults) | `apps/api/src/modules/product/infrastructure/catalog/catalog-cache.keys.ts`, `apps/api/src/modules/product/infrastructure/catalog/caching-catalog-admin.repository.ts` |
 | **Cache poisoning across deploys** | The cache codec re-validates every field on read, so a shape change between deploys degrades to a cache refill instead of a 500 | `apps/api/src/modules/product/infrastructure/catalog/product-cache.codec.ts` |
 | **Presigned URLs vs cached documents** | Catalog stores **asset ids, never URLs**. A presigned URL outlives its cache entry by minutes and the entry by hours, so URLs are resolved *after* the cache read — one batched call per response page. An id whose asset has since gone is dropped rather than rendered as a broken image | `apps/api/src/modules/product/application/catalog/use-cases/get-product-detail.use-case.ts` |
 | **Unbounded cache keys** | Every query parameter is part of the cache-key fingerprint, so each is bounded at the DTO edge: `page ≤ 10000`, `pageSize ≤ 100`, `categorySlug` must match the slug pattern. An unbounded field would be an unbounded number of cache keys as well as an unbounded query | `apps/api/src/modules/product/interface/catalog/dto/list-products-query.dto.ts` |
 | **Deep pagination cost** | Count and page are read inside one repeatable-read read-only snapshot with a tie-broken sort, so the total and the rows cannot disagree | `apps/api/src/modules/product/infrastructure/catalog/drizzle-product.repository.ts` |
+| **Deep order history** | The order lists take an opaque cursor of `(created_at, id)` and walk a composite index in that order, so page 500 reads the same 24–26 buffers as page 1, at ten million orders and with a status filter ([measured](#order-lists-at-one-and-ten-million-orders)). `created_at` travels as the microsecond text Postgres renders, since a JS `Date` would cut it to milliseconds and skip or repeat the orders sharing one. Cursor pages run no count; page mode keeps its count and `OFFSET` | `apps/order-service/src/modules/order/infrastructure/drizzle-order.repository.ts`, `apps/order-service/src/modules/order/interface/order-list-cursor.ts` |
 
 ## Measured performance
 
-Numbers below are from k6 against the **live Railway deployment**, not a local run and not a projection. Reproduce with:
-
-```bash
-BASE_URL=https://jcool-ecommerce.up.railway.app PROFILE=steady pnpm load:public-read
-```
+The first three sets of numbers below are from k6 against the **live Railway deployment**, not a local run and not a projection; the [local controlled rig](#local-controlled-rig) after them is where a bottleneck can be attributed. The live runs use an anonymous read profile (health, catalog list, product detail) from one client against `https://jcool-ecommerce.up.railway.app`. The k6 harness itself is kept out of the repository.
 
 **Read this before reading the numbers.** They are client-side timings taken from a single machine in Vietnam against a deployment in another region, so **the round trip dominates every figure**. The measured TCP connect time is **≈90 ms**, and `GET /health/live` — which touches no database, no cache, and no authentication — still costs **≈305 ms**. That ~305 ms is the floor of the path, not the cost of the application. What the application costs is the *gap above that floor*, and the whole point of the table is that there barely is one.
 
@@ -126,9 +142,105 @@ Achieved **≈81 req/s**; the remaining **28 % answered `429`** and one request 
 
 Those `429`s are also where the `TRUST_PROXY` gap in [Known limits](./system-architecture.md#known-limits) showed itself: k6 reuses connections, so many requests share one proxy peer address and *do* trip the 100/60 s tier — while a client opening a fresh connection per request never does. Same offered load, opposite outcome, decided by connection reuse rather than by who is calling.
 
-**The ceiling here is not attributed.** It could be the single Railway container, the platform edge, the client, or the WAN path, and a single-client run from one continent away cannot tell them apart. Calling ~81 req/s "the application's capacity" would be dishonest. The experiments that *can* attribute a bottleneck run against the local stack, where Prometheus is scrapable and the `route:http_request_duration_seconds:p99` recording rules are authoritative — see [`test/load/`](../test/load) and `load:breakpoint` / `load:cache-stampede` / `load:sku-contention`.
+**The ceiling here is not attributed.** It could be the single Railway container, the platform edge, the client, or the WAN path, and a single-client run from one continent away cannot tell them apart. Calling ~81 req/s "the application's capacity" would be dishonest. The experiments that *can* attribute a bottleneck run against the local stack, where Prometheus is scrapable and the `route:http_request_duration_seconds:p99` recording rules are authoritative — see [Local controlled rig](#local-controlled-rig).
 
 > At the time of this run `/metrics` answered `404` on the deployment (no `METRICS_TOKEN` was configured), so no server-side latency, cache-hit or pool figures were available to corroborate these client-side numbers. Prometheus on Railway now scrapes it with the api's token.
+
+### Local controlled rig
+
+The same stack on one machine, with every container's CPU and memory capped so that a run can name the layer that gave out. The harness (k6 scripts, the compose overlay with the caps, and the analyzer that reads each run back from Prometheus into a step table, `R_sustain`, `R_knee` and the saturated layer) is local tooling and not part of the repository; each run kept its k6 summary, the applied limits, `docker info` and the commit beside its report.
+
+**Rig.** Apple M4 (10 cores, 16 GB), macOS 26.6.2, OrbStack 7.2.12 with its VM left at 10 CPUs and 7.8 GiB, k6 2.1.0 on the host. A compose overlay caps the stack at 6.00 CPUs, shared by each container's measured demand, and pins what a run depends on: the api's `HTTP_MAX_IN_FLIGHT=48`, `DB_POOL_MAX=10` per service, the IP throttle off, a 2-hour access token (the 5-minute default expires mid-run) and the inventory lock strategy. Measured on the application code of `adec28e` plus the connection-pool gauges committed with these numbers.
+
+| Container | CPUs | Memory |
+| --- | ---: | ---: |
+| app (the api) | 1.00 | 512 MiB |
+| order-service | 0.75 | 512 MiB |
+| gateway (Caddy) | 0.40 | 128 MiB |
+| postgres (the api's) | 0.40 | 512 MiB |
+| user-service | 0.40 | 384 MiB |
+| temporal | 0.40 | 768 MiB |
+| inventory-service | 0.35 | 256 MiB |
+| id-service | 0.30 | 128 MiB |
+| order-postgres | 0.30 | 256 MiB |
+| redis | 0.25 | 640 MiB |
+| temporal-postgres | 0.25 | 384 MiB |
+| inventory-postgres | 0.20 | 256 MiB |
+| the other 12: payment, the user and id stores, search, object storage, mail, observability | 1.00 | |
+
+**Method.** A breakpoint run offers an open-model arrival rate in five-minute steps. A step meets the objective when under 0.1% of its requests end `5xx` or shed and under 1% take longer than 250 ms; `R_sustain` is the top of the unbroken run of such steps from the bottom, and `R_knee` the first step where p99 passes twice `R_sustain`'s or served throughput stops following the offered rate. The saturated layer is whatever sat at 85% of its limit or more at the knee: CPU against its cap, a pool's checked-out connections, the api's in-flight slots. Every run is done twice, and a pair agrees when it serves within 10% at the same level. Every run that places orders starts from a reset that terminates the open sagas, clears the in-flight orders and stock holds, and restarts Temporal: without the restart Temporal's memory carried over from run to run until it was OOM-killed mid-arm.
+
+| Profile | `R_sustain` | `R_knee` | Saturated layer | Runs |
+| --- | --- | --- | --- | --- |
+| read (catalog list and detail) | 800 req/s, p99 6–7 ms | 1600 (p99) | the api's in-flight limit, full from 800 on, with the api at 37–64% of its CPU | 800, 1200, 800 |
+| mixed (browse, cart, checkout, order reads) | 400 offered, 480 req/s served, p99 87 ms | 800 (p99) | the api's in-flight limit from 400, its DB pool from 600 (up to 33 waiters), the api's CPU at 97% at 800 | 400, none |
+
+The read profile's boundary sits on its error budget: at 1200 the shed and `5xx` share was 0.08–0.14% against the 0.1% objective, so one run of three held 1200. The api sheds before it runs out of CPU. The mixed pair disagrees only on its first step. Each account places its three allowed orders in the first minute, 900 checkouts at about 15 a second, which is the saga's ceiling: in one run the burst cleared, in the other it broke the first step's objective (1.1% `5xx`, a client p99 of 9.6 s). From the second step up the two runs agree: 478 and 480 req/s served at 400, p99 88 and 87 ms.
+
+**Stock contention.** One SKU, 200 buyers, a fixed checkout rate for five minutes, each arm twice with the second pass in reverse order, the three reservation strategies interleaved, on the code that added the conditional one. In `c1` the stock never runs out and the 3-order cap ends each buyer at 3 orders (600 in all); in `c2` the stock is 500, so after it is gone every checkout still runs a saga whose Try is refused. The conditional strategy's other statement order, the `UPDATE` before the hold insert, ran as a fourth arm in the same matrix and measured the same, so it is left out of the table.
+
+| Mode · rate | Strategy | Placed | Checkouts answered `503` | `POST /orders` p99 | Try p99 | temporal-postgres CPU | Pair |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| c1 · 5/s | pessimistic | 600 | 0.0% / 0.0% | 1073 / 188 ms | 23 / 9 ms | 40% / 28% | 0.1% |
+| c1 · 5/s | optimistic | 600 | 0.0% / 0.0% | 604 / 397 ms | 21 / 13 ms | 33% / 28% | 0.1% |
+| c1 · 5/s | conditional | 600 | 0.0% / 0.0% | 769 / 249 ms | 25 / 16 ms | 24% / 20% | 0.1% |
+| c1 · 10/s | pessimistic | 600 | 0.0% / 2.4% | 113 / 788 ms | 9 / 25 ms | 11% / 29% | 0.5% |
+| c1 · 10/s | optimistic | 600 | 1.6% / 0.0% | 1983 / 447 ms | 20 / 10 ms | 19% / 28% | 0.3% |
+| c1 · 10/s | conditional | 600 | 0.0% / 0.0% | 202 / 147 ms | 9 / 9 ms | 10% / 27% | 0.0% |
+| c1 · 20/s | pessimistic | 600 | 0.0% / 0.2% | 111 / 1455 ms | 25 / 72 ms | 10% / 8% | 0.5% |
+| c1 · 20/s | optimistic | 598 / 588 | 73.2% / 59.0% | ≥ 2.5 s | 74 / 134 ms | 96% / 46% | **21.5%** |
+| c1 · 20/s | conditional | 476 / 588 | 83.6% / 53.3% | ≥ 2.5 s | 25 / 156 ms | 96% / 39% | **50.8%** |
+| c2 · 5/s | pessimistic | 499 / 500 | 14.9% / 0.0% | ≥ 2.5 s / 147 ms | 72 / 8 ms | 52% / 23% | 9.8% |
+| c2 · 5/s | optimistic | 500 | 0.0% / 0.0% | 149 / 180 ms | 9 / 9 ms | 18% / 18% | 0.1% |
+| c2 · 5/s | conditional | 500 | 0.0% / 0.5% | 469 / 205 ms | 8 / 8 ms | 37% / 18% | 0.3% |
+| c2 · 10/s | pessimistic | 500 | 0.0% / 0.0% | 493 / 302 ms | 6 / 8 ms | 30% / 29% | 0.1% |
+| c2 · 10/s | optimistic | 500 | 0.6% / 1.9% | 1952 ms / ≥ 2.5 s | 8 / 7 ms | 49% / 45% | 0.8% |
+| c2 · 10/s | conditional | 500 | 0.0% / 0.0% | 367 / 556 ms | 7 / 8 ms | 27% / 37% | 0.4% |
+| c2 · 20/s | pessimistic | 500 | 0.0% / 5.2% | 871 ms / ≥ 2.5 s | 8 / 7 ms | 57% / 78% | 2.9% |
+| c2 · 20/s | optimistic | 500 | 35.5% / 0.1% | ≥ 2.5 s / 985 ms | 16 / 8 ms | 71% / 57% | **26.6%** |
+| c2 · 20/s | conditional | 499 / 500 | 39.6% / 0.7% | ≥ 2.5 s / 2413 ms | 10 / 9 ms | 68% / 58% | **27.9%** |
+
+Each cell is run 1 / run 2; the `POST /orders` p99 is the server-side route p99, whose top histogram bucket is 2.5 s, and the Try p99 is the inventory-service's Try transaction. After every arm the SKU had exactly as many units reserved as held reservations, and never more than its stock; where Placed falls a few short of that, a checkout held its stock after its client had already been answered `503`.
+
+The reservation strategy is still not where checkout runs out. The inventory database had at most one lock waiter in any run, the inventory-service peaked at 15% of its CPU and its Postgres at 7%, and the inventory-service answered three Try errors across all 48 runs. Below 20/s every strategy holds what it should with the Try's p99 between 5 and 25 ms in every run the saga kept up with; the optimistic path lost 3 to 79 CAS rounds a run in `c1` without a single `CONTENDED` answer. Optimistic ran temporal-postgres hottest at `c2` 10/s (45–49% against 27–37%) and was the only strategy to answer any checkout `503` there (0.6–1.9%); the earlier two-strategy matrix on this rig showed the same direction at `c2` 20/s (92–93% against 62–76%), which this one did not repeat.
+
+`c1` and `c2` at 20/s are bistable, which is why the four pairs in bold disagree. In `c1` the 600 orders arrive in the first 30 seconds, each with its saga; if temporal-postgres keeps up, the rest of the run is cheap cap refusals. In `c2` a refused checkout frees its buyer's place, so sagas keep arriving at 20/s for the whole run, at the top of the saga store's 15–20/s. Either way, a run that tips stays at temporal-postgres's CPU limit to the end: a checkout that gets no answer in time ends `REJECTED`, which frees its place under the cap, so the buyer's next attempt starts another saga. Under overload a failed checkout adds a saga instead of shedding one. Which run tips is not the strategy's doing: pessimistic held all four of its 20/s runs here, while in the earlier matrix on the same rig it collapsed in both `c1` runs at 20/s (57% and 43% of checkouts answered `503`) and optimistic in one run at 10/s and one at 20/s.
+
+**Registration** is bound by argon2. user-service sits at 100% of its 0.4 CPU from 4 concurrent registrations, so more VUs only queue. 20% of the attempts reuse an email.
+
+| VUs | Registrations/s | Client p50 · p95 | `5xx` | Pair |
+| ---: | ---: | --- | ---: | ---: |
+| 4 | 8.0 / 7.9 | 489 · 906 ms / 491 · 991 ms | 0 | 1.6% |
+| 8 | 7.1 / 6.7 | 1103 · 1797 ms / 1195 · 1997 ms | 0 | 3.7% |
+| 16 | 6.7 / 6.8 | 2304 · 3400 ms / 2221 · 3500 ms | 1 / 5 | 0.7% |
+
+### Order lists at one and ten million orders
+
+`EXPLAIN (ANALYZE, BUFFERS)` of the queries `GET /orders` and `GET /admin/orders` run at page size 20 (`LIMIT 21`: one row past the page says whether another follows), over synthetic orders from the order-service's `db:seed:perf-orders`. They ran in a throwaway Postgres 16.15 container with `order-postgres`'s settings (`shared_buffers` 128 MB), on the same machine as the rig with the rest of the stack running, on `15d7a01` plus the cursor and the indexes committed with these numbers. "Before" is the index set up to migration `0001`, "after" is `0002`. Each state was vacuumed and analyzed first, and each query ran twice at 1M and four times at 10M. The buffer counts matched run for run within 0.5%, and the times are medians. Seven in ten orders are `PAID` and 2% `PENDING`, and the busiest buyer holds 21,544 orders at 1M and 215,442 at 10M. The seed's statuses do not depend on age, so one more case gave the oldest 3% of orders a status of their own and put the seeded statuses back afterwards; those rewrites grew the 10M table by about 3%. Page 500 is `OFFSET 9980`, or the cursor of the row just before it.
+
+| Query (buffers · ms) | 1M before | 1M after | 10M before | 10M after |
+| --- | ---: | ---: | ---: | ---: |
+| buyer, page 1 | 8,957 · 14 | 24 · 0.04 | 92,850 · 159 | 26 · 0.11 |
+| buyer, page 500 by `OFFSET` | 9,280 · 17 | 9,370 · 20 | 92,850 · 172 | 10,364 · 24 |
+| buyer, page 500 by cursor | 8,957 · 10 | 25 · 0.05 | 92,850 · 156 | 25 · 0.08 |
+| admin, page 1 | 14,374 · 157 | 24 · 0.04 | 157,200 · 1,701 | 24 · 0.22 |
+| admin, page 500 by `OFFSET` | 14,374 · 247 | 10,042 · 8.8 | 157,200 · 4,095 | 10,042 · 21 |
+| admin, page 500 by cursor | 14,316 · 161 | 24 · 0.03 | 157,140 · 2,044 | 24 · 0.03 |
+| admin `status=PAID`, page 1 | 14,374 · 117 | 24 · 0.05 | 157,200 · 1,257 | 25 · 0.13 |
+| admin `status=PAID`, page 500 by cursor | 14,316 · 118 | 24 · 0.04 | 157,140 · 1,351 | 25 · 0.10 |
+| admin `status=PENDING`, page 1 | 12,948 · 21 | 24 · 0.06 | 128,700 · 298 | 25 · 0.08 |
+| admin, a status held by the oldest 3%, page 1 | 585 · 16 | 24 · 0.13 | 7,900 · 104 | 25 · 0.17 |
+| buyer count (page mode) | 8,957 · 11 | 9,047 · 7.0 | 92,825 · 166 | 93,706 · 199 |
+| admin count (page mode) | 1,553 · 19 | 14,286 · 23 | 510,200 · 242 | 157,110 · 292 |
+| admin `status=PAID` count (page mode) | 14,286 · 20 | 14,286 · 22 | 6.8M · 912 | 6.8M · 519 |
+
+A cursor page reads 24–26 buffers whether it is page 1 or page 500, at a million orders or ten, with or without a status filter. Page 500 by `OFFSET` reads about 10,000 buffers, roughly one per skipped row, and that grows with the depth, which is what the `page ≤ 10000` cap bounds. Before `0002`, every list read sorted all its matches: page 1 for the busiest buyer read all 215,442 of their orders, and the admin queue ran a parallel scan of the whole table, 1.3 to 4.1 seconds at 10M.
+
+What page mode still pays for is its count, and the new indexes do not change it. The buyer's count reads the same 93,000 pages before and after, the admin count the whole table, and `status=PAID` walks 6.8 million index entries, 0.4 to 1.0 seconds at 10M, past the 500 ms this measurement set as a count's budget. Those times depend on the page cache, not the plan: the buyer's count read the same pages in 121 to 454 ms across runs. An admin's page 1 at 10M therefore costs a count of 0.2 to 1.0 seconds plus a 0.2 ms page, and the rest of the list should be walked by cursor. Dropping `idx_orders_user` removed the admin count's cheapest path, an index-only scan of a deduplicated single-column index, and the planner now counts with a parallel table scan in about the same time. An index-only scan's buffer count includes a visibility-map check per entry, so those cells do not compare with a table scan's.
+
+A status filter needs an index of its own. With only `(created_at, id)`, the planner assumes a status is spread evenly over time, walks that index from the newest end and checks each row's status in the table. That costs 1,364 buffers for the 2% that are `PENDING`, but 9.7 million buffers and 15 to 19 seconds at 10M when the status sits among the oldest 3% of orders, against 7,900 buffers and 0.1 to 0.4 seconds before `0002`. `idx_orders_status_created_id` serves every status in 25 buffers. `idx_orders_status_placed_at` stays, for the sweep of orders stuck in `RESERVING`, which orders by `placed_at`.
+
+`0002` built its three indexes on 10M orders in 10 to 11 seconds, with writes to `orders` blocked meanwhile: 309 MB for `(created_at, id)`, 390 MB for the buyer's and 402 MB for the status's, beside a 1.2 GB table. The seeder's top-up from 2.1M to 10M added 7.9 million orders in about 10 minutes with the secondary indexes dropped. Into the fully indexed table the same top-up ran at about 75 seconds per 100,000 orders, because every row lands at a random place in five indexes.
 
 ## Security
 
@@ -162,7 +274,7 @@ Three pillars plus error tracking, wired **around** the Clean Architecture core 
 - **Traces** — OpenTelemetry, off by default. The SDK loads via `node --import ./dist/instrumentation.js` *before* Nest boots, so auto-instrumentation patches `http`/`express`/`pg`/`ioredis` before those modules are required. In the order-service a trace also crosses the checkout saga's Temporal workflow and its activities; with the SDK off the interceptors still run, but their spans go nowhere.
 - **Errors** — Sentry, off unless `SENTRY_DSN` is set; it reuses the app's own OTel SDK (`skipOpenTelemetrySetup`) rather than starting a second one, which would duplicate every span.
 
-Alerting ships as code: seven Prometheus rule files (multi-window burn-rate SLOs, resilience, identity clock, log pipeline, checkout saga, queue consumers, scrape targets) with matching `promtool` unit tests that pin both **firing and clearing** behaviour, run in CI.
+Alerting ships as code: eight Prometheus rule files (multi-window burn-rate SLOs, resilience, identity clock, log pipeline, checkout saga, queue consumers, scrape targets, datastores) with matching `promtool` unit tests that pin both **firing and clearing** behaviour, run in CI.
 
 **The checkout saga** reports through the order-service's own `/metrics`, since Prometheus never scrapes Temporal. Activities count each step and compensation (`saga_step_total`, `saga_compensation_total`); at scrape time the order-service reads from Temporal the open sagas per step, the overdue ones, the abnormal closes and the task queue's pollers and backlog, all within 2s, and reports `checkout_saga_engine_up` 0 with the rest withdrawn when it cannot. An invariant checker compares each settled order with its stock and payment participants every minute and reports what disagrees by kind. Alongside it, the BullMQ queue gauges (`messaging_queue_jobs`, `messaging_queue_oldest_waiting_seconds`, one series per queue) cover `order-events`, which carries `payment.authorized` to the saga, and `api-events`; `payment_authorized_uncaptured_oldest_seconds`, the money held on cards, comes from the payment-service. The order-service's readiness includes Temporal and the api's and the gateway's do not, so a Temporal outage stops checkout and the order-service's deploy without taking catalog or cart out of rotation; `CheckoutSagaEngineDown` and `CheckoutSagaWorkerStalled` are the Temporal signals, and `OrderScrapeDown` covers the case where every other checkout alert is blind. The api, the inventory-service and the payment-service are scraped as their own jobs: `ApiScrapeDown`, `InventoryScrapeDown` and `PaymentScrapeDown` page when one goes dark, `CircuitBreakerOpen{breaker="inventory-service"}` and `CircuitBreakerOpen{breaker="payment-service"}` when the order-service stops calling it, and the SLO recording rules count only the api's public routes. Each alert has its section in [RUNBOOK → The checkout saga](../RUNBOOK.md#its-alerts).
 

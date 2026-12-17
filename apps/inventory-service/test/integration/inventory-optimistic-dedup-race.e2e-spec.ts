@@ -136,7 +136,26 @@ describe('Inventory reserve under a duplicate submission of one order (integrati
     expect((await readStock(app, SKU)).quantityReserved).toBe(0);
   });
 
-  it.each(['reserveOptimistic', 'reservePessimistic'] as const)(
+  // With stock to spare the availability predicate cannot stop the duplicate; only the hold the first
+  // submission committed while the duplicate waited can.
+  it('conditional: a duplicate parked behind the first submission holds once and releases cleanly', async () => {
+    const result = await raceDuplicateSubmission(db, pool, repo.reserveConditional.bind(repo), {
+      variantId: SKU,
+      quantity: QUANTITY,
+    });
+
+    expect(result.status).toBe('fulfilled');
+    expect((await readStock(app, SKU)).quantityReserved).toBe(QUANTITY);
+
+    const holds = await holdsFor(ORDER, SKU);
+    expect(holds).toHaveLength(1);
+    expect(holds[0].quantity).toBe(QUANTITY);
+
+    await release(ORDER);
+    expect((await readStock(app, SKU)).quantityReserved).toBe(0);
+  });
+
+  it.each(['reserveOptimistic', 'reservePessimistic', 'reserveConditional'] as const)(
     '%s: a duplicate of the order that took the last unit is not refused as out of stock',
     async (method) => {
       await seedStock(app, SKU, QUANTITY);

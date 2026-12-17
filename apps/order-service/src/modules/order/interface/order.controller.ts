@@ -35,6 +35,7 @@ import { ListOrdersQueryDto } from './dto/list-orders-query.dto';
 import { OrderResponseDto } from './dto/order-response.dto';
 import { PaginatedOrdersResponseDto } from './dto/paginated-orders-response.dto';
 import { IdempotencyInterceptor } from './idempotency.interceptor';
+import { ORDER_LIST_MODES, toOrderListQuery } from './order-list-cursor';
 import { RequireIdempotencyKeyGuard } from './require-idempotency-key.guard';
 
 // The global JwtAuthGuard protects every route here — nothing is marked `@Public()`, and the user
@@ -75,14 +76,13 @@ export class OrderController {
   }
 
   @Get()
-  @ApiOkResponse({ type: PaginatedOrdersResponseDto })
+  @ApiOkResponse({ type: PaginatedOrdersResponseDto, description: ORDER_LIST_MODES })
+  @ApiBadRequestResponse({ description: 'Invalid query, `INVALID_CURSOR`, or `CURSOR_WITH_PAGE`' })
   async list(
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: ListOrdersQueryDto,
   ): Promise<PaginatedOrdersResponseDto> {
-    return PaginatedOrdersResponseDto.fromPage(
-      await this.orderQueryService.list(user.userId, { page: query.page, pageSize: query.pageSize }),
-    );
+    return PaginatedOrdersResponseDto.fromPage(await this.orderQueryService.list(user.userId, toOrderListQuery(query)));
   }
 
   @Post(':id/pay')

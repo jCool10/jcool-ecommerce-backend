@@ -39,7 +39,8 @@ export default () => ({
     publicUrl: process.env.CATALOG_PUBLIC_URL,
   },
   inventory: {
-    // 'pessimistic' (SELECT ... FOR UPDATE) or 'optimistic' (version CAS + retry).
+    // 'pessimistic' (SELECT ... FOR UPDATE), 'optimistic' (version CAS + retry) or 'conditional'
+    // (one UPDATE guarded by the available quantity only, queueing on the row lock).
     lockStrategy: process.env.INVENTORY_LOCK_STRATEGY ?? 'pessimistic',
     // Re-CAS attempts after losing a version race before answering CONTENDED (0 = never retry).
     // Real shortfalls never consume a retry.

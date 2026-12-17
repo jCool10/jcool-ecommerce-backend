@@ -1,0 +1,15 @@
+# Every database gets a row, so a database with no waiter reads 0 instead of going missing.
+pg_lock_waits:
+  query: |
+    SELECT d.datname, count(a.pid) FILTER (WHERE a.wait_event_type = 'Lock') AS waiting
+    FROM pg_database d
+    LEFT JOIN pg_stat_activity a ON a.datid = d.oid
+    WHERE NOT d.datistemplate
+    GROUP BY d.datname
+  metrics:
+    - datname:
+        usage: LABEL
+        description: Database name
+    - waiting:
+        usage: GAUGE
+        description: Backends waiting on a heavyweight lock

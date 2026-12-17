@@ -11,6 +11,9 @@ updates:
       time: '06:00'
       timezone: Asia/Ho_Chi_Minh
     open-pull-requests-limit: 5
+    # A hijacked release is usually yanked within days; security updates skip the wait.
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore
       include: scope
@@ -59,8 +62,8 @@ updates:
       - dependency-name: '@opentelemetry/auto-instrumentations-node'
         versions: ['>=0.82.0']
 
-  # The workflows themselves. An action pinned to a tag that silently moves is the supply-chain risk
-  # CI is otherwise there to catch, so it gets the same weekly review.
+  # The workflows themselves. Actions are pinned to a commit SHA with the release in a trailing comment;
+  # Dependabot moves both together, so an upgrade is a reviewed PR and never a tag that moved.
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -68,6 +71,8 @@ updates:
       day: monday
       time: '06:00'
       timezone: Asia/Ho_Chi_Minh
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore
       include: scope

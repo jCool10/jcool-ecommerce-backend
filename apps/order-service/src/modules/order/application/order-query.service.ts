@@ -1,19 +1,24 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   ORDER_REPOSITORY,
-  type AdminOrderPageQuery,
+  type AdminOrderListQuery,
+  type OrderKeysetPage,
+  type OrderListCursor,
+  type OrderListQuery,
   type OrderPage,
   type OrderPageQuery,
   type OrderRepositoryPort,
 } from './ports/order-repository.port';
 import { loadOrderView, toView, type OrderView } from './order-view.mapper';
 
+/** Page mode fills every field; cursor mode runs no count, so `total`, `page` and `totalPages` are null. */
 export interface OrderPageView {
   items: OrderView[];
-  total: number;
-  page: number;
+  total: number | null;
+  page: number | null;
   pageSize: number;
-  totalPages: number;
+  totalPages: number | null;
+  nextCursor: OrderListCursor | null;
 }
 
 /**
@@ -31,12 +36,16 @@ export class OrderQueryService {
     return loadOrderView(this.orderRepo, orderId, userId);
   }
 
-  async list(userId: string, query: OrderPageQuery): Promise<OrderPageView> {
-    return toPageView(await this.orderRepo.findPageForUser(userId, query), query);
+  async list(userId: string, query: OrderListQuery): Promise<OrderPageView> {
+    return 'after' in query
+      ? toKeysetView(await this.orderRepo.findKeysetPageForUser(userId, query), query.pageSize)
+      : toPageView(await this.orderRepo.findPageForUser(userId, query), query);
   }
 
-  async adminList(query: AdminOrderPageQuery): Promise<OrderPageView> {
-    return toPageView(await this.orderRepo.findPage(query), query);
+  async adminList(query: AdminOrderListQuery): Promise<OrderPageView> {
+    return 'after' in query
+      ? toKeysetView(await this.orderRepo.findKeysetPage(query), query.pageSize)
+      : toPageView(await this.orderRepo.findPage(query), query);
   }
 
   async adminGetOne(orderId: string): Promise<OrderView> {
@@ -48,12 +57,17 @@ export class OrderQueryService {
   }
 }
 
-function toPageView({ items, total }: OrderPage, { page, pageSize }: OrderPageQuery): OrderPageView {
+function toPageView({ items, total, nextCursor }: OrderPage, { page, pageSize }: OrderPageQuery): OrderPageView {
   return {
     items: items.map(toView),
     total,
     page,
     pageSize,
     totalPages: pageSize > 0 ? Math.ceil(total / pageSize) : 0,
+    nextCursor,
   };
+}
+
+function toKeysetView({ items, nextCursor }: OrderKeysetPage, pageSize: number): OrderPageView {
+  return { items: items.map(toView), total: null, page: null, pageSize, totalPages: null, nextCursor };
 }
