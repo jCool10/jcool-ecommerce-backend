@@ -94,8 +94,11 @@ describe('gateway: replicated upstreams', () => {
     expect(answers.map((answer) => answer.status)).toEqual(Array<number>(REQUESTS).fill(200));
     expect(answers.every((answer) => answer.body === body.toString('base64'))).toBe(true);
     expect((await hits(survivor)) - before).toBe(REQUESTS);
-    // At most the first request pays for the dead dial; the replica sits out for every one after it.
-    expect(answers.slice(1).every((answer) => answer.ms <= 500)).toBe(true);
-    expect(Math.max(...answers.map((answer) => answer.ms))).toBeLessThan(2_000);
+    // Where the round robin's cursor sits decides whether the first or the second request reaches the
+    // stopped replica. That request alone pays for the dead dial; the replica sits out after it.
+    const timings = answers.map((answer) => answer.ms).join(',');
+    const slow = answers.flatMap((answer, i) => (answer.ms > 500 ? [i] : []));
+    expect(slow.length <= 1 && slow.every((i) => i < 2), timings).toBe(true);
+    expect(Math.max(...answers.map((answer) => answer.ms)), timings).toBeLessThan(2_000);
   });
 });

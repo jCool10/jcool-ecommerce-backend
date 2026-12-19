@@ -31,8 +31,10 @@ jobs:
     name: Plan Railway config
     # `workflow_run` hands this job the repository's secrets, so the trigger is narrowed to a push
     # that landed on main in this repo. A pull_request-triggered CI run reports the fork's branch
-    # and is excluded here.
+    # and is excluded here. Unless the repository variable PRODUCTION_DEPLOYS is `enabled`, every
+    # job skips, so a merge cannot redeploy a paused environment.
     if: >-
+      vars.PRODUCTION_DEPLOYS == 'enabled' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&

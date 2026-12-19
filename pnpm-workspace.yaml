@@ -3,6 +3,9 @@ packages:
   - packages/*
 
 overrides:
+  # @opentelemetry/resource-detector-gcp reaches it through gaxios > rimraf > glob > foreground-child
+  # (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f).
+  cross-spawn: ^7.1.1
   multer: ^2.5.0
   proxy-addr: ^2.0.8
   # @temporalio/worker's bundler (webpack > postcss) pins 1.2.1 (GHSA-68fv-2mgg-jv7q).

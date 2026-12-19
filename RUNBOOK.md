@@ -35,6 +35,7 @@ Conventions used below:
   - [Apply migrations out of band](#apply-migrations-out-of-band)
     - [The id-type migrations only apply to empty tables](#the-id-type-migrations-only-apply-to-empty-tables)
   - [Change Railway service config](#change-railway-service-config)
+    - [Turn production deploys on or off](#turn-production-deploys-on-or-off)
     - [Review a destructive change](#review-a-destructive-change)
   - [Enable Stripe test mode on Railway](#enable-stripe-test-mode-on-railway)
   - [Freeze checkout](#freeze-checkout)
@@ -602,6 +603,13 @@ CREATE INDEX CONCURRENTLY idx_orders_status_created_id ON orders (status, create
 - **Deploys** go id-service → user-service → inventory-service → payment-service → order-service → api → gateway, each waiting for the previous one to go live (`scripts/railway-wait-for-rollout.sh`), so a callee's allowlist and routes are out before the caller that needs them. Only the api has a repo source, so only CD's `railway up` deploys the others; a dashboard redeploy rebuilds their last upload.
 - **New variable**: add its name to the service's `env` (for the api, `API_VARIABLES`) in the same PR, or before, that needs it, then set the value in the dashboard. A variable that exists in Railway but not in the file turns the plan into a delete, and the deploy waits for review (below). This includes one set by hand during an incident: reject that run, add the name to the file, and merge.
 - **Removing a variable**, a service, a volume or a database is the destructive path. Drop it from the file and merge.
+
+### Turn production deploys on or off
+
+CD deploys only while the repository variable `PRODUCTION_DEPLOYS` is `enabled`. With it unset or holding any other value, CI still runs on every merge, but each CD job skips, so a paused environment stays paused.
+
+- **On**: `gh variable set PRODUCTION_DEPLOYS --body enabled`. The next green CI run on `main` deploys. To deploy what is already on `main` without a merge, re-run the latest CI run on `main` (`gh run rerun <id>`): its completion starts a fresh CD run that reads the variable.
+- **Off**: `gh variable delete PRODUCTION_DEPLOYS`. A deploy already running finishes; the next merge does not start one.
 
 ### Review a destructive change
 
