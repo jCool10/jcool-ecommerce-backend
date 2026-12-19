@@ -47,7 +47,7 @@
     "alerts:test": "promtool test rules infra/prometheus/tests/*.test.yml"
   },
   "devDependencies": {
-    "railway": "^3.16.0",
-    "turbo": "^2.11.10"
+    "railway": "^3.22.0",
+    "turbo": "^2.11.14"
   }
 }
