@@ -2,7 +2,7 @@
   "name": "jcool-ecommerce-backend",
   "private": true,
   "license": "UNLICENSED",
-  "packageManager": "pnpm@12.4.2",
+  "packageManager": "pnpm@12.10.1",
   "engines": {
     "node": ">=22.9"
   },

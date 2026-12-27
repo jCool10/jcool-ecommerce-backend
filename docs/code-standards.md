@@ -60,6 +60,8 @@ Schema changes are generated, never typed into an existing file: edit the Drizzl
 
 A migration that has been merged is immutable. Drizzle records each file's hash in the journal, so an edited file no longer matches what every database that already applied it ran — a correction is a new migration, never an edit.
 
+A new `CHECK` or foreign key on a large table takes two migrations in two deploys: add it `NOT VALID` first, then `VALIDATE CONSTRAINT` in the next. Adding it in one step scans the table under a lock that blocks every write, and for a `CHECK` every read too, while `lock_timeout` bounds only the wait for that lock, not the scan. The two cannot share a deploy, because the migrator runs all pending files in one transaction and holds the first one's lock through the second one's scan. When a deploy fails waiting for a lock, see [RUNBOOK → A migration fails with 55P03](../RUNBOOK.md#a-migration-fails-with-55p03).
+
 Production applies migrations as a release command, separate from application bootstrap; the reasoning and the failure mode it avoids are in [`system-architecture.md#migrations-as-a-release-command`](./system-architecture.md#migrations-as-a-release-command).
 
 ## Logging

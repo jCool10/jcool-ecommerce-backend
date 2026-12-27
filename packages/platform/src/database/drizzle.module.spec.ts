@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import type { Pool, PoolClient } from 'pg';
 import { register } from 'prom-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { type FakePostgresServer, startFakePostgresServer } from '../testing/fake-postgres-server';
 import { DrizzleModule } from './drizzle.module';
 import { PG_POOL } from './drizzle.tokens';
@@ -42,7 +43,7 @@ describe('DrizzleModule pool metrics lifecycle', () => {
   });
 });
 
-describe('DrizzleModule when Postgres drops a checked-out connection', () => {
+describe('DrizzleModule when a checked-out connection fails', () => {
   let server: FakePostgresServer;
   let pool: Pool;
   const logger = { setContext: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -50,8 +51,12 @@ describe('DrizzleModule when Postgres drops a checked-out connection', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     server = await startFakePostgresServer({ unanswered: /never_answered/ });
-    const settings: Record<string, unknown> = { 'database.url': server.connectionString, 'database.poolMax': 1 };
-    const config = { get: (key: string) => settings[key], getOrThrow: (key: string) => settings[key] };
+    const config = fakeConfigService({
+      'database.url': server.connectionString,
+      'database.poolMax': 1,
+      'database.queryTimeoutMs': 500,
+      'database.statementTimeoutMs': 400,
+    });
     const provider = DrizzleModule.forRoot({ schema: {} }).providers?.find(
       (candidate): candidate is FactoryProvider<Pool> => 'provide' in candidate && candidate.provide === PG_POOL,
     );
@@ -96,5 +101,26 @@ describe('DrizzleModule when Postgres drops a checked-out connection', () => {
 
     await expect(transaction).rejects.toThrow();
     await expectRecovery();
+  });
+
+  // Returned to the pool, the connection would keep every later borrower waiting behind the first query.
+  it('replaces the connection of a transaction whose statement the server never answered', async () => {
+    const transaction = drizzle(pool).transaction((tx) => tx.execute(sql`select never_answered()`));
+
+    await expect(transaction).rejects.toMatchObject({ cause: { message: 'Query read timeout' } });
+    await expectRecovery();
+  });
+
+  it('replaces the connection of a lone statement the server never answered', async () => {
+    await expect(drizzle(pool).execute(sql`select never_answered()`)).rejects.toThrow();
+
+    await drizzle(pool).execute(sql`select 1`);
+    expect(server.connectionCount()).toBe(2);
+  });
+
+  it('asks the server to cancel a long statement', async () => {
+    await drizzle(pool).execute(sql`select 1`);
+
+    expect(server.startupParameters[0]).toMatchObject({ statement_timeout: '400' });
   });
 });

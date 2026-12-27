@@ -6,6 +6,7 @@ import { PinoLogger } from 'nestjs-pino';
 import { Pool } from 'pg';
 import { createDbQueryCounterLogger } from '../observability';
 import { toError } from '@jcool/kernel';
+import { DisconnectOnQueryTimeoutClient } from './disconnect-on-query-timeout.client';
 import { DRIZZLE, PG_POOL, type DrizzleDBOf, type DrizzleSchema } from './drizzle.tokens';
 import { POOL_METRIC_PROVIDERS, bindPoolMetrics, unbindPoolMetrics } from './pool-metrics';
 
@@ -30,7 +31,9 @@ export class DrizzleModule implements OnModuleInit, OnApplicationShutdown {
               max: config.get<number>('database.poolMax'),
               connectionTimeoutMillis: config.get<number>('database.connectionTimeoutMs'),
               idleTimeoutMillis: config.get<number>('database.idleTimeoutMs'),
+              statement_timeout: config.get<number>('database.statementTimeoutMs'),
               query_timeout: config.get<number>('database.queryTimeoutMs'),
+              Client: DisconnectOnQueryTimeoutClient,
             });
             // Without an 'error' listener a dead idle client crashes the process;
             // log and let pg discard it (DB restart, failover, idle timeout).

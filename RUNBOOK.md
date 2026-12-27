@@ -33,6 +33,7 @@ Conventions used below:
     - [Query plans](#query-plans)
   - [A refund is owed](#a-refund-is-owed)
   - [Apply migrations out of band](#apply-migrations-out-of-band)
+    - [A migration fails with 55P03](#a-migration-fails-with-55p03)
     - [The id-type migrations only apply to empty tables](#the-id-type-migrations-only-apply-to-empty-tables)
   - [Change Railway service config](#change-railway-service-config)
     - [Turn production deploys on or off](#turn-production-deploys-on-or-off)
@@ -544,6 +545,21 @@ The services with a database of their own (the user-service, the order-service, 
 The compiled CLI fails loudly if its migrations directory resolves to a readable but wrong path: a directory with zero `.sql` files would otherwise make drizzle report "nothing pending" and exit 0 — a green deploy onto an empty schema. In the image `MIGRATIONS_DIR=/app/migrations`, absolute because the image ships no `src/` tree.
 
 **Run exactly one migration process at a time.** `runMigrations()` takes no advisory lock, so two concurrent runs race on `__drizzle_migrations`. This is why the api is a single Railway service.
+
+### A migration fails with 55P03
+
+`canceling statement due to lock timeout` (SQLSTATE `55P03`) means a session held a table the migration needed for longer than `MIGRATION_LOCK_TIMEOUT_MS` (default 5000). Giving up is deliberate: every query on that table queues behind a waiting `ALTER TABLE`, so an unbounded wait is an outage. The whole batch rolled back, so a rerun is always safe. Find the holder on that service's database while it is still there:
+
+```sql
+SELECT a.pid, a.state, now() - a.xact_start AS held_for, l.relation::regclass, l.mode, left(a.query, 80) AS query
+FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+WHERE l.granted AND l.locktype = 'relation' AND a.pid <> pg_backend_pid()
+ORDER BY a.xact_start;
+```
+
+Wait for it, or end it with `SELECT pg_terminate_backend(<pid>);` once you know what it is, then deploy again. Raise `MIGRATION_LOCK_TIMEOUT_MS` only when the table can stand being blocked for that long. The timeout bounds each lock wait, not the statements, so a long index build is unaffected.
+
+Application queries fail with another code: `57014` in a service's log is `DB_STATEMENT_TIMEOUT_MS` (default 10000) cancelling a statement. Fix the statement or what it waited for; to restore unbounded statements without a rebuild, set both it and `DB_QUERY_TIMEOUT_MS` to `0`, since the client's own limit (default 15000) would otherwise still end the query and drop its connection.
 
 ### The id-type migrations only apply to empty tables
 

@@ -10,6 +10,14 @@ function message(type: string, body: Buffer): Buffer {
   return Buffer.concat([header, body]);
 }
 
+/** Length and protocol version, then null-terminated names and values in turn. */
+function parseStartup(packet: Buffer): Record<string, string> {
+  const fields = packet.toString('utf8', 8).split('\0');
+  const parameters: Record<string, string> = {};
+  for (let i = 0; i + 1 < fields.length && fields[i] !== ''; i += 2) parameters[fields[i]] = fields[i + 1];
+  return parameters;
+}
+
 const AUTHENTICATION_OK = message('R', Buffer.alloc(4));
 const READY_FOR_QUERY = message('Z', Buffer.from('I'));
 const COMMAND_COMPLETE = message('C', Buffer.from('OK\0'));
@@ -18,6 +26,8 @@ export interface FakePostgresServer {
   readonly connectionString: string;
   /** Every simple query received, in order, across connections. */
   readonly queries: string[];
+  /** The settings each connection asked for in its handshake. */
+  readonly startupParameters: Record<string, string>[];
   /** Connections accepted since the server started, dropped ones included. */
   readonly connectionCount: () => number;
   /** Severs every open connection without a goodbye, as a killed backend does. */
@@ -32,6 +42,7 @@ export interface FakePostgresServer {
 export async function startFakePostgresServer(options: { unanswered?: RegExp } = {}): Promise<FakePostgresServer> {
   const sockets = new Set<Socket>();
   const queries: string[] = [];
+  const startupParameters: Record<string, string>[] = [];
   let connections = 0;
 
   const server = createServer((socket) => {
@@ -55,6 +66,7 @@ export async function startFakePostgresServer(options: { unanswered?: RegExp } =
 
         if (!started) {
           started = true;
+          startupParameters.push(parseStartup(packet));
           socket.write(Buffer.concat([AUTHENTICATION_OK, READY_FOR_QUERY]));
         } else if (packet.toString('latin1', 0, 1) === 'Q') {
           const sql = packet.toString('utf8', MESSAGE_HEADER_BYTES, end - 1);
@@ -78,6 +90,7 @@ export async function startFakePostgresServer(options: { unanswered?: RegExp } =
   return {
     connectionString: `postgres://test@127.0.0.1:${port}/test`,
     queries,
+    startupParameters,
     connectionCount: () => connections,
     dropConnections,
     close: () => {
