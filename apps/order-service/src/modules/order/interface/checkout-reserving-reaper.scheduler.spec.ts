@@ -7,7 +7,7 @@ import type { ReapReservingOrdersUseCase, ReapSummary } from '../application/use
 import { CheckoutReservingReaperScheduler } from './checkout-reserving-reaper.scheduler';
 
 const INTERVAL_MS = 60_000;
-const IDLE: ReapSummary = { found: 0, handedBack: 0 };
+const IDLE: ReapSummary = { found: 0, handedBack: 0, failed: 0 };
 
 function build(enabled = true, execute = vi.fn().mockResolvedValue(IDLE)) {
   const registry = { addInterval: vi.fn(), deleteInterval: vi.fn(), doesExist: vi.fn().mockReturnValue(true) };

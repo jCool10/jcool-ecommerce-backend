@@ -1272,7 +1272,7 @@ The image has busybox `netstat`, not `ss`.
 
 #### Back up `temporal-postgres`
 
-It holds every open saga. Back it up before an upgrade, and before anything that replaces the database. Run [Back up](#back-up) twice against the database's connection URL (Variables tab of `temporal-postgres`), with the path set to `/temporal` and then to `/temporal_visibility`. A restore rewinds every open run to the dump, while the stock and payment headers have moved on since. So right after a restore, check each running saga's headers as in [Temporal down](#temporal-down).
+It holds every open saga. Back it up before an upgrade, and before anything that replaces the database. Run [Back up](#back-up) twice against the database's connection URL (Variables tab of `temporal-postgres`), with the path set to `/temporal` and then to `/temporal_visibility`. A restore rewinds every open run to the dump, while the stock and payment headers have moved on since. So right after a restore, check each running saga's headers as in [Temporal down](#temporal-down). A run started after the dump is gone altogether, and no saga gauge counts what is not there: for the next `CHECKOUT_PAYMENT_DEADLINE_SEC` plus 20 minutes, watch [OrderStuckPastDeadline](#orderstuckpastdeadline), which reads the orders themselves, and settle each order it finds.
 
 #### Changing the workflow while runs are open
 
@@ -1331,7 +1331,7 @@ SELECT id, placed_at FROM orders WHERE status = 'RESERVING' ORDER BY placed_at;
 SELECT order_id, status, hold_until FROM reservation_orders WHERE order_id IN ('<order id>', …);
 ```
 
-A `RESERVING` order with no hold and no workflow is one whose start never reached Temporal. The reaper hands it back to its saga once it is older than `CHECKOUT_RESERVING_ORPHAN_SEC`, every `CHECKOUT_REAPER_INTERVAL_MS`, and the saga rejects it because its Try budget is long spent. A reaper tick stops at the first order the engine cannot take, so a Temporal outage costs one failed call per tick.
+A `RESERVING` order with no hold and no workflow is one whose start never reached Temporal. The reaper hands it back to its saga once it is older than `CHECKOUT_RESERVING_ORPHAN_SEC`, every `CHECKOUT_REAPER_INTERVAL_MS`, and the saga rejects it because its Try budget is long spent. A reaper tick stops at the first order the engine cannot take, so a Temporal outage costs one failed call per tick. An order that fails for any other reason is logged at error as `reaper could not hand an order back to its saga`, counted in the tick's `failed`, and tried again next tick, without holding back the orders behind it.
 
 The reaper cannot hand back an order whose run has already closed, which only a terminated, timed-out, failed or cancelled run leaves behind. It logs `RESERVING order whose checkout saga has already closed` at error on every tick and moves on; the order keeps one of the buyer's three checkout slots, and fifty of them fill the reaper's batch so newer orphans wait. Close it by hand as in [Terminate a saga](#terminate-a-saga): clean up its inventory header first (in `inventory-postgres`), then, in `order-postgres`, `UPDATE orders SET status = 'REJECTED', finalized_at = now(), finalize_reason = 'ops:closed_saga', idempotency_key = NULL WHERE id = '<order id>' AND status = 'RESERVING';`. Clear the key as the saga's own reject does, so a retry under it places a fresh order: left set, every such retry answers `503` until the `order:rejected-orders` sweep deletes the row.
 
@@ -1341,7 +1341,7 @@ Its consumer signals the order's saga, so the job rides the long ladder (`ORDER_
 
 #### Terminate a saga
 
-Only as in [Temporal down](#temporal-down): once Temporal answers, for a run that cannot finish by itself, and only after both participant headers have been cleaned up by hand. The terminated run then holds [CheckoutSagaClosedAbnormally](#checkoutsagaclosedabnormally) firing for an hour; that one is expected.
+Only as in [Temporal down](#temporal-down): once Temporal answers, for a run that cannot finish by itself, and only after both participant headers have been cleaned up by hand; `COMMITTED` stock is the exception, and [goes back](#put-committed-stock-back-by-hand) once the run is gone. The terminated run then holds [CheckoutSagaClosedAbnormally](#checkoutsagaclosedabnormally) firing for an hour; that one is expected.
 
 #### Settle a payment by hand
 
@@ -1352,11 +1352,22 @@ Only for an order with no running run ([Read a saga](#read-a-saga)). A void or c
 
 Note down the order id and the PaymentIntent either way.
 
+#### Put committed stock back by hand
+
+Only for an order that will never be `PAID`, with no running run ([Read a saga](#read-a-saga)), whose stock header reads `COMMITTED`. Call the restock its saga would have called. It moves every line and the header in one transaction and is safe to repeat, whereas a stock adjustment would leave the header `COMMITTED` and the alert firing.
+
+```sh
+# container (order-service), which holds the inventory-service's URL and token
+node -e 'fetch(`${process.env.INVENTORY_SERVICE_URL}/internal/v1/reservations/${process.argv[1]}/restock`, { method: "POST", headers: { authorization: `Bearer ${process.env.INVENTORY_SERVICE_TOKEN}` } }).then(async (res) => console.log(res.status, await res.text()))' <order id>
+```
+
+`200` with `APPLIED`, or `IDEMPOTENT` when it was already back. `409` with `CONFLICT` means the header is not `COMMITTED`, and nothing changed: read it again.
+
 #### Its alerts
 
 The saga's alerts are in `infra/prometheus/rules/checkout-saga.yml`, the queue's in `messaging.yml`, and `ApiScrapeDown`, `OrderScrapeDown`, `InventoryScrapeDown` and `PaymentScrapeDown` in `scrape-targets.yml`. Each alert's description names its subsection below. Nothing routes alerts anywhere yet, so read the firing ones in Grafana Explore with `ALERTS{alertstate="firing"}`, or with `wget -qO- localhost:9090/api/v1/alerts` in the Prometheus container.
 
-Prometheus never scrapes Temporal. The order-service (`job="jcool-order"`) reads every saga gauge from Temporal while it answers `/metrics`, within 2s, and reports `checkout_saga_engine_up`: 1 when every read answered, else 0, with the other saga gauges withdrawn rather than held. The checker's series come from the order-service too. Each queue's gauges come from its consumer (`order-events` from the order-service, `api-events` from the api) and `payment_authorized_uncaptured_oldest_seconds` from the payment-service's Postgres; each keeps its last value when a read fails.
+Prometheus never scrapes Temporal. The order-service (`job="jcool-order"`) reads every saga gauge from Temporal while it answers `/metrics`, within 2s, and reports `checkout_saga_engine_up`: 1 when every read answered, else 0, with the other saga gauges withdrawn rather than held. The checker's series come from the order-service too. Each queue's gauges come from its consumer (`order-events` from the order-service, `api-events` from the api) and `payment_authorized_uncaptured_oldest_seconds` from the payment-service's Postgres; each keeps its last value when a read fails. `order_overdue_oldest_seconds` and `order_refunding_oldest_seconds` come from `order-postgres` the same way. These three Postgres gauges have no series until their first read succeeds, and `collector_last_success_timestamp_seconds{collector}` dates the last one ([DatabaseGaugeStale](#databasegaugestale)).
 
 The order-service's readiness includes Temporal ([Temporal down](#temporal-down)), but Railway only reads it at deploy: a running order-service keeps serving while Temporal is gone, and the gateway never probes it. So between deploys `CheckoutSagaEngineDown` and `CheckoutSagaWorkerStalled` are the only signals for it.
 
@@ -1416,15 +1427,40 @@ For each one, read the order and both headers with the query in [Temporal down](
 
 - **Order already terminal.** The invariant checker judges it once it settles ([CheckoutInvariantViolation](#checkoutinvariantviolation)).
 - **Order `PENDING` or `CONFIRMING`, stock `COMMITTED` and payment `CAPTURED`.** The buyer has paid, but `order.paid` and its consumers never ran. Do not cancel it; escalate.
-- **Order `PENDING` or `CONFIRMING` otherwise.** Nothing will move it again. Void its payment as in [Settle a payment by hand](#settle-a-payment-by-hand), or treat a captured one as [a refund owed](#a-refund-is-owed). A `HELD` stock row is released by the lapsed-hold sweep. Then close the order: `UPDATE orders SET status = 'CANCELLED', finalized_at = now(), finalize_reason = 'ops:closed_saga' WHERE id = '<order id>' AND status IN ('PENDING', 'CONFIRMING');`.
+- **Order `PENDING` or `CONFIRMING` otherwise.** Nothing will move it again. Void its payment as in [Settle a payment by hand](#settle-a-payment-by-hand), or treat a captured one as [a refund owed](#a-refund-is-owed). A `HELD` stock row is released by the lapsed-hold sweep; a `COMMITTED` one goes back as in [Put committed stock back by hand](#put-committed-stock-back-by-hand). Then close the order: `UPDATE orders SET status = 'CANCELLED', finalized_at = now(), finalize_reason = 'ops:closed_saga' WHERE id = '<order id>' AND status IN ('PENDING', 'CONFIRMING');`.
 
 A `Failed` run is a bug in the workflow: fix it before the next checkout trips over it.
+
+The alert clearing after its hour says nothing about the order. One left open pages again as [OrderStuckPastDeadline](#orderstuckpastdeadline) once it is 15 minutes past its deadline.
+
+##### OrderStuckPastDeadline
+
+An order is still `RESERVING`, `PENDING` or `CONFIRMING` more than 15 minutes past its payment deadline, for 5 minutes. A healthy saga ends by the deadline plus `SAGA_AUTH_GRACE_SEC` (180). The gauge is read from `order-postgres`, so it also sees the orders no saga gauge can: a run that closed more than an hour ago, or one that vanished when `temporal-postgres` was restored from an older dump. It fires until the order is closed.
+
+```sql
+-- order-postgres
+SELECT id, status, payment_deadline_at FROM orders
+WHERE status IN ('RESERVING', 'PENDING', 'CONFIRMING') AND payment_deadline_at < now()
+ORDER BY payment_deadline_at LIMIT 20;
+```
+
+Then [read each saga](#read-a-saga):
+
+- **Running.** [CheckoutSagaStuck](#checkoutsagastuck) fires too: fix what the run is failing on.
+- **Closed, or not found, and the order `RESERVING`.** With no run at all, the reaper hands it back within a minute, so look for its `reaper could not hand an order back to its saga`, and check `CHECKOUT_REAPER_ENABLED`. With a closed run, close the order by hand ([Checkout answers 503 and the order stays `RESERVING`](#checkout-answers-503-and-the-order-stays-reserving)).
+- **Closed, or not found, and the order `PENDING` or `CONFIRMING`.** Nothing will move it. Settle it as [CheckoutSagaClosedAbnormally](#checkoutsagaclosedabnormally) says for that status. A payment authorized after its run vanished is voided by a `lateAuthorization` run, which leaves the order as it was.
+
+##### DatabaseGaugeStale
+
+A gauge read from Postgres at scrape time has not been refreshed for over 5 minutes, for 5 minutes. It keeps its last value, so the alert built on it can neither fire nor clear. The `collector` label names it: `order-overdue` ([OrderStuckPastDeadline](#orderstuckpastdeadline)) and `order-refunding` ([OrderRefundStuck](#orderrefundstuck)) read `order-postgres`, `payment-authorization` ([PaymentAuthorizationUncaptured](#paymentauthorizationuncaptured)) reads `payment-postgres`.
+
+The service logs `database gauge read failed` at warn, at most once a minute, with the `collector` and the error. A connection error is the database or its pool; `query exceeded 2000ms` is a lock or a slow database. With every collector of one service stale, look at its database first. A process that has not read its database once since boot reports no gauge at all, which is [Saga metrics absent](#saga-metrics-absent).
 
 ##### CheckoutCompensationConflict
 
 A compensation found its participant in a state it cannot undo: `release_stock` or `restock` on stock already committed, or `cancel_payment` on money already captured. The activity logs `saga participant conflict; retrying until resolved by hand` at error, with the order id, and retries without limit. The run stays `COMPENSATING` and becomes [CheckoutSagaStuck](#checkoutsagastuck) once its deadline passes.
 
-Read the order and both headers ([Temporal down](#temporal-down)) and decide which side is right. Put the participant right by hand (captured money is [a refund owed](#a-refund-is-owed); committed stock goes back on hand), note what you did, then terminate the run as in [Terminate a saga](#terminate-a-saga). Its retry would conflict forever otherwise. Neither fix changes the rows the invariant checker reads, so it keeps reporting the order until it leaves the checker's window ([CheckoutInvariantViolation](#checkoutinvariantviolation)).
+Read the order and both headers ([Temporal down](#temporal-down)) and decide which side is right. For captured money, which is [a refund owed](#a-refund-is-owed), settle it by hand, note what you did, then terminate the run as in [Terminate a saga](#terminate-a-saga). For committed stock, terminate the run first, then [put the stock back](#put-committed-stock-back-by-hand). The run's retry would conflict forever otherwise. The restock clears the invariant checker's report on its next run; a refund changes no row the checker reads, so it keeps reporting that order until it leaves the checker's window ([CheckoutInvariantViolation](#checkoutinvariantviolation)).
 
 A refund's run records its steps here too, logged `refund participant conflict; retrying until resolved by hand` at error, and its order stays `REFUNDING` meanwhile. Unlike a compensation, the refund's run is left open: put the participant right and its next retry carries on, through the restock, the `REFUNDED` write and the buyer's mail ([A refund will not finish](#a-refund-will-not-finish)).
 
@@ -1470,6 +1506,7 @@ Every `CHECKOUT_INVARIANT_INTERVAL_MS`, the checker reads the saga orders that s
 | `paid_without_capture`     | `PAID`, but the payment header is neither `CAPTURED` nor `REFUND_FAILED` (a refund Stripe failed leaves the order `PAID` under that header) | If the PaymentIntent still reads `requires_capture` in Stripe, capture it as in [Settle a payment by hand](#settle-a-payment-by-hand). A `REFUNDING` or `REFUNDED` header on a `PAID` order is a refund settled by hand halfway: [A refund will not finish](#a-refund-will-not-finish) |
 | `paid_without_commit`      | `PAID`, but the stock was never committed           | The goods are sold but still counted on hand: correct the variant's stock by hand (`POST /admin/inventory/:variantId/adjust`, served by the inventory-service); the kind stays until the window passes                                                       |
 | `orphan_hold`              | Not `PAID`, and the stock is still `HELD`           | The lapsed-hold sweep releases it once `hold_until` passes; one held past that is the sweep failing                                                                                                                                                          |
+| `committed_on_dead_order`  | Not `PAID` or `REFUNDED`, and the stock is still `COMMITTED` | The goods are counted as sold to nobody, as when a run was terminated before its restock landed: [Put committed stock back by hand](#put-committed-stock-back-by-hand). The next run clears it                                                      |
 | `authorized_on_dead_order` | Not `PAID`, and a payment attempt still holds money | Under a `CANCELLED` or `FENCED` header the payment-service's reconcile sweep voids it within a few minutes, so one seen here means that sweep is off or failing. Under any other header, void it as in [Settle a payment by hand](#settle-a-payment-by-hand) |
 | `refunded_without_refund`  | `REFUNDED`, but the payment header is not `REFUNDED` | Almost always a refund Stripe failed after it had succeeded (header `REFUND_FAILED`): [Stripe failed a refund](#stripe-failed-a-refund); the kind stays until the window passes                                                                          |
 | `refunded_without_restock` | `REFUNDED`, but the stock was never restocked       | The goods are counted as sold: put them back on hand by hand (`POST /admin/inventory/:variantId/adjust`); the kind stays until the window passes                                                                                                              |
@@ -1506,12 +1543,12 @@ The oldest job waiting on a queue (the alert's `queue` label) has waited over a 
 
 ##### Saga metrics absent
 
-`CheckoutSagaMetricsAbsent`, `PaymentMetricsAbsent` and `MessagingQueueMetricsAbsent` mean the service that owns a series is being scraped but its `/metrics` lacks it, so the alerts built on it cannot fire. The saga series, `order_refunding_oldest_seconds` (read from `order-postgres`, behind [OrderRefundStuck](#orderrefundstuck)) and the `order-events` gauge come from the order-service and join its `up`, and `CheckoutSagaMetricsAbsent` fires when either `checkout_saga_engine_up` or the refunding gauge is missing; the `api-events` gauge comes from the api and joins the api's (`MessagingQueueMetricsAbsent` has one branch per queue, told apart by the `queue` label); `payment_authorized_uncaptured_oldest_seconds` comes from the payment-service, and `PaymentMetricsAbsent` joins that service's `up`. Each collector is a provider of its module and only reports from the process that owns the metrics registry. A series goes missing when that module is not in the app that serves `/metrics`, for example after it moved to another service. `observability-metrics.e2e-spec.ts` fails, in each of the three, on a build that drops one, so first check which build is deployed, then what the service serves:
+`CheckoutSagaMetricsAbsent`, `PaymentMetricsAbsent` and `MessagingQueueMetricsAbsent` mean the service that owns a series is being scraped but its `/metrics` lacks it, so the alerts built on it cannot fire. The saga series, `order_refunding_oldest_seconds` and `order_overdue_oldest_seconds` (read from `order-postgres`, behind [OrderRefundStuck](#orderrefundstuck) and [OrderStuckPastDeadline](#orderstuckpastdeadline)) and the `order-events` gauge come from the order-service and join its `up`, and `CheckoutSagaMetricsAbsent` fires when `checkout_saga_engine_up` or either of those two is missing; the `api-events` gauge comes from the api and joins the api's (`MessagingQueueMetricsAbsent` has one branch per queue, told apart by the `queue` label); `payment_authorized_uncaptured_oldest_seconds` comes from the payment-service, and `PaymentMetricsAbsent` joins that service's `up`. Each collector is a provider of its module and only reports from the process that owns the metrics registry. A series goes missing when that module is not in the app that serves `/metrics`, for example after it moved to another service. A gauge read from Postgres is also missing while its process has not read the database once since boot, which it logs as `database gauge read failed`. `observability-metrics.e2e-spec.ts` fails, in each of the three, on a build that drops one, so first check which build is deployed, then what the service serves:
 
 ```sh
 # container (prometheus)
 wget -qO- --header "Authorization: Bearer $METRICS_TOKEN" "http://$ORDER_TARGET/metrics" \
-  | grep -E '^(checkout_saga_engine_up|order_refunding_oldest_seconds|messaging_queue_oldest_waiting_seconds)'
+  | grep -E '^(checkout_saga_engine_up|order_(refunding|overdue)_oldest_seconds|messaging_queue_oldest_waiting_seconds)'
 wget -qO- --header "Authorization: Bearer $METRICS_TOKEN" "http://$API_TARGET/metrics" \
   | grep -E '^messaging_queue_oldest_waiting_seconds'
 wget -qO- --header "Authorization: Bearer $METRICS_TOKEN" "http://$PAYMENT_TARGET/metrics" \
@@ -1974,7 +2011,7 @@ The refund alerts sit in `infra/prometheus/rules/checkout-saga.yml` beside the s
 
 #### OrderRefundStuck
 
-The oldest order still `REFUNDING` began its refund over an hour ago, for 5 minutes. `order_refunding_oldest_seconds` is read from `order-postgres` at scrape time, from the `updated_at` that only the run's first step writes on that status; a failed read is logged `refunding orders scrape failed, gauge holds its last value` at warn. A test-mode refund settles at once and the run asks about a pending one at least hourly, so an hour means it is retrying a participant, conflicting, or gone. A real card refund that Stripe holds `pending` for longer keeps it firing until Stripe settles it, and needs nothing.
+The oldest order still `REFUNDING` began its refund over an hour ago, for 5 minutes. `order_refunding_oldest_seconds` is read from `order-postgres` at scrape time, from the `updated_at` that only the run's first step writes on that status; a failed read is logged `database gauge read failed` at warn, with `collector` `order-refunding`, and the gauge holds its last value ([DatabaseGaugeStale](#databasegaugestale)). A test-mode refund settles at once and the run asks about a pending one at least hourly, so an hour means it is retrying a participant, conflicting, or gone. A real card refund that Stripe holds `pending` for longer keeps it firing until Stripe settles it, and needs nothing.
 
 ```sql
 -- order-postgres

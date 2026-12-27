@@ -35,6 +35,7 @@ import { CatalogQueryHttpAdapter } from './infrastructure/catalog-query.http-ada
 import { createInventoryServiceAdapter } from './infrastructure/order-inventory-participant.http-adapter';
 import { createPaymentServiceAdapter } from './infrastructure/order-payment-participant.http-adapter';
 import { DrizzleIdempotencyKeyRepository } from './infrastructure/drizzle-idempotency-key.repository';
+import { ORDER_OVERDUE_COLLECTOR_PROVIDERS } from './infrastructure/order-overdue.collector';
 import { ORDER_REFUNDING_COLLECTOR_PROVIDERS } from './infrastructure/order-refunding.collector';
 import { CheckoutSagaActivities } from './infrastructure/temporal/checkout-saga.activities';
 import { CHECKOUT_SAGA_COLLECTOR_PROVIDERS } from './infrastructure/temporal/checkout-saga.collector';
@@ -125,6 +126,7 @@ import { RequireIdempotencyKeyGuard } from './interface/require-idempotency-key.
     TemporalReadinessCheck,
     ...CHECKOUT_SAGA_COLLECTOR_PROVIDERS,
     ...ORDER_REFUNDING_COLLECTOR_PROVIDERS,
+    ...ORDER_OVERDUE_COLLECTOR_PROVIDERS,
   ],
   // For the shared event consumer, which routes an authorization, a confirmation and a refund back here.
   exports: [PaymentAuthorizedHandler, OrderPaidMailHandler, OrderRefundedMailHandler],

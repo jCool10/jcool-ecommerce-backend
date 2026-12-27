@@ -22,6 +22,8 @@ const OWNED_ELSEWHERE = new Set<string>([
   'checkout_invariant_violations',
   'checkout_invariant_check_total',
   'order_refunding_oldest_seconds',
+  'order_overdue_oldest_seconds',
+  'collector_last_success_timestamp_seconds',
   'saga_step_total',
   'saga_compensation_total',
 ]);

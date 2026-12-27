@@ -81,6 +81,7 @@ export type CheckoutInvariantKind =
   | 'paid_without_capture'
   | 'paid_without_commit'
   | 'orphan_hold'
+  | 'committed_on_dead_order'
   | 'authorized_on_dead_order'
   | 'refunded_without_refund'
   | 'refunded_without_restock';

@@ -41,6 +41,8 @@ const OWNED = [
   'order_value_minor',
   'checkout_sagas_open',
   'order_refunding_oldest_seconds',
+  'order_overdue_oldest_seconds',
+  'collector_last_success_timestamp_seconds',
   ...SAGA_ALERTED,
 ];
 
@@ -70,12 +72,15 @@ describe('Metrics endpoint (integration)', () => {
     expect(owned.filter((name) => !described.has(name))).toEqual([]);
   });
 
-  it('reports the stuck-refund gauge at 0 when no order is refunding', async () => {
-    const res = await scrape();
+  it.each(['order_refunding_oldest_seconds', 'order_overdue_oldest_seconds'])(
+    'reports %s at 0 when no order is stuck',
+    async (gauge) => {
+      const res = await scrape();
 
-    expect(res.text).toContain('# HELP order_refunding_oldest_seconds');
-    expect(res.text).toMatch(/^order_refunding_oldest_seconds 0$/m);
-  });
+      expect(res.text).toContain(`# HELP ${gauge}`);
+      expect(res.text).toMatch(new RegExp(`^${gauge} 0$`, 'm'));
+    },
+  );
 
   it('labels the RED metric with the route template, never the concrete id', async () => {
     const rawId = 'zzz-cardinality-probe-9f1c';

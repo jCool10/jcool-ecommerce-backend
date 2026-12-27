@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PinoLogger } from 'nestjs-pino';
+import { toError } from '@jcool/kernel';
 import type { CheckoutSagaConfig } from '../../../../config/checkout-saga.config';
 import { toCheckoutSagaStart } from '../checkout-saga-start';
 import {
@@ -17,6 +18,8 @@ export const REAP_BATCH_SIZE = 50;
 export interface ReapSummary {
   found: number;
   handedBack: number;
+  /** Orders that failed for a reason the reaper does not know; each is logged and tried again next tick. */
+  failed: number;
 }
 
 /**
@@ -40,6 +43,7 @@ export class ReapReservingOrdersUseCase {
   async execute(): Promise<ReapSummary> {
     const orphans = await this.orderRepo.findReservingOlderThan(new Date(Date.now() - this.orphanMs), REAP_BATCH_SIZE);
     let handedBack = 0;
+    let failed = 0;
     for (const [index, order] of orphans.entries()) {
       try {
         await this.engine.ensureStarted(toCheckoutSagaStart(order, 'checkout'));
@@ -58,9 +62,14 @@ export class ReapReservingOrdersUseCase {
           this.logger.error({ orderId: order.id }, 'RESERVING order whose checkout saga has already closed');
           continue;
         }
-        throw error;
+        // The batch comes oldest first: letting this through would block every later order, tick after tick.
+        failed += 1;
+        this.logger.error(
+          { orderId: order.id, err: toError(error) },
+          'reaper could not hand an order back to its saga',
+        );
       }
     }
-    return { found: orphans.length, handedBack };
+    return { found: orphans.length, handedBack, failed };
   }
 }

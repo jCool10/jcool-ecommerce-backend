@@ -8,6 +8,7 @@ export const CHECKOUT_INVARIANT_KINDS = [
   'paid_without_capture',
   'paid_without_commit',
   'orphan_hold',
+  'committed_on_dead_order',
   'authorized_on_dead_order',
   'refunded_without_refund',
   'refunded_without_restock',
@@ -59,6 +60,8 @@ export function evaluateCheckoutInvariants({ status, stock, payment }: SettledCh
   if (paid && payment.header !== 'CAPTURED' && payment.header !== 'REFUND_FAILED') broken.push('paid_without_capture');
   if (paid && stock !== 'COMMITTED') broken.push('paid_without_commit');
   if (!paid && stock === 'HELD') broken.push('orphan_hold');
+  // A refunded order's missing restock has a kind of its own below.
+  if (!paid && !refunded && stock === 'COMMITTED') broken.push('committed_on_dead_order');
   if (!paid && payment.hasAuthorizedAttempt) broken.push('authorized_on_dead_order');
   if (refunded && payment.header !== 'REFUNDED') broken.push('refunded_without_refund');
   if (refunded && stock !== 'RESTOCKED') broken.push('refunded_without_restock');

@@ -99,6 +99,8 @@ describe('Checkout invariant checker (integration, real Postgres and Temporal)',
     await seedSettled('PAID', { stock: 'COMMITTED', payment: 'CANCELLED' });
     await seedSettled('PAID', { stock: 'RELEASED', payment: 'CAPTURED', attempt: 'SUCCEEDED' });
     await seedSettled('CANCELLED', { stock: 'HELD', payment: 'CANCELLED' });
+    // The capture was refused after the stock commit, and the run ended before its restock landed.
+    await seedSettled('FAILED', { stock: 'COMMITTED', payment: 'CANCELLED' });
     // The header was cancelled, but an attempt under it still holds the money.
     await seedSettled('CANCELLED', { stock: 'RELEASED', payment: 'CANCELLED', attempt: 'AUTHORIZED' });
     await seedSettled('REFUNDED', { stock: 'RESTOCKED', payment: 'REFUND_FAILED', attempt: 'SUCCEEDED' });
@@ -108,7 +110,7 @@ describe('Checkout invariant checker (integration, real Postgres and Temporal)',
     const run = await check();
 
     const one = Object.fromEntries(CHECKOUT_INVARIANT_KINDS.map((kind) => [kind, 1]));
-    expect(run).toEqual({ result: 'violations', checked: 7, violations: one });
+    expect(run).toEqual({ result: 'violations', checked: 8, violations: one });
     const metrics = await scrapeMetrics(app);
     for (const kind of CHECKOUT_INVARIANT_KINDS) {
       expect(metrics.value('checkout_invariant_violations', { kind }), kind).toBe(1);

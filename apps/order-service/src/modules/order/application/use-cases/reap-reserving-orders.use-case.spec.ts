@@ -69,7 +69,7 @@ describe('ReapReservingOrdersUseCase', () => {
   it("hands each orphan back to its saga with the order's own checkout start", async () => {
     const { useCase, ensureStarted } = build([reserving('o-1'), reserving('o-2')]);
 
-    expect(await useCase.execute()).toEqual({ found: 2, handedBack: 2 });
+    expect(await useCase.execute()).toEqual({ found: 2, handedBack: 2, failed: 0 });
     expect(startedFor(ensureStarted)).toEqual(['o-1', 'o-2']);
     expect(ensureStarted.mock.calls[0][0]).toMatchObject({ mode: 'checkout', orderId: 'o-1', totalMinor: 100_000 });
   });
@@ -80,7 +80,7 @@ describe('ReapReservingOrdersUseCase', () => {
       'o-2': new CheckoutEngineUnavailableError(),
     });
 
-    expect(await useCase.execute()).toEqual({ found: 3, handedBack: 1 });
+    expect(await useCase.execute()).toEqual({ found: 3, handedBack: 1, failed: 0 });
     expect(startedFor(ensureStarted)).toEqual(['o-1', 'o-2']);
     expect(logger.warn).toHaveBeenCalledOnce();
   });
@@ -90,15 +90,20 @@ describe('ReapReservingOrdersUseCase', () => {
       'o-1': new CheckoutSagaClosedError('o-1'),
     });
 
-    expect(await useCase.execute()).toEqual({ found: 2, handedBack: 1 });
+    expect(await useCase.execute()).toEqual({ found: 2, handedBack: 1, failed: 0 });
     expect(startedFor(ensureStarted)).toEqual(['o-1', 'o-2']);
     expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ orderId: 'o-1' }), expect.any(String));
   });
 
-  it('lets an unexpected fault through', async () => {
+  // The batch comes oldest first, so one bad order at its head would block every later one, tick after tick.
+  it('reports an order that fails unexpectedly, and goes on', async () => {
     const boom = new Error('boom');
-    const { useCase } = build([reserving('o-1')], { 'o-1': boom });
+    const { useCase, ensureStarted, logger } = build([reserving('o-1'), reserving('o-2'), reserving('o-3')], {
+      'o-1': boom,
+    });
 
-    await expect(useCase.execute()).rejects.toBe(boom);
+    expect(await useCase.execute()).toEqual({ found: 3, handedBack: 2, failed: 1 });
+    expect(startedFor(ensureStarted)).toEqual(['o-1', 'o-2', 'o-3']);
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith({ orderId: 'o-1', err: boom }, expect.any(String));
   });
 });

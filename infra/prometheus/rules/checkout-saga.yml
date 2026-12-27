@@ -44,6 +44,29 @@ groups:
           summary: 'A checkout saga closed as Failed, Terminated, TimedOut or Canceled'
           description: 'The saga never closes this way on its own, so this is a bug or an operator, and the run stopped where it was: its stock may still be held and its payment still authorized. The gauge counts the last hour, so this stays firing for an hour after the closure; it is not evidence that more runs closed. RUNBOOK → The checkout saga → CheckoutSagaClosedAbnormally.'
 
+      # Read from the orders, not from Temporal: a saga whose run closed long ago, or vanished with a
+      # restored temporal-postgres, shows in no saga gauge. A healthy saga is done by its deadline plus
+      # SAGA_AUTH_GRACE_SEC (180s), and CheckoutSagaStuck pages first for one still running.
+      - alert: OrderStuckPastDeadline
+        expr: max(order_overdue_oldest_seconds) > 900
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: 'An order is still open long past its payment deadline'
+          description: 'The oldest order still RESERVING, PENDING or CONFIRMING is {{ $value | humanizeDuration }} past its payment deadline, so its saga is stuck, closed early, or gone, as after restoring temporal-postgres from an old dump. Its stock may be held or committed and its payment authorized. This fires until the order is closed. RUNBOOK → The checkout saga → OrderStuckPastDeadline.'
+
+      # A gauge read from Postgres holds its value when a read fails, so an alert on it can neither
+      # fire nor clear. A gauge never read at all is absent instead, which the absent alerts below own.
+      - alert: DatabaseGaugeStale
+        expr: time() - collector_last_success_timestamp_seconds > 300
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'The {{ $labels.collector }} gauge of {{ $labels.job }} has stopped refreshing'
+          description: '{{ $labels.instance }} last read the {{ $labels.collector }} gauge from its database {{ $value | humanizeDuration }} ago and has held that value since, so the alert built on it judges old data. RUNBOOK → The checkout saga → DatabaseGaugeStale.'
+
       # The counter is born at its first conflict, already at 1, which increase() cannot see; the
       # `unless … offset` arm catches that one and must come before `or` (see LokiDiscardingLines).
       # A refund records its steps here too: `refund_payment`, and `restock` for its stock.
@@ -148,13 +171,13 @@ groups:
       # job/instance, so `and up` alone never matches. Silent when the order-service is down:
       # OrderScrapeDown owns that.
       - alert: CheckoutSagaMetricsAbsent
-        expr: (absent(checkout_saga_engine_up) or absent(order_refunding_oldest_seconds)) and on() (count(up{job="jcool-order"} == 1) > 0)
+        expr: (absent(checkout_saga_engine_up) or absent(order_refunding_oldest_seconds) or absent(order_overdue_oldest_seconds)) and on() (count(up{job="jcool-order"} == 1) > 0)
         for: 10m
         labels:
           severity: ticket
         annotations:
-          summary: 'Checkout saga or refund metrics are missing from the order-service'
-          description: 'The order-service is being scraped but reports no checkout_saga_engine_up or no order_refunding_oldest_seconds, so the saga alerts or OrderRefundStuck are blind: a collector is not registered in the app that owns the metrics registry. RUNBOOK → The checkout saga → Saga metrics absent.'
+          summary: 'Checkout saga, refund or overdue-order metrics are missing from the order-service'
+          description: 'The order-service is being scraped but reports no checkout_saga_engine_up, no order_refunding_oldest_seconds or no order_overdue_oldest_seconds, so the saga alerts, OrderRefundStuck or OrderStuckPastDeadline are blind: a collector is not registered in the app that owns the metrics registry, or it has not read its database once since boot. RUNBOOK → The checkout saga → Saga metrics absent.'
 
       # Joined to the payment-service's `up`, which owns the gauge; PaymentScrapeDown covers it down.
       - alert: PaymentMetricsAbsent
@@ -164,4 +187,4 @@ groups:
           severity: ticket
         annotations:
           summary: 'Payment authorization metrics are missing from the payment-service'
-          description: 'The payment-service is being scraped but reports no payment_authorized_uncaptured_oldest_seconds, so PaymentAuthorizationUncaptured cannot fire: the payment collector is not registered in the app that owns the metrics registry. RUNBOOK → The checkout saga → Saga metrics absent.'
+          description: 'The payment-service is being scraped but reports no payment_authorized_uncaptured_oldest_seconds, so PaymentAuthorizationUncaptured cannot fire: the payment collector is not registered in the app that owns the metrics registry, or it has not read its database once since boot. RUNBOOK → The checkout saga → Saga metrics absent.'

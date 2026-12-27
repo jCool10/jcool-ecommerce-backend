@@ -113,6 +113,22 @@ describe('evaluateCheckoutInvariants', () => {
     });
   });
 
+  describe('committed_on_dead_order', () => {
+    const DEAD = [OrderStatus.FAILED, OrderStatus.EXPIRED, OrderStatus.CANCELLED, OrderStatus.REJECTED] as const;
+    const RETURNED = ['RELEASED', 'RESTOCKED', 'FENCED', null] as const;
+
+    it.each(DEAD)('flags stock still committed for a %s order', (status) => {
+      expect(evaluate(status, 'COMMITTED', CANCELLED)).toEqual(['committed_on_dead_order']);
+    });
+
+    it.each(DEAD.flatMap((status) => RETURNED.map((stock) => ({ status, stock }))))(
+      'passes a $status order whose stock is $stock',
+      ({ status, stock }) => {
+        expect(evaluate(status, stock, CANCELLED)).toEqual([]);
+      },
+    );
+  });
+
   describe('authorized_on_dead_order', () => {
     it('flags an authorized attempt left under a cancelled header', () => {
       expect(
@@ -146,6 +162,7 @@ describe('evaluateCheckoutInvariants', () => {
       'paid_without_capture',
       'paid_without_commit',
       'orphan_hold',
+      'committed_on_dead_order',
       'authorized_on_dead_order',
       'refunded_without_refund',
       'refunded_without_restock',

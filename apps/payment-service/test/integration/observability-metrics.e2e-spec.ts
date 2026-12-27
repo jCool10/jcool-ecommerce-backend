@@ -28,6 +28,7 @@ const OWNED = [
   'nodejs_heap_size_used_bytes',
   'nodejs_heap_size_total_bytes',
   UNCAPTURED_OLDEST,
+  'collector_last_success_timestamp_seconds',
 ];
 
 describe('Metrics endpoint (integration)', () => {

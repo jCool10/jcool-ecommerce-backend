@@ -1,4 +1,4 @@
-import type { FactoryProvider } from '@nestjs/common';
+import type { FactoryProvider, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { register } from 'prom-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DrizzleDB } from '../../../database';
@@ -6,14 +6,15 @@ import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import {
   PAYMENT_AUTHORIZATION_COLLECTOR_PROVIDERS,
   PAYMENT_AUTHORIZED_UNCAPTURED_OLDEST_SECONDS,
-  PaymentAuthorizationCollectorBinding,
 } from './payment-authorization.collector';
 
 type AgeRow = { oldestSeconds: string };
+type Collector = OnModuleInit & OnModuleDestroy;
 
-for (const provider of PAYMENT_AUTHORIZATION_COLLECTOR_PROVIDERS as FactoryProvider[]) {
-  if ('useFactory' in provider) provider.useFactory(undefined);
-}
+const providers = PAYMENT_AUTHORIZATION_COLLECTOR_PROVIDERS as FactoryProvider[];
+const isMetric = ({ provide }: FactoryProvider) => typeof provide === 'string';
+const source = providers.find((provider) => !isMetric(provider)) as FactoryProvider<Collector>;
+for (const metric of providers.filter(isMetric)) metric.useFactory(undefined);
 
 function fakeDb(answer: () => AgeRow[]) {
   const queries = vi.fn(() => Promise.resolve().then(answer));
@@ -22,7 +23,7 @@ function fakeDb(answer: () => AgeRow[]) {
 }
 
 function bindTo(db: DrizzleDB, warn = vi.fn()) {
-  const collector = new PaymentAuthorizationCollectorBinding(db, fakePinoLogger({ warn }));
+  const collector = source.useFactory(db, fakePinoLogger({ warn })) as Collector;
   collector.onModuleInit();
   return { collector, warn };
 }
@@ -35,7 +36,7 @@ async function oldest(): Promise<number[]> {
 }
 
 describe('payment authorization collector', () => {
-  let bound: PaymentAuthorizationCollectorBinding | null = null;
+  let bound: Collector | null = null;
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
