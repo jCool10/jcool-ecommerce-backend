@@ -2144,6 +2144,15 @@ Locally, `docker-compose.yml` starts Redis with `--appendonly yes --maxmemory ${
 
 There is no admin route for roles. From a checkout, against the production database and Redis (their public URLs): `DATABASE_URL=… REDIS_URL=… pnpm --filter @jcool/user-service users:set-role <email> CUSTOMER` (or `ADMIN`). It sets the role and bumps the user's session epoch in one statement, then raises it in Redis, so every access token they hold stops working at once; their refresh token is kept, and the next refresh carries the new role. If it exits non-zero after the database write, Redis was unreachable and the reconciler publishes the epoch within one interval.
 
+It refuses `ADMIN` for an email that was never verified (`… is not verified, so it cannot be made ADMIN`) and changes nothing; a demotion to `CUSTOMER` always runs.
+
+A verified email is not proof on its own. Anyone can sign up with someone else's address, and the owner of that mailbox may have clicked the verification link without having created the account, which leaves the password and any open session with whoever did. Before granting `ADMIN`:
+
+1. Ask the person to reset the password of that account through the forgot-password mail, and to confirm to you that they did. That replaces the password and ends every session, including a refresh token that would otherwise pick up the new role.
+2. Then run `users:set-role <email> ADMIN`.
+
+The check applies to new grants only. To find admins granted before it whose email was never verified: `SELECT id, email, created_at FROM users WHERE role = 'ADMIN' AND email_verified_at IS NULL;`. Have each one verify, or demote them.
+
 ### Rebuilding the service from scratch
 
 `railway config plan && railway config apply --yes` creates `user-postgres` and `user-service`, but

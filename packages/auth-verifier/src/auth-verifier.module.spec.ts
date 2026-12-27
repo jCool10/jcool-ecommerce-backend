@@ -36,7 +36,7 @@ class ProbeController {
 
 @Module({
   providers: [
-    { provide: SESSION_EPOCH, useValue: { current: () => Promise.resolve(0), bump: () => Promise.resolve(1) } },
+    { provide: SESSION_EPOCH, useValue: { current: () => Promise.resolve(0) } },
     { provide: TOKEN_DENYLIST, useValue: { isDenylisted: () => Promise.resolve(false), denylist: () => undefined } },
   ],
   exports: [SESSION_EPOCH, TOKEN_DENYLIST],

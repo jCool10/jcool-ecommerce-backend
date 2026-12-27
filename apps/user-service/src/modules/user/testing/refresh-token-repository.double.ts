@@ -3,6 +3,7 @@ import type {
   CreateRefreshTokenInput,
   CreateRefreshTokenOutcome,
   PasswordReplacement,
+  RedeemPasswordResetInput,
   RefreshTokenOwner,
   RefreshTokenRepositoryPort,
   RotateOutcome,
@@ -10,8 +11,8 @@ import type {
 } from '../application/ports';
 
 /**
- * Answers `owner`, `outcome`, `createOutcome` and `revokeAllEpoch` as the spec sets them and records
- * every write; `log` orders calls across fakes.
+ * Answers `owner`, `outcome`, `createOutcome`, `revokeAllEpoch` and `redeemEpoch` as the spec sets
+ * them and records every write; `log` orders calls across fakes.
  */
 export class FakeRefreshTokenRepository implements RefreshTokenRepositoryPort {
   owner: RefreshTokenOwner | null = null;
@@ -23,6 +24,8 @@ export class FakeRefreshTokenRepository implements RefreshTokenRepositoryPort {
   readonly rotations: RotateRefreshTokenInput[] = [];
   readonly revokedFamilies: Array<{ userId: string; familyId: string }> = [];
   readonly revokedAll: Array<{ userId: string } & Partial<PasswordReplacement>> = [];
+  redeemEpoch: number | null = 1;
+  readonly redemptions: RedeemPasswordResetInput[] = [];
 
   constructor(readonly log: string[] = []) {}
 
@@ -48,6 +51,12 @@ export class FakeRefreshTokenRepository implements RefreshTokenRepositoryPort {
     this.log.push('revokeAllForUser');
     this.revokedAll.push({ userId, ...replacement });
     return Promise.resolve(this.revokeAllEpoch);
+  }
+
+  redeemPasswordReset(input: RedeemPasswordResetInput): Promise<number | null> {
+    this.log.push('redeemPasswordReset');
+    this.redemptions.push(input);
+    return Promise.resolve(this.redeemEpoch);
   }
 
   listActiveSessions(): Promise<ActiveSession[]> {

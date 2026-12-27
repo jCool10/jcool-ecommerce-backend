@@ -5,6 +5,7 @@ import {
   type ActiveSession,
   type PasswordReplacement,
   publishEpochOrRaise,
+  type RedeemPasswordResetInput,
   type RefreshTokenRepositoryPort,
   SESSION_EPOCH_PUBLISHER,
   type SessionEpochPublisherPort,
@@ -41,6 +42,13 @@ export class SessionService {
   async replacePassword(userId: string, replacement: PasswordReplacement): Promise<boolean> {
     const epoch = await this.refreshTokenRepo.revokeAllForUser(userId, replacement);
     await this.publish(userId, epoch);
+    return epoch !== null;
+  }
+
+  /** As {@link replacePassword}, authorised by a reset token spent in the same commit; false when it is not live. */
+  async redeemPasswordReset(input: RedeemPasswordResetInput): Promise<boolean> {
+    const epoch = await this.refreshTokenRepo.redeemPasswordReset(input);
+    await this.publish(input.userId, epoch);
     return epoch !== null;
   }
 

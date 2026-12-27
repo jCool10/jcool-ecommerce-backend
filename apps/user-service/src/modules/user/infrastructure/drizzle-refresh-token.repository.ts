@@ -1,13 +1,15 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lt, or, type SQL, sql } from 'drizzle-orm';
 import { DRIZZLE, type DrizzleDB, type DrizzleTx } from '../../../database';
 import { IdGeneratorService } from '../application/services/id-generator.service';
-import { refreshTokens, users } from './schema/user.schema';
+import { lockUser } from './lock-user';
+import { passwordResetTokens, refreshTokens, users } from './schema/user.schema';
 import type {
   ActiveSession,
   CreateRefreshTokenInput,
   CreateRefreshTokenOutcome,
   PasswordReplacement,
+  RedeemPasswordResetInput,
   RefreshTokenOwner,
   RefreshTokenRepositoryPort,
   RotateOutcome,
@@ -108,13 +110,10 @@ export class DrizzleRefreshTokenRepository implements RefreshTokenRepositoryPort
           .set({ revokedAt: new Date() })
           .where(and(eq(refreshTokens.familyId, record.familyId), isNull(refreshTokens.revokedAt)))
           .returning({ id: refreshTokens.id });
-        return {
-          status: 'reuse',
-          userId: record.userId,
-          familyId: record.familyId,
-          // False when nothing live was found — e.g. a repeat replay of an already-revoked family.
-          replaced: revokedSiblings.length > 0,
-        };
+        // Bumped here because only the replay that finds something live ever bumps: were the revoke to
+        // commit alone, no later replay would, and the thief's access token would live out its TTL.
+        const tokenEpoch = revokedSiblings.length > 0 ? await bumpEpoch(tx, eq(users.id, record.userId)) : null;
+        return { status: 'reuse', userId: record.userId, familyId: record.familyId, tokenEpoch };
       }
 
       if (record.expiresAt.getTime() <= Date.now()) {
@@ -155,31 +154,47 @@ export class DrizzleRefreshTokenRepository implements RefreshTokenRepositoryPort
   }
 
   async revokeAllForUser(userId: string, replacement?: PasswordReplacement): Promise<number | null> {
-    const verifiedPasswordHash = replacement?.verifiedPasswordHash;
     return this.db.transaction(async (tx) => {
       // Waits out any rotation or login insert already in flight, so its token gets revoked too.
       await lockUser(tx, userId);
 
-      const [user] = await tx
-        .update(users)
-        .set({
-          tokenEpoch: sql`${users.tokenEpoch} + 1`,
-          ...(replacement && { passwordHash: replacement.newPasswordHash }),
-        })
+      const epoch = await bumpEpoch(
+        tx,
+        and(eq(users.id, userId), replacement ? eq(users.passwordHash, replacement.verifiedPasswordHash) : undefined),
+        replacement?.newPasswordHash,
+      );
+      if (epoch === null) return null;
+
+      await revokeLiveRefreshTokens(tx, userId);
+      if (replacement) await cancelLiveResetTokens(tx, userId);
+      return epoch;
+    });
+  }
+
+  async redeemPasswordReset(input: RedeemPasswordResetInput): Promise<number | null> {
+    return this.db.transaction(async (tx) => {
+      await lockUser(tx, input.userId);
+
+      // Read again under the lock: the token may have been spent or cancelled since it was looked up.
+      const now = new Date();
+      const [redeemed] = await tx
+        .update(passwordResetTokens)
+        .set({ consumedAt: now })
         .where(
           and(
-            eq(users.id, userId),
-            verifiedPasswordHash === undefined ? undefined : eq(users.passwordHash, verifiedPasswordHash),
+            eq(passwordResetTokens.tokenHash, input.tokenHash),
+            eq(passwordResetTokens.userId, input.userId),
+            isNull(passwordResetTokens.consumedAt),
+            gt(passwordResetTokens.expiresAt, now),
           ),
         )
-        .returning({ tokenEpoch: users.tokenEpoch });
-      if (!user) return null;
+        .returning({ id: passwordResetTokens.id });
+      if (!redeemed) return null;
 
-      await tx
-        .update(refreshTokens)
-        .set({ revokedAt: new Date() })
-        .where(and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt)));
-      return user.tokenEpoch;
+      const epoch = await bumpEpoch(tx, eq(users.id, input.userId), input.newPasswordHash);
+      await revokeLiveRefreshTokens(tx, input.userId);
+      await cancelLiveResetTokens(tx, input.userId);
+      return epoch;
     });
   }
 
@@ -245,10 +260,36 @@ export class DrizzleRefreshTokenRepository implements RefreshTokenRepositoryPort
   }
 }
 
-/**
- * Transaction-scoped exclusive advisory lock on the user id: one refresh-token or credential write per
- * user at a time. Always taken before any row lock, so lock order stays acyclic.
- */
-async function lockUser(tx: DrizzleTx, userId: string): Promise<void> {
-  await tx.execute(sql`select pg_advisory_xact_lock(${userId}::bigint)`);
+/** Rejects every access token minted so far. Null when `guard` matches no user. */
+async function bumpEpoch(tx: DrizzleTx, guard: SQL | undefined, newPasswordHash?: string): Promise<number | null> {
+  const [user] = await tx
+    .update(users)
+    .set({
+      tokenEpoch: sql`${users.tokenEpoch} + 1`,
+      ...(newPasswordHash !== undefined && { passwordHash: newPasswordHash }),
+    })
+    .where(guard)
+    .returning({ tokenEpoch: users.tokenEpoch });
+  return user?.tokenEpoch ?? null;
+}
+
+async function revokeLiveRefreshTokens(tx: DrizzleTx, userId: string): Promise<void> {
+  await tx
+    .update(refreshTokens)
+    .set({ revokedAt: new Date() })
+    .where(and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt)));
+}
+
+async function cancelLiveResetTokens(tx: DrizzleTx, userId: string): Promise<void> {
+  const now = new Date();
+  await tx
+    .update(passwordResetTokens)
+    .set({ consumedAt: now })
+    .where(
+      and(
+        eq(passwordResetTokens.userId, userId),
+        isNull(passwordResetTokens.consumedAt),
+        gt(passwordResetTokens.expiresAt, now),
+      ),
+    );
 }

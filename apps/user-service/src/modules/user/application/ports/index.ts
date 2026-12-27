@@ -1,4 +1,4 @@
-export { SESSION_EPOCH, type SessionEpochPort, TOKEN_DENYLIST, type TokenDenylistPort } from '@jcool/auth-verifier';
+export { SESSION_EPOCH, type SessionEpochReader, TOKEN_DENYLIST, type TokenDenylistPort } from '@jcool/auth-verifier';
 export * from './access-token-reader.port';
 export * from './access-token-signer.port';
 export * from './auth-audit.port';

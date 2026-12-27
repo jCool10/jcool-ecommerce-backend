@@ -5,7 +5,7 @@ import type {
   PasswordResetTokenRepositoryPort,
 } from '../application/ports';
 
-/** Both single-use token ports share one shape, so one fake serves email verification and password reset. */
+/** The two single-use token ports share most of their shape, so one fake serves both. */
 export class FakeSingleUseTokenRepository
   implements EmailVerificationTokenRepositoryPort, PasswordResetTokenRepositoryPort
 {
@@ -14,6 +14,8 @@ export class FakeSingleUseTokenRepository
   readonly superseded: Array<{ userId: string; keptHash: string; afterCreates: number }> = [];
   consumeResult: ConsumeEmailVerificationOutcome = { status: 'invalid' };
   consumedHash?: string;
+  redeemableBy: string | null = null;
+  lookedUpHash?: string;
   createError?: Error;
 
   create(input: CreateEmailVerificationTokenInput): Promise<void> {
@@ -25,6 +27,11 @@ export class FakeSingleUseTokenRepository
   consume(tokenHash: string): Promise<ConsumeEmailVerificationOutcome> {
     this.consumedHash = tokenHash;
     return Promise.resolve(this.consumeResult);
+  }
+
+  findRedeemable(tokenHash: string): Promise<string | null> {
+    this.lookedUpHash = tokenHash;
+    return Promise.resolve(this.redeemableBy);
   }
 
   invalidateOthersForUser(userId: string, keptHash: string): Promise<void> {

@@ -2,8 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   SESSION_EPOCH,
   SESSION_EPOCH_PUBLISHER,
-  type SessionEpochPort,
   type SessionEpochPublisherPort,
+  type SessionEpochReader,
 } from '../ports';
 
 /**
@@ -13,7 +13,7 @@ import {
 @Injectable()
 export class FillSessionEpochUseCase {
   constructor(
-    @Inject(SESSION_EPOCH) private readonly sessionEpoch: SessionEpochPort,
+    @Inject(SESSION_EPOCH) private readonly sessionEpoch: SessionEpochReader,
     @Inject(SESSION_EPOCH_PUBLISHER) private readonly sessionEpochPublisher: SessionEpochPublisherPort,
   ) {}
 

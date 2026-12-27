@@ -4,12 +4,8 @@ import type { Pool } from 'pg';
 import request from 'supertest';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { RedisService } from '@jcool/platform/redis';
-import {
-  SESSION_EPOCH,
-  SESSION_EPOCH_PUBLISHER,
-  type SessionEpochPort,
-  type SessionEpochPublisherPort,
-} from '../../src/modules/user/application/ports';
+import { SESSION_EPOCH_PUBLISHER, type SessionEpochPublisherPort } from '../../src/modules/user/application/ports';
+import { SessionService } from '../../src/modules/user/application/services/session.service';
 import { RedisSessionEpochPublisher } from '../../src/modules/user/infrastructure/redis-session-epoch.publisher';
 import { authHeader } from '../setup/auth.helper';
 import { E2E_INTERNAL_API_TOKEN } from '../setup/e2e-env';
@@ -61,7 +57,7 @@ describe('Session epoch fill racing bumps (integration)', () => {
   let app: INestApplication;
   let pool: Pool;
   let publisher: ReorderingPublisher;
-  let epochs: SessionEpochPort;
+  let sessions: SessionService;
 
   beforeAll(async () => {
     ({ app, pool } = await createTestAppWithPool({}, [
@@ -72,7 +68,7 @@ describe('Session epoch fill racing bumps (integration)', () => {
       },
     ]));
     publisher = app.get<ReorderingPublisher>(SESSION_EPOCH_PUBLISHER);
-    epochs = app.get<SessionEpochPort>(SESSION_EPOCH);
+    sessions = app.get(SessionService);
   });
   closeAppAfterAll(() => app);
   resetDatabaseBeforeEach(() => pool);
@@ -93,7 +89,7 @@ describe('Session epoch fill racing bumps (integration)', () => {
 
     const stale = fill(user.id);
     await held.arrived;
-    await epochs.bump(user.id);
+    await sessions.revokeAll(user.id);
     expect(await publishedEpoch(app, user.id)).toBe(1);
 
     held.release();
@@ -114,7 +110,7 @@ describe('Session epoch fill racing bumps (integration)', () => {
       const ops: Promise<unknown>[] = [];
       for (let i = 0; i < FILLS; i++) {
         ops.push(fill(user.id).then((res) => expect(res.status).toBe(200)));
-        if (i % (FILLS / BUMPS) === 0) ops.push(epochs.bump(user.id));
+        if (i % (FILLS / BUMPS) === 0) ops.push(sessions.revokeAll(user.id));
       }
       await Promise.all(ops);
 

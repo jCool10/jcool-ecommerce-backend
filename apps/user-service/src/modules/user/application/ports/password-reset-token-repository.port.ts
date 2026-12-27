@@ -7,13 +7,11 @@ export interface CreatePasswordResetTokenInput {
   expiresAt: Date;
 }
 
-export type ConsumePasswordResetOutcome = { status: 'consumed'; userId: string } | { status: 'invalid' };
-
 export interface PasswordResetTokenRepositoryPort {
   create(input: CreatePasswordResetTokenInput): Promise<void>;
 
-  /** One conditional UPDATE, so concurrent submits can't both consume the token. */
-  consume(tokenHash: string): Promise<ConsumePasswordResetOutcome>;
+  /** The owner of a live token, else null. An unlocked read: redeeming checks the token again. */
+  findRedeemable(tokenHash: string): Promise<string | null>;
 
   /** Called once a fresh token is stored, so a failed issue leaves the previous one live. */
   invalidateOthersForUser(userId: string, keptTokenHash: string): Promise<void>;

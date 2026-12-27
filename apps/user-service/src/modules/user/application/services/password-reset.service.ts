@@ -14,6 +14,8 @@ import {
 } from '../ports';
 import { SessionService } from './session.service';
 
+const INVALID_RESET_TOKEN = 'Invalid or expired password-reset token';
+
 export interface ResetRecipient {
   id: string;
   email: string;
@@ -58,18 +60,19 @@ export class PasswordResetService {
     });
   }
 
-  /** One generic 400 covers invalid, expired and already-used tokens alike. */
+  /** One generic 400 covers invalid, expired, cancelled and already-used tokens alike. */
   async reset(rawToken: string, newPassword: string): Promise<{ userId: string }> {
-    const outcome = await this.passwordResetTokenRepo.consume(sha256Hex(rawToken));
-    if (outcome.status === 'invalid') {
-      throw new BadRequestException('Invalid or expired password-reset token');
-    }
+    const tokenHash = sha256Hex(rawToken);
+    // Looked up first so a bad token never costs a password hash, which is slow by design.
+    const userId = await this.passwordResetTokenRepo.findRedeemable(tokenHash);
+    if (userId === null) throw new BadRequestException(INVALID_RESET_TOKEN);
 
-    const passwordHash = await this.passwordHasher.hash(newPassword);
+    const newPasswordHash = await this.passwordHasher.hash(newPassword);
     // A reset is a compromise response, so every session goes, including one a login holding the old
     // password is storing right now.
-    await this.sessionService.replacePassword(outcome.userId, { newPasswordHash: passwordHash });
+    const redeemed = await this.sessionService.redeemPasswordReset({ tokenHash, userId, newPasswordHash });
+    if (!redeemed) throw new BadRequestException(INVALID_RESET_TOKEN);
 
-    return { userId: outcome.userId };
+    return { userId };
   }
 }

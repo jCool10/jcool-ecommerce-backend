@@ -20,6 +20,7 @@ describe('PasswordResetService', () => {
 
   let log: string[];
   let tokens: FakeSingleUseTokenRepository;
+  let hasher: PlainPasswordHasher;
   let refreshTokens: FakeRefreshTokenRepository;
   let publisher: FakeSessionEpochPublisher;
   let mailer: RecordingMailer;
@@ -29,13 +30,14 @@ describe('PasswordResetService', () => {
   beforeEach(() => {
     log = [];
     tokens = new FakeSingleUseTokenRepository();
+    hasher = new PlainPasswordHasher();
     refreshTokens = new FakeRefreshTokenRepository(log);
     publisher = new FakeSessionEpochPublisher(log);
     mailer = new RecordingMailer();
     audit = new RecordingAuthAudit();
     service = new PasswordResetService(
       tokens,
-      new PlainPasswordHasher(),
+      hasher,
       new SessionService(refreshTokens, publisher),
       mailer,
       audit,
@@ -71,22 +73,39 @@ describe('PasswordResetService', () => {
   });
 
   describe('reset', () => {
-    it('consumes the token, stores the new hash in the write that revokes every session, then publishes', async () => {
-      tokens.consumeResult = { status: 'consumed', userId: 'u7' };
+    it('spends the token and stores the new hash in one write, then publishes', async () => {
+      tokens.redeemableBy = 'u7';
 
       await expect(service.reset('raw-token', 'new-password')).resolves.toEqual({ userId: 'u7' });
 
-      expect(tokens.consumedHash).toBe(sha256Hex('raw-token'));
-      expect(refreshTokens.revokedAll).toEqual([{ userId: 'u7', newPasswordHash: 'hashed:new-password' }]);
+      const tokenHash = sha256Hex('raw-token');
+      expect(tokens.lookedUpHash).toBe(tokenHash);
+      expect(refreshTokens.redemptions).toEqual([{ tokenHash, userId: 'u7', newPasswordHash: 'hashed:new-password' }]);
       expect(publisher.published.get('u7')).toBe(1);
-      expect(log).toEqual(['revokeAllForUser', 'publish']);
+      expect(log).toEqual(['redeemPasswordReset', 'publish']);
     });
 
-    it('answers 400 and changes nothing for a token it cannot consume', async () => {
-      tokens.consumeResult = { status: 'invalid' };
+    it('answers 400 for a token that is not live, before hashing anything', async () => {
+      tokens.redeemableBy = null;
 
       await expect(service.reset('bad', 'new-password')).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(hasher.hashCalls).toBe(0);
       expect(log).toEqual([]);
+    });
+
+    it('answers the same 400 when the token is spent between the lookup and the write', async () => {
+      const refusal = (): Promise<unknown> =>
+        service.reset('raw-token', 'new-password').catch((error: unknown) => error);
+      const notLive = await refusal();
+      tokens.redeemableBy = 'u7';
+      refreshTokens.redeemEpoch = null;
+
+      const lostRace = await refusal();
+
+      expect(lostRace).toBeInstanceOf(BadRequestException);
+      expect((lostRace as Error).message).toBe((notLive as Error).message);
+      expect(log).toEqual(['redeemPasswordReset']);
     });
   });
 });

@@ -23,8 +23,15 @@ export type CreateRefreshTokenOutcome =
 
 export interface PasswordReplacement {
   newPasswordHash: string;
-  /** The stored hash the caller verified the current password against; omitted by a reset. */
-  verifiedPasswordHash?: string;
+  /** The stored hash the caller verified the current password against. */
+  verifiedPasswordHash: string;
+}
+
+export interface RedeemPasswordResetInput {
+  tokenHash: string;
+  /** The owner the token was looked up to; one owned by anyone else is not redeemed. */
+  userId: string;
+  newPasswordHash: string;
 }
 
 export interface RefreshTokenOwner {
@@ -50,15 +57,16 @@ export interface RotateRefreshTokenInput {
 /**
  * `rotated` carries the owner's `role`+`tokenEpoch` read in the same transaction, for the successor
  * token; `reuse` means a retired token was replayed and whatever was still live in the family got
- * revoked. `replaced` is true only when that revoke actually caught a live token — the theft signal —
- * so a repeat replay against an already-fully-revoked family reports `false` instead of re-alerting.
+ * revoked. Its `tokenEpoch` is the epoch bumped in that same transaction, still to be published, and
+ * is set only when the revoke actually caught a live token — the theft signal — so a repeat replay
+ * against an already-fully-revoked family reports null instead of re-alerting.
  * `replayed` is a token rotated away within the grace window (two tabs, a retried request): refused,
  * but nothing is revoked, because it is indistinguishable from a client that missed the response.
  */
 export type RotateOutcome =
   | { status: 'rotated'; userId: string; role: Role; tokenEpoch: number }
   | { status: 'invalid' }
-  | { status: 'reuse'; userId: string; familyId: string; replaced: boolean }
+  | { status: 'reuse'; userId: string; familyId: string; tokenEpoch: number | null }
   | { status: 'replayed' };
 
 /** One session as shown to the account owner; `id` is the familyId. */
@@ -80,11 +88,19 @@ export interface RefreshTokenRepositoryPort {
   rotate(input: RotateRefreshTokenInput): Promise<RotateOutcome>;
 
   /**
-   * One transaction under the user lock: bumps `token_epoch`, stores `replacement`'s hash when given,
-   * and revokes every live refresh token. Resolves to the new epoch, still to be published, or null
-   * when nothing was written: the user is gone, or `verifiedPasswordHash` is no longer the stored hash.
+   * One transaction under the user lock: bumps `token_epoch` and revokes every live refresh token.
+   * With a `replacement` it also stores the new hash and cancels the user's live password-reset
+   * tokens. Resolves to the new epoch, still to be published, or null when nothing was written: the
+   * user is gone, or `verifiedPasswordHash` is no longer the stored hash.
    */
   revokeAllForUser(userId: string, replacement?: PasswordReplacement): Promise<number | null>;
+
+  /**
+   * One transaction under the user lock: spends the reset token, then does what a password
+   * replacement in {@link revokeAllForUser} does. Null, with nothing written, when the token is no
+   * longer live.
+   */
+  redeemPasswordReset(input: RedeemPasswordResetInput): Promise<number | null>;
 
   /** Newest first; `currentTokenHash` flags the caller's own. */
   listActiveSessions(userId: string, currentTokenHash: string | null): Promise<ActiveSession[]>;

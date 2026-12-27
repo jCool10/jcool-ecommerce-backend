@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
-import { AccessTokenVerifier, type SessionEpochPort, type TokenDenylistPort } from '@jcool/auth-verifier';
+import { AccessTokenVerifier, type SessionEpochReader, type TokenDenylistPort } from '@jcool/auth-verifier';
 import { Es256AccessTokenSigner } from './es256-access-token.signer';
 import { Es256SigningKeys } from './es256-signing-keys';
 
@@ -87,7 +87,7 @@ describe('Es256AccessTokenSigner', () => {
   });
 
   it('issues what the shared verifier accepts', async () => {
-    const epochs: SessionEpochPort = { current: () => Promise.resolve(2), bump: () => Promise.resolve(3) };
+    const epochs: SessionEpochReader = { current: () => Promise.resolve(2) };
     const denylist: TokenDenylistPort = {
       denylist: () => Promise.resolve(),
       isDenylisted: () => Promise.resolve(false),

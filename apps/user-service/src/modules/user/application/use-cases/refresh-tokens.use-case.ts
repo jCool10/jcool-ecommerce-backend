@@ -5,10 +5,11 @@ import { durationToMs, hashRefreshToken } from '..';
 import {
   AUTH_AUDIT,
   type AuthAuditPort,
+  publishEpochOrRaise,
   REFRESH_TOKEN_REPOSITORY,
   type RefreshTokenRepositoryPort,
-  SESSION_EPOCH,
-  type SessionEpochPort,
+  SESSION_EPOCH_PUBLISHER,
+  type SessionEpochPublisherPort,
 } from '../ports';
 import { type AuthTokens, AuthTokensService, IdGeneratorService } from '../services';
 
@@ -26,7 +27,7 @@ export class RefreshTokensUseCase {
     private readonly idGeneratorService: IdGeneratorService,
     private readonly authTokensService: AuthTokensService,
     @Inject(AUTH_AUDIT) private readonly authAudit: AuthAuditPort,
-    @Inject(SESSION_EPOCH) private readonly sessionEpoch: SessionEpochPort,
+    @Inject(SESSION_EPOCH_PUBLISHER) private readonly sessionEpochPublisher: SessionEpochPublisherPort,
     config: ConfigService,
     private readonly logger: PinoLogger,
   ) {
@@ -62,9 +63,9 @@ export class RefreshTokensUseCase {
     }
 
     if (outcome.status === 'reuse') {
-      // Family already revoked in the transaction; the client always gets a generic 401.
+      // Family already revoked in the transaction; the client gets the same generic 401.
       const session = { userId: outcome.userId, familyId: outcome.familyId };
-      if (outcome.replaced) {
+      if (outcome.tokenEpoch !== null) {
         // A superseded token replayed is the classic stolen-token signature.
         this.authAudit.record({
           event: 'token.reuse_detected',
@@ -74,9 +75,8 @@ export class RefreshTokensUseCase {
           metadata: { familyId: outcome.familyId },
         });
         this.logger.warn(session, 'refresh token reuse detected — session revoked');
-        // `rotate` only revoked refresh rows, so bump the epoch too: otherwise the access token the
-        // thief already rotated out stays alive until its TTL.
-        await this.sessionEpoch.bump(outcome.userId);
+        // Last, so a failed publish cannot cost the audit record or the alert above.
+        await publishEpochOrRaise(this.sessionEpochPublisher, outcome.userId, outcome.tokenEpoch);
       } else {
         // A merely-revoked token replayed (post-logout) is benign — diagnostic only.
         this.logger.debug(session, 'revoked refresh token replayed — session already ended');

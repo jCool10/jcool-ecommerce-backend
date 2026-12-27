@@ -2,27 +2,12 @@ import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, eq, gte, sql } from 'drizzle-orm';
 import { DRIZZLE, type DrizzleDB } from '../../../database';
 import { users } from './schema/user.schema';
-import {
-  type EpochChange,
-  type EpochChangeCursor,
-  publishEpochOrRaise,
-  SESSION_EPOCH_PUBLISHER,
-  type SessionEpochChangesPort,
-  type SessionEpochPort,
-  type SessionEpochPublisherPort,
-} from '../application/ports';
+import type { EpochChange, EpochChangeCursor, SessionEpochChangesPort, SessionEpochReader } from '../application/ports';
 
-/**
- * `bump` is a single atomic `token_epoch + 1`, so concurrent bumps can't lose an increment, and it
- * publishes what it committed. Logout-all and password changes bump inside the refresh-token revoke
- * instead, where the epoch commits with the revoke.
- */
+/** Read-only: every bump commits with the refresh-token revoke it belongs to, in that repository. */
 @Injectable()
-export class DrizzleSessionEpochRepository implements SessionEpochPort, SessionEpochChangesPort {
-  constructor(
-    @Inject(DRIZZLE) private readonly db: DrizzleDB,
-    @Inject(SESSION_EPOCH_PUBLISHER) private readonly sessionEpochPublisher: SessionEpochPublisherPort,
-  ) {}
+export class DrizzleSessionEpochRepository implements SessionEpochReader, SessionEpochChangesPort {
+  constructor(@Inject(DRIZZLE) private readonly db: DrizzleDB) {}
 
   async current(userId: string): Promise<number | null> {
     const [row] = await this.db
@@ -31,19 +16,6 @@ export class DrizzleSessionEpochRepository implements SessionEpochPort, SessionE
       .where(eq(users.id, userId))
       .limit(1);
     return row ? row.tokenEpoch : null;
-  }
-
-  async bump(userId: string): Promise<number> {
-    const [row] = await this.db
-      .update(users)
-      .set({ tokenEpoch: sql`${users.tokenEpoch} + 1` })
-      .where(eq(users.id, userId))
-      .returning({ tokenEpoch: users.tokenEpoch });
-    // A bump for a missing user affects no rows; report epoch 0 (nothing to revoke).
-    if (!row) return 0;
-
-    await publishEpochOrRaise(this.sessionEpochPublisher, userId, row.tokenEpoch);
-    return row.tokenEpoch;
   }
 
   // The cursor stays text: `updated_at` holds microseconds, a Date keeps milliseconds, and a

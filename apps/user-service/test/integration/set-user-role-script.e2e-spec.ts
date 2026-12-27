@@ -6,7 +6,7 @@ import type { Pool } from 'pg';
 import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { authHeader, loginAs } from '../setup/auth.helper';
-import { createTestAdmin } from '../setup/fixtures/user.fixture';
+import { createTestAdmin, createTestUser } from '../setup/fixtures/user.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
 import { RbacProbeController } from '../setup/rbac-probe.controller';
 import { publishedEpoch, storedEpoch } from '../setup/session-epoch.helper';
@@ -59,5 +59,33 @@ describe('set-user-role script (integration, real Postgres + Redis)', () => {
     expect(await storedEpoch(pool, user.id)).toBe(0);
     const { rows } = await pool.query<{ role: string }>('SELECT role FROM users WHERE id = $1', [user.id]);
     expect(rows[0].role).toBe('ADMIN');
+  });
+
+  // Signup takes any address, so an unverified one proves nothing about who holds the account.
+  it('refuses to make an admin of an unverified email, and tells it apart from an unknown one', async () => {
+    const { user } = await createTestUser(app);
+
+    await expect(runScript(user.email, 'ADMIN')).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining('not verified') as string,
+    });
+    await expect(runScript('nobody@test.local', 'ADMIN')).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining('no user') as string,
+    });
+
+    expect(await storedEpoch(pool, user.id)).toBe(0);
+    expect(await publishedEpoch(app, user.id)).toBeNull();
+    const { rows } = await pool.query<{ role: string }>('SELECT role FROM users WHERE id = $1', [user.id]);
+    expect(rows[0].role).toBe('CUSTOMER');
+  });
+
+  it('makes an admin of a verified email', async () => {
+    const { user, password } = await createTestUser(app, { emailVerified: true });
+
+    await runScript(user.email, 'ADMIN');
+
+    const session = await loginAs(app, { email: user.email, password });
+    await request(app.getHttpServer()).post('/admin-probe').set(authHeader(session.accessToken)).expect(204);
   });
 });

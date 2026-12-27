@@ -7,8 +7,8 @@ import { hashRefreshToken } from '..';
 import { EchoAccessTokenSigner, claimsOf } from '../../testing/access-token-signer.double';
 import { RecordingAuthAudit } from '../../testing/recording-auth-audit.double';
 import { FakeRefreshTokenRepository } from '../../testing/refresh-token-repository.double';
-import { FakeSessionEpoch } from '../../testing/session-epoch.double';
-import type { IdGeneratorPort } from '../ports';
+import { FakeSessionEpochPublisher } from '../../testing/session-epoch.double';
+import { type IdGeneratorPort, type RotateOutcome, SessionEpochNotPublishedError } from '../ports';
 import { AuthTokensService, IdGeneratorService } from '../services';
 import { RefreshTokensUseCase } from './refresh-tokens.use-case';
 
@@ -20,7 +20,7 @@ describe('RefreshTokensUseCase', () => {
   let refreshTokens: FakeRefreshTokenRepository;
   let signer: EchoAccessTokenSigner;
   let audit: RecordingAuthAudit;
-  let epochs: FakeSessionEpoch;
+  let publisher: FakeSessionEpochPublisher;
   let warn: Mock;
   let useCase: RefreshTokensUseCase;
 
@@ -42,7 +42,7 @@ describe('RefreshTokensUseCase', () => {
     refreshTokens.owner = { userId: OWNER, familyId: 'fam1', rotatable: true };
     signer = new EchoAccessTokenSigner();
     audit = new RecordingAuthAudit();
-    epochs = new FakeSessionEpoch();
+    publisher = new FakeSessionEpochPublisher(log);
     warn = vi.fn();
     const idGeneratorService = new IdGeneratorService(ids);
     useCase = new RefreshTokensUseCase(
@@ -55,7 +55,7 @@ describe('RefreshTokensUseCase', () => {
         idGeneratorService,
       ),
       audit,
-      epochs,
+      publisher,
       fakeConfigService({ 'auth.refreshReuseGrace': '20s' }),
       fakePinoLogger({ warn }),
     );
@@ -95,14 +95,14 @@ describe('RefreshTokensUseCase', () => {
     expect(log).toEqual(['findOwner']);
   });
 
-  it('treats a replayed superseded token as theft and bumps the epoch', async () => {
+  it('treats a replayed superseded token as theft and publishes the epoch the revoke bumped', async () => {
     refreshTokens.owner = { userId: OWNER, familyId: 'fam1', rotatable: false };
-    refreshTokens.outcome = { status: 'reuse', userId: OWNER, familyId: 'fam1', replaced: true };
+    refreshTokens.outcome = { status: 'reuse', userId: OWNER, familyId: 'fam1', tokenEpoch: 4 };
 
     expect(await refused()).toBeInstanceOf(UnauthorizedException);
 
     // A retired token never waits on the id service.
-    expect(log).toEqual(['findOwner', 'rotate']);
+    expect(log).toEqual(['findOwner', 'rotate', 'publish']);
     expect(refreshTokens.rotations[0].successorId).toBeNull();
     expect(audit.records).toEqual([
       {
@@ -113,46 +113,67 @@ describe('RefreshTokensUseCase', () => {
         metadata: { familyId: 'fam1' },
       },
     ]);
-    // `rotate` only revokes refresh rows; the bump kills the access token the thief already holds.
-    expect(epochs.epochs.get(OWNER)).toBe(1);
+    // Revoking refresh rows is not enough; the epoch kills the access token the thief already holds.
+    expect(publisher.published.get(OWNER)).toBe(4);
     // The alert must carry the user and family as fields to be actionable.
     expect(warn).toHaveBeenCalledExactlyOnceWith({ userId: OWNER, familyId: 'fam1' }, expect.any(String));
     expect(signer.signed).toHaveLength(0);
   });
 
+  it('records and logs a theft before raising a failed publish', async () => {
+    refreshTokens.owner = { userId: OWNER, familyId: 'fam1', rotatable: false };
+    refreshTokens.outcome = { status: 'reuse', userId: OWNER, familyId: 'fam1', tokenEpoch: 4 };
+    publisher.failFor.add(OWNER);
+
+    expect(await refused()).toBeInstanceOf(SessionEpochNotPublishedError);
+
+    expect(audit.records).toHaveLength(1);
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
   it('ends a replay of a merely revoked token with 401 and no theft response', async () => {
     refreshTokens.owner = { userId: OWNER, familyId: 'fam1', rotatable: false };
-    refreshTokens.outcome = { status: 'reuse', userId: OWNER, familyId: 'fam1', replaced: false };
+    refreshTokens.outcome = { status: 'reuse', userId: OWNER, familyId: 'fam1', tokenEpoch: null };
 
     expect(await refused()).toBeInstanceOf(UnauthorizedException);
 
-    // No bump, so the user's other live sessions stay signed in.
-    expect(epochs.epochs.has(OWNER)).toBe(false);
+    expect(publisher.published.has(OWNER)).toBe(false);
     expect(audit.records).toHaveLength(0);
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it('refuses a token replayed within the grace window without revoking, bumping or alerting', async () => {
+  it('refuses a token replayed within the grace window without publishing or alerting', async () => {
     refreshTokens.owner = { userId: OWNER, familyId: 'fam1', rotatable: false };
     refreshTokens.outcome = { status: 'replayed' };
 
     expect(await refused()).toBeInstanceOf(UnauthorizedException);
 
-    expect(epochs.epochs.has(OWNER)).toBe(false);
+    expect(publisher.published.has(OWNER)).toBe(false);
     expect(audit.records).toHaveLength(0);
     expect(warn).not.toHaveBeenCalled();
     expect(signer.signed).toHaveLength(0);
     expect(refreshTokens.rotations[0].successorId).toBeNull();
   });
 
-  it('refuses an invalid token and a reused one with the same 401 message', async () => {
-    refreshTokens.outcome = { status: 'invalid' };
-    const invalid = await refused();
-    refreshTokens.outcome = { status: 'reuse', userId: OWNER, familyId: 'fam1', replaced: true };
-    const reuse = await refused();
+  it('refuses every unusable token with the same 401 message', async () => {
+    const reuse = { status: 'reuse', userId: OWNER, familyId: 'fam1' } as const;
+    const outcomes: RotateOutcome[] = [
+      { status: 'invalid' },
+      { status: 'replayed' },
+      { ...reuse, tokenEpoch: 4 },
+      { ...reuse, tokenEpoch: null },
+    ];
 
-    expect(invalid).toBeInstanceOf(UnauthorizedException);
-    expect((invalid as Error).message).toBe((reuse as Error).message);
+    const refusals: unknown[] = [];
+    for (const outcome of outcomes) {
+      refreshTokens.outcome = outcome;
+      refusals.push(await refused());
+    }
+    refreshTokens.owner = null;
+    refusals.push(await refused());
+
+    for (const refusal of refusals) expect(refusal).toBeInstanceOf(UnauthorizedException);
+    expect(new Set(refusals.map((refusal) => (refusal as Error).message)).size).toBe(1);
     expect(signer.signed).toHaveLength(0);
   });
 });
