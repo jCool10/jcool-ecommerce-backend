@@ -1,8 +1,12 @@
 import type { FactoryProvider } from '@nestjs/common';
-import type { Pool } from 'pg';
+import { sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import type { Pool, PoolClient } from 'pg';
 import { register } from 'prom-client';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { type FakePostgresServer, startFakePostgresServer } from '../testing/fake-postgres-server';
 import { DrizzleModule } from './drizzle.module';
+import { PG_POOL } from './drizzle.tokens';
 import { DB_POOL_CONNECTIONS, POOL_METRIC_PROVIDERS } from './pool-metrics';
 
 for (const provider of POOL_METRIC_PROVIDERS as FactoryProvider[]) {
@@ -35,5 +39,62 @@ describe('DrizzleModule pool metrics lifecycle', () => {
     await module.onApplicationShutdown();
     expect(pool.end).toHaveBeenCalledOnce();
     expect(totalWhenEnding).toBeUndefined();
+  });
+});
+
+describe('DrizzleModule when Postgres drops a checked-out connection', () => {
+  let server: FakePostgresServer;
+  let pool: Pool;
+  const logger = { setContext: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    server = await startFakePostgresServer({ unanswered: /never_answered/ });
+    const settings: Record<string, unknown> = { 'database.url': server.connectionString, 'database.poolMax': 1 };
+    const config = { get: (key: string) => settings[key], getOrThrow: (key: string) => settings[key] };
+    const provider = DrizzleModule.forRoot({ schema: {} }).providers?.find(
+      (candidate): candidate is FactoryProvider<Pool> => 'provide' in candidate && candidate.provide === PG_POOL,
+    );
+    pool = provider?.useFactory(config, logger) as Pool;
+  });
+
+  afterEach(async () => {
+    await pool.end();
+    await server.close();
+  });
+
+  async function expectRecovery(): Promise<void> {
+    expect(logger.warn).toHaveBeenCalledOnce();
+    expect(logger.error).not.toHaveBeenCalled();
+
+    await drizzle(pool).execute(sql`select 1`);
+    expect(server.connectionCount()).toBe(2);
+  }
+
+  it('rejects a transaction that was idle between statements and reconnects', async () => {
+    const disconnected = new Promise<void>((resolve) => {
+      pool.once('connect', (client: PoolClient) => client.once('end', resolve));
+    });
+    const transaction = drizzle(pool).transaction(async (tx) => {
+      server.dropConnections();
+      await disconnected;
+      await tx.execute(sql`select 1`);
+    });
+
+    await expect(transaction).rejects.toThrow();
+    await expectRecovery();
+  });
+
+  it('rejects a transaction whose statement was running and reconnects', async () => {
+    const transaction = drizzle(pool).transaction(async (tx) => {
+      // Drizzle sends a query only once something awaits it.
+      const running = tx.execute(sql`select never_answered()`).then((result) => result);
+      await vi.waitFor(() => expect(server.queries).toContain('select never_answered()'));
+      server.dropConnections();
+      await running;
+    });
+
+    await expect(transaction).rejects.toThrow();
+    await expectRecovery();
   });
 });

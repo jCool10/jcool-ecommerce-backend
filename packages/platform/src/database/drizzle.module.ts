@@ -38,6 +38,13 @@ export class DrizzleModule implements OnModuleInit, OnApplicationShutdown {
             pool.on('error', (err: Error) => {
               logger.error({ err: toError(err) }, 'unexpected idle pg client error');
             });
+            // The pool stops listening to a client while it is checked out. Only a warning: the
+            // caller's own query rejects and is reported there.
+            pool.on('connect', (client) => {
+              client.on('error', (err: Error) => {
+                logger.warn({ err: toError(err) }, 'pg client connection lost');
+              });
+            });
             return pool;
           },
         },

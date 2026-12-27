@@ -364,3 +364,54 @@ tests:
       - eval_time: 9m
         alertname: DeadLetterQueued
         exp_alerts: []
+
+  - name: a dead letter whose series is born at one pages
+    interval: 15s
+    input_series:
+      - series: 'messaging_dlq_total{job="jcool-order", instance="order-service:3000", event_type="order.expired", reason="attempts_exhausted"}'
+        values: '_x8 1+0x60'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: DeadLetterQueued
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: DeadLetterQueued
+        exp_alerts:
+          - exp_labels:
+              job: jcool-order
+              instance: order-service:3000
+              event_type: order.expired
+              reason: attempts_exhausted
+              severity: page
+            exp_annotations:
+              summary: 'Message moved to the dead-letter queue'
+              description: 'jcool-order parked an order.expired after exhausting retries or a permanent failure. Inspect it with that service''s replay (RUNBOOK → Dead-letter queues: `pnpm queue:replay-dlq:order` for jcool-order, `pnpm queue:replay-dlq` for jcool-api), deploy the fix, then replay.'
+      - eval_time: 9m
+        alertname: DeadLetterQueued
+        exp_alerts: []
+
+  # The counter returns at the value it had before the restart, so increase() sees no reset either.
+  - name: a dead letter after a restart pages even at the value the counter had before
+    interval: 15s
+    input_series:
+      - series: 'messaging_dlq_total{job="jcool-order", instance="order-service:3000", event_type="order.expired", reason="attempts_exhausted"}'
+        values: '1+0x8 _x40 1+0x60'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: DeadLetterQueued
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: DeadLetterQueued
+        exp_alerts:
+          - exp_labels:
+              job: jcool-order
+              instance: order-service:3000
+              event_type: order.expired
+              reason: attempts_exhausted
+              severity: page
+            exp_annotations:
+              summary: 'Message moved to the dead-letter queue'
+              description: 'jcool-order parked an order.expired after exhausting retries or a permanent failure. Inspect it with that service''s replay (RUNBOOK → Dead-letter queues: `pnpm queue:replay-dlq:order` for jcool-order, `pnpm queue:replay-dlq` for jcool-api), deploy the fix, then replay.'
+      - eval_time: 19m
+        alertname: DeadLetterQueued
+        exp_alerts: []

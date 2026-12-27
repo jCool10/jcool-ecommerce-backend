@@ -160,9 +160,15 @@ groups:
           summary: 'Outbox backlog above 100 rows'
           description: 'Sustained backlog — read against outbox_oldest_age_seconds to tell a burst from a stall.'
       # A dead-lettered message has already spent its whole retry budget; nothing will pick it up
-      # again without a human. No `for`: one message is the incident.
+      # again without a human. No `for`: one message is the incident. The counter is born at its first
+      # dead letter, already at 1; the `unless … offset` arm catches that one (see LokiDiscardingLines).
       - alert: DeadLetterQueued
-        expr: increase(messaging_dlq_total[5m]) > 0
+        expr: |
+          (
+            (messaging_dlq_total unless messaging_dlq_total offset 5m)
+            or
+            increase(messaging_dlq_total[5m])
+          ) > 0
         labels:
           severity: page
         annotations:
