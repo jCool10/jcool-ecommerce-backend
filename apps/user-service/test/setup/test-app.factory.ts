@@ -21,6 +21,8 @@ export interface TestAppOptions {
   controllers?: Type[];
   /** Keep the shipped id-service adapter instead of minting in process. */
   realIdService?: boolean;
+  /** Return the app without waiting for a Redis the test keeps away. */
+  redisUnreachable?: boolean;
 }
 
 // Shared by every app in this worker: a second generator on the same node id replays the sequence,
@@ -79,7 +81,7 @@ export async function createTestApp(
       await app.init();
       // A real port: supertest's per-request ephemeral listeners race under concurrent requests.
       await app.listen(0);
-      await waitForRedisReady(app.get(RedisService).getClient());
+      if (!options.redisUnreachable) await waitForRedisReady(app.get(RedisService).getClient());
       return app;
     } catch (error) {
       await app.close().catch((closeError: unknown) => {

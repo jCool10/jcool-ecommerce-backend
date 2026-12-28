@@ -80,7 +80,7 @@ tests:
               severity: page
             exp_annotations:
               summary: 'Redis redis is above 80% of maxmemory'
-              description: 'Redis redis holds 90% of its maxmemory. It runs noeviction, so once full it refuses every write: the throttler answers 500, no job can be queued and no logout can be recorded. RUNBOOK → Datastores → RedisMemoryHigh.'
+              description: 'Redis redis holds 90% of its maxmemory. It runs noeviction, so once full it refuses every write: rate limits are counted per process, no job can be queued and no logout can be recorded. RUNBOOK → Datastores → RedisMemoryHigh.'
       - eval_time: 20m
         alertname: RedisMemoryHigh
         exp_alerts: []

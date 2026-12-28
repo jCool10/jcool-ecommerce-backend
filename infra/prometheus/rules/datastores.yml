@@ -27,7 +27,7 @@ groups:
           severity: page
         annotations:
           summary: 'Redis {{ $labels.instance }} is above 80% of maxmemory'
-          description: 'Redis {{ $labels.instance }} holds {{ $value | humanizePercentage }} of its maxmemory. It runs noeviction, so once full it refuses every write: the throttler answers 500, no job can be queued and no logout can be recorded. RUNBOOK → Datastores → RedisMemoryHigh.'
+          description: 'Redis {{ $labels.instance }} holds {{ $value | humanizePercentage }} of its maxmemory. It runs noeviction, so once full it refuses every write: rate limits are counted per process, no job can be queued and no logout can be recorded. RUNBOOK → Datastores → RedisMemoryHigh.'
 
       - alert: RedisMaxmemoryUnset
         expr: redis_memory_max_bytes{job="redis"} == 0

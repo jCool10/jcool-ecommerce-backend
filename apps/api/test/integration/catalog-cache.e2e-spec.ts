@@ -2,12 +2,12 @@ import type { INestApplication } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import type { Pool } from 'pg';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DRIZZLE, type DrizzleDB } from '../../src/shared/infrastructure/database/drizzle.tokens';
 import * as schema from '../../src/shared/infrastructure/database/schema';
 import { authHeader } from '../setup/bearer.helper';
 import { createTestProduct } from '../setup/fixtures/catalog.fixture';
-import { createTestAdminPrincipal } from '../setup/fixtures/principal.fixture';
+import { createTestAdminPrincipal, createTestPrincipal } from '../setup/fixtures/principal.fixture';
 import { createTestAppWithPool } from '../setup/harness';
 import { E2E_METRICS_TOKEN, metricsAuthHeader } from '../setup/metrics.helper';
 import { withRedisDown } from '../setup/redis-outage';
@@ -244,18 +244,45 @@ describe('Catalog cache-aside (integration, real Postgres + Redis)', () => {
       expect(await readCacheCounter(app, 'error')).toBeGreaterThan(0);
     });
 
-    // The throttler's Redis storage runs before the cache and has no fall-through of its own.
-    it('still answers 500 when the rate-limit guard is enabled', async () => {
-      const { slug } = await createTestProduct(app);
-
-      process.env.THROTTLE_ENABLED = 'true';
-      try {
-        await withRedisDown(app, async () => {
-          await request(app.getHttpServer()).get(`/products/${slug}`).expect(500);
-        });
-      } finally {
+    describe('with the rate-limit guard enabled', () => {
+      beforeEach(() => {
+        process.env.THROTTLE_ENABLED = 'true';
+      });
+      afterEach(() => {
         process.env.THROTTLE_ENABLED = 'false';
-      }
+      });
+
+      it('still serves the catalog', async () => {
+        const { slug } = await createTestProduct(app);
+
+        await withRedisDown(app, async () => {
+          await request(app.getHttpServer()).get(`/products/${slug}`).expect(200);
+        });
+      });
+
+      // The global floor is 100 requests per minute and address, counted in process meanwhile.
+      it('still limits a public route', async () => {
+        await withRedisDown(app, async () => {
+          for (let attempt = 0; attempt < 100; attempt++) {
+            await request(app.getHttpServer()).get('/products').expect(200);
+          }
+
+          const limited = await request(app.getHttpServer()).get('/products').expect(429);
+          expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+        });
+      });
+
+      // Revocation lives in Redis: unread, a revoked token must not pass for a valid one.
+      it('still refuses a route that needs a token', async () => {
+        const { accessToken } = await createTestPrincipal(app);
+        await request(app.getHttpServer()).get('/cart').set(authHeader(accessToken)).expect(200);
+
+        await withRedisDown(app, async () => {
+          const res = await request(app.getHttpServer()).get('/cart').set(authHeader(accessToken));
+
+          expect(res.status).toBeGreaterThanOrEqual(400);
+        });
+      });
     });
   });
 });

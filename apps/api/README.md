@@ -48,7 +48,7 @@ The cart is scratch space, not a transaction: prices are never snapshotted, and 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
 | `POST` | `/admin/media/uploads` · `…/:assetId/complete` | `ADMIN` | Reserve an asset and return a presigned `PUT` plus the exact headers · confirm the bytes landed (`204`) |
-| `GET` | `/health/live` · `/health/ready` | Public | Liveness · readiness (`503` if Postgres or Redis is unreachable, **or** while draining after `SIGTERM`). Never rate-limited, so a Redis outage is reported rather than masked |
+| `GET` | `/health/live` · `/health/ready` | Public | Liveness · readiness (`503` if Postgres or Redis is unreachable, if Redis has not passed its [durability check](../../RUNBOOK.md#redis-durability), **or** while draining after `SIGTERM`). Never rate-limited; callers within one second share one check of the dependencies |
 | `GET` | `/metrics` | `METRICS_TOKEN` | Prometheus text format |
 
 A rejected `complete` leaves the asset `PENDING` on purpose — the sweep already reclaims exactly that, and a second cleanup path is a second thing to get wrong. A v4 presigned signature pins `Content-Type` (the bucket refuses any other with `403` before a byte is stored) but cannot express a size *ceiling*, so `MEDIA_MAX_BYTES` is checked by `HEAD` at `complete`.

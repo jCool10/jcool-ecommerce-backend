@@ -53,6 +53,7 @@ Conventions used below:
       - [RedisMemoryHigh](#redismemoryhigh)
       - [RedisMaxmemoryUnset](#redismaxmemoryunset)
       - [RedisDown](#redisdown)
+      - [RateLimitDegraded](#ratelimitdegraded)
       - [RedisRejectedConnections](#redisrejectedconnections)
       - [PostgresDown](#postgresdown)
       - [PostgresConnectionsNearMax](#postgresconnectionsnearmax)
@@ -877,7 +878,7 @@ The rules are in `infra/prometheus/rules/datastores.yml`, with their tests in `i
 
 #### RedisMemoryHigh
 
-Redis has held more than 80% of `maxmemory` for 5 minutes. It runs `noeviction` ([Redis durability](#redis-durability)), so at 100% it refuses every write: the throttler answers 500 on every request, the outbox relays cannot enqueue, and a logout cannot be recorded. Find what holds the memory:
+Redis has held more than 80% of `maxmemory` for 5 minutes. It runs `noeviction` ([Redis durability](#redis-durability)), so at 100% it refuses every write: the outbox relays cannot enqueue, a logout cannot be recorded, and rate limits are counted per process ([RateLimitDegraded](#ratelimitdegraded)). `/health/ready` stays `200`, because it only reads and taking every replica out would help nobody, so this alert is the signal. Find what holds the memory:
 
 ```sh
 INFO memory        # used_memory_human, maxmemory_human, mem_fragmentation_ratio
@@ -894,7 +895,7 @@ INFO keyspace
 
 #### RedisDown
 
-`redis_up` has been 0 for a minute, or the scrape through a running exporter timed out. Every service's `/health/ready` checks Redis and answers 503; the BullMQ workers and the outbox relays stop; and every authenticated request fails, since each one reads the token denylist and the session epoch from it. Read why from the target page (`lastError`) and from Redis itself:
+`redis_up` has been 0 for a minute, or the scrape through a running exporter timed out. Every service's `/health/ready` checks Redis and answers 503; the BullMQ workers and the outbox relays stop; and every authenticated request fails, since each one reads the token denylist and the session epoch from it. Public routes keep serving: the catalog reads Postgres and rate limits are counted per process ([RateLimitDegraded](#ratelimitdegraded)). Read why from the target page (`lastError`) and from Redis itself:
 
 ```bash
 # local
@@ -902,7 +903,18 @@ docker compose ps redis
 docker compose logs --tail 50 redis
 ```
 
-A Redis that restarted reloads its AOF before it answers, so a large AOF makes the gap longer; the services reconnect on their own.
+A Redis that restarted reloads its AOF before it answers, so a large AOF makes the gap longer; the services reconnect on their own. A service that restarts during the outage waits 10 seconds for Redis, then boots with `/health/ready` at `503`, and turns ready by itself once Redis is back and passes the [durability check](#redis-durability).
+
+#### RateLimitDegraded
+
+For 2 minutes the `throttler_redis` breaker of the service named by `job` has been open: its rate limiter gets no answer from Redis within 250 ms, or an error, and counts in process instead. Limits still hold, but per replica and from zero, so a client gets up to the limit times the replica count, and someone guessing passwords gets that many more tries. With `RedisDown` or `RedisMemoryHigh` firing too, fix that one. Alone, it means Redis answers the exporter but not this service: look for a slow Redis or a network fault between the two.
+
+```sh
+SLOWLOG GET 10     # one long command holds up all the others
+INFO clients
+```
+
+The limiter tries Redis again every `BREAKER_RESET_TIMEOUT_MS` (10s) and goes back to it on the first answer. With `BREAKER_ENABLED=false` it still falls back, but waits up to a second per tier on a hung Redis, and this alert never fires.
 
 #### RedisRejectedConnections
 
@@ -2157,7 +2169,9 @@ The user-service writes `auth:epoch:{userId}` and `auth:denylist:{jti}` to the s
 Redis cannot hold auth state: maxmemory-policy is allkeys-lru, not noeviction; appendonly is off. See RUNBOOK.md, "Redis durability".
 ```
 
-An evicted denylist entry revives a logged-out token, and an evicted epoch lets a revoked session back in. The boot reads both settings from `INFO`, since managed Redis often disables `CONFIG`. Check the instance the same way after any Redis plan or provider change:
+A Redis that cannot be reached at boot, or that comes back after an outage, is checked when it connects. Until it passes, `/health/ready` answers `503` naming `redis-durability`; the log carries the line above when the settings are the reason, and fixing them live turns the service ready without a restart.
+
+An evicted denylist entry revives a logged-out token, and an evicted epoch lets a revoked session back in. The check reads both settings from `INFO`, since managed Redis often disables `CONFIG`. Check the instance the same way after any Redis plan or provider change:
 
 ```bash
 railway connect <redis service>             # opens redis-cli on the production instance
@@ -2173,7 +2187,7 @@ To turn AOF on, do it live first, then make it permanent:
 
 Doing it in this order matters: a Redis that restarts with AOF newly enabled and no AOF file on disk can come up empty instead of loading its RDB snapshot.
 
-`noeviction` means a full Redis refuses writes. The catalog cache already reads through to Postgres when a `SET` fails, but the throttler writes on every request and answers 500 when it cannot. Keep `used_memory` under 80% of `maxmemory`: [RedisMemoryHigh](#redismemoryhigh) fires above it.
+`noeviction` means a full Redis refuses writes. The catalog cache reads through to Postgres when a `SET` fails and the rate limiter counts in process, but queues and logouts have no such fallback. Keep `used_memory` under 80% of `maxmemory`: [RedisMemoryHigh](#redismemoryhigh) fires above it.
 
 Locally, `docker-compose.yml` starts Redis with `--appendonly yes --maxmemory ${REDIS_MAXMEMORY:-512mb} --maxmemory-policy noeviction`. If the `redisdata` volume holds something you want to keep, run `docker exec jcool-redis redis-cli CONFIG SET appendonly yes` before recreating the container.
 

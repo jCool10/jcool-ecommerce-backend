@@ -1,6 +1,6 @@
 import { Inject, Injectable, type OnApplicationShutdown } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ROOT_CONTEXT, context as otelContext, trace } from '@opentelemetry/api';
+import { ROOT_CONTEXT, context as otelContext, trace, type Span } from '@opentelemetry/api';
 import { ClsService } from 'nestjs-cls';
 import { PinoLogger } from 'nestjs-pino';
 import CircuitBreaker from 'opossum';
@@ -36,6 +36,9 @@ export interface BreakerOptions {
    * a mail server against a payment API — where one number is wrong for one of them.
    */
   timeoutMs?: number;
+
+  /** `false` leaves out the span per call, for a breaker that sits in front of every request. */
+  traced?: boolean;
 }
 
 function codeOf(error: unknown): string | undefined {
@@ -53,35 +56,41 @@ class BreakerOutboundCall implements OutboundCall {
   constructor(
     private readonly name: string,
     private readonly breaker: TaskBreaker,
+    private readonly traced: boolean,
   ) {}
 
   run<T>(task: () => Promise<T>): Promise<T> {
+    if (!this.traced) return this.fire(task);
     // A refused call never reaches the network, so it leaves no auto-instrumented span behind and a
     // trace of a checkout during an outage would end at a 502 explaining nothing. State is read
     // before the call because the interesting one is `half_open` — the trial that decides recovery.
-    return withSpan(`breaker:${this.name}`, async (span) => {
+    return withSpan(`breaker:${this.name}`, (span) => {
       span.setAttributes({ 'breaker.name': this.name, 'breaker.state': stateOf(this.breaker) });
-      try {
-        const value = (await this.breaker.fire(task)) as T;
-        span.setAttribute('breaker.result', 'success');
-        return value;
-      } catch (error) {
-        switch (codeOf(error)) {
-          case BREAKER_OPEN:
-          case BREAKER_SHUT_DOWN:
-            span.setAttribute('breaker.result', 'rejected');
-            throw new DownstreamUnavailableError(this.name, 'open', error);
-          case CALL_TIMED_OUT:
-            span.setAttribute('breaker.result', 'timeout');
-            // The task keeps running: the timeout abandons our wait, it cannot cancel a request
-            // already on the wire. What it buys back is the request slot.
-            throw new DownstreamUnavailableError(this.name, 'timeout', error);
-          default:
-            span.setAttribute('breaker.result', 'error');
-            throw error;
-        }
-      }
+      return this.fire(task, span);
     });
+  }
+
+  private async fire<T>(task: () => Promise<T>, span?: Span): Promise<T> {
+    try {
+      const value = (await this.breaker.fire(task)) as T;
+      span?.setAttribute('breaker.result', 'success');
+      return value;
+    } catch (error) {
+      switch (codeOf(error)) {
+        case BREAKER_OPEN:
+        case BREAKER_SHUT_DOWN:
+          span?.setAttribute('breaker.result', 'rejected');
+          throw new DownstreamUnavailableError(this.name, 'open', error);
+        case CALL_TIMED_OUT:
+          span?.setAttribute('breaker.result', 'timeout');
+          // The task keeps running: the timeout abandons our wait, it cannot cancel a request
+          // already on the wire. What it buys back is the request slot.
+          throw new DownstreamUnavailableError(this.name, 'timeout', error);
+        default:
+          span?.setAttribute('breaker.result', 'error');
+          throw error;
+      }
+    }
   }
 }
 
@@ -117,15 +126,16 @@ export class CircuitBreakerFactory implements OnApplicationShutdown {
   /**
    * `name` becomes a metric label, so it must come from a fixed set — never a per-call value. The
    * same name always returns the same breaker (two would learn the outage separately and contradict
-   * each other on one gauge series), so options only take effect on the first `create` for a name.
+   * each other on one gauge series), so all options but `traced` only take effect on the first
+   * `create` for a name.
    */
   create(name: string, options: BreakerOptions = {}): OutboundCall {
+    const { isDownstreamFault, timeoutMs, traced = true } = options;
     const existing = this.breakers.get(name);
     if (existing) {
-      return new BreakerOutboundCall(name, existing);
+      return new BreakerOutboundCall(name, existing, traced);
     }
 
-    const { isDownstreamFault, timeoutMs } = options;
     const breaker = new CircuitBreaker<[Task], unknown>((task) => task(), {
       ...this.options,
       name,
@@ -134,7 +144,7 @@ export class CircuitBreakerFactory implements OnApplicationShutdown {
     });
     this.instrument(name, breaker);
     this.breakers.set(name, breaker);
-    return new BreakerOutboundCall(name, breaker);
+    return new BreakerOutboundCall(name, breaker, traced);
   }
 
   // Breakers hold a reset timer while open; shutting them down keeps a draining process from

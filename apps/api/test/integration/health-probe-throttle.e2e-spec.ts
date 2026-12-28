@@ -1,6 +1,6 @@
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { withRedisDown } from '../setup/redis-outage';
 import { createTestApp } from '../setup/test-app.factory';
 
@@ -49,10 +49,15 @@ describe('Health probes vs rate limiting (integration, real Redis)', () => {
 
     it('reports readiness as 503 naming the dependency', async () => {
       await withRedisDown(app, async () => {
-        const res = await request(app.getHttpServer()).get('/health/ready');
-
-        expect(res.status).toBe(503);
-        expect(res.body.error).toHaveProperty('redis');
+        // Callers within a second share one round, so the first answer may still be from before.
+        await vi.waitFor(
+          async () => {
+            const res = await request(app.getHttpServer()).get('/health/ready');
+            expect(res.status).toBe(503);
+            expect(res.body.error).toHaveProperty('redis');
+          },
+          { timeout: 3_000, interval: 100 },
+        );
       });
     });
   });

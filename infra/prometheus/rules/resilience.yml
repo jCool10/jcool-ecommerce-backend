@@ -18,9 +18,9 @@ groups:
       # is already the incident.
       - alert: CircuitBreakerOpen
         expr: |
-          max by (breaker) (circuit_breaker_state) >= 1
+          max by (breaker) (circuit_breaker_state{breaker!="throttler_redis"}) >= 1
           and
-          max by (breaker) (max_over_time(circuit_breaker_state[5m])) >= 2
+          max by (breaker) (max_over_time(circuit_breaker_state{breaker!="throttler_redis"}[5m])) >= 2
         for: 1m
         labels:
           severity: page
@@ -30,6 +30,21 @@ groups:
       # A bad API key never opens the breaker: the provider answers 4xx, which is deliberately not
       # counted as its fault. A config fault therefore shows up as a checkout error rate with a
       # closed breaker, so do not read a quiet CircuitBreakerOpen as "payments are fine".
+
+      # Not a page: nothing is refused while this breaker is open, the limiter counts in process
+      # instead, and RedisDown already pages for the outage. It is what says so when Redis is up for the
+      # exporter and still hung, full or unreachable for the services. Same two clauses as above.
+      - alert: RateLimitDegraded
+        expr: |
+          max by (job) (circuit_breaker_state{breaker="throttler_redis"}) >= 1
+          and
+          max by (job) (max_over_time(circuit_breaker_state{breaker="throttler_redis"}[5m])) >= 2
+        for: 2m
+        labels:
+          severity: ticket
+        annotations:
+          summary: '{{ $labels.job }} is counting rate limits in process'
+          description: 'The rate limiter of {{ $labels.job }} has not reached Redis for 2 minutes, so each replica counts by itself: every limit is multiplied by the replica count, and restarts from zero with the process. Public routes keep serving. Fix Redis; the limiter goes back to it by itself. RUNBOOK → Datastores → RedisDown.'
 
       # Threshold is a placeholder over the ~21 req/s k6 baseline recorded in slo-burn-rate.yml's
       # header — one rejection per

@@ -28,7 +28,7 @@ describe('Health shutdown-aware readiness (integration, real Postgres + Redis)',
   it('checks only shutdown, Postgres and Redis', async () => {
     const { body } = await request(app.getHttpServer()).get('/health/ready').expect(200);
 
-    expect(Object.keys(body.details)).toEqual(['shutdown', 'database', 'redis']);
+    expect(Object.keys(body.details)).toEqual(['shutdown', 'database', 'redis', 'redis-durability']);
   });
 
   it('turns readiness to 503 once draining while liveness stays 200', async () => {

@@ -1,8 +1,13 @@
 import type { INestApplication } from '@nestjs/common';
 import type { Pool } from 'pg';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  PASSWORD_HASHER,
+  type PasswordHasherPort,
+} from '../../src/modules/user/application/ports/password-hasher.port';
 import { createTestAppWithPool, redisOf, resetDatabaseBeforeEach } from '../setup/harness';
+import { withRedisDown } from '../setup/redis-outage';
 
 // Throttling is off in the default harness (every suite shares one loopback IP).
 describe('Auth rate limiting (integration, real Redis)', () => {
@@ -71,6 +76,24 @@ describe('Auth rate limiting (integration, real Redis)', () => {
     expect((await change(victimSession)).status).toBe(429);
 
     expect((await change(bystanderSession)).status).toBe(401);
+  });
+
+  // Last: the circuit it opens keeps this app counting in process for a while after Redis is back.
+  it('still locks a brute-forced account while Redis is down, before any hashing', async () => {
+    const victim = `outage-${Date.now()}@throttle.local`;
+    await request(app.getHttpServer()).post('/auth/register').send({ email: victim, password }).expect(201);
+    const verify = vi.spyOn(app.get<PasswordHasherPort>(PASSWORD_HASHER), 'verify');
+
+    await withRedisDown(app, async () => {
+      const guess = () =>
+        request(app.getHttpServer()).post('/auth/login').send({ email: victim, password: wrongPassword });
+      for (let attempt = 0; attempt < 5; attempt++) {
+        expect((await guess()).status).toBe(401);
+      }
+
+      expect((await guess()).status).toBe(429);
+    });
+    expect(verify).toHaveBeenCalledTimes(5);
   });
 
   async function registerAndLogin(email: string): Promise<string> {

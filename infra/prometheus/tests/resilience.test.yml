@@ -73,6 +73,44 @@ tests:
         alertname: CircuitBreakerOpen
         exp_alerts: []
 
+  # Limits still hold per process while this breaker is open, so it is a ticket of its own rather than
+  # the page above. A healthy replica of another service must not hide it.
+  - interval: 15s
+    input_series:
+      - series: 'circuit_breaker_state{breaker="throttler_redis", job="jcool-api", instance="a"}'
+        values: '2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 0+0x40'
+      - series: 'circuit_breaker_state{breaker="throttler_redis", job="jcool-order", instance="b"}'
+        values: '0+0x64'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RateLimitDegraded
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: RateLimitDegraded
+        exp_alerts:
+          - exp_labels:
+              job: jcool-api
+              severity: ticket
+            exp_annotations:
+              summary: 'jcool-api is counting rate limits in process'
+              description: 'The rate limiter of jcool-api has not reached Redis for 2 minutes, so each replica counts by itself: every limit is multiplied by the replica count, and restarts from zero with the process. Public routes keep serving. Fix Redis; the limiter goes back to it by itself. RUNBOOK → Datastores → RedisDown.'
+      - eval_time: 3m
+        alertname: CircuitBreakerOpen
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RateLimitDegraded
+        exp_alerts: []
+
+  # Tripped, then no traffic to try it: it ages out like any other breaker.
+  - interval: 15s
+    input_series:
+      - series: 'circuit_breaker_state{breaker="throttler_redis", job="jcool-api"}'
+        values: '2 2 2 2 1+0x60'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: RateLimitDegraded
+        exp_alerts: []
+
   # The stampede itself: every waiter behind one hot key times out at once, then it is over. This is
   # the shape a `rate[5m]` held `for: 5m` could not catch — the burst leaves the rate window at the
   # same evaluation the `for` timer completes.
