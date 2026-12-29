@@ -25,7 +25,7 @@ export type CacheResult =
   | 'store_rejected';
 
 /** The `cache` label: a fixed set, never a key. */
-export type CacheName = 'catalog' | 'media_key';
+export type CacheName = 'catalog' | 'media_key' | 'availability';
 
 /** `half_open` is the single trial call that decides whether the downstream has recovered. */
 export type BreakerState = 'closed' | 'half_open' | 'open';
@@ -165,9 +165,9 @@ export interface MetricsPort {
   recordCartOperation(op: CartOperation): void;
   /** `event` is the bounded AuthAuditEvent union. */
   recordAuthEvent(event: string, outcome: 'success' | 'failure'): void;
-  recordCatalogCacheOperation(result: CacheResult): void;
+  recordCacheOperation(cache: CacheName, result: CacheResult): void;
   /** Measured under the single-flight lock, so it is the number the lock lease must stay ahead of. */
-  observeCacheRebuild(seconds: number): void;
+  observeCacheRebuild(cache: CacheName, seconds: number): void;
   /** `breaker` is a fixed dependency name, never a per-call value. Same for the two below. */
   setBreakerState(breaker: string, state: BreakerState): void;
   recordBreakerTransition(breaker: string, to: BreakerState): void;

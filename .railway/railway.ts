@@ -104,11 +104,13 @@ const USER_SERVICE_VARIABLES = [
 
 // A caller token per caller, pair and rotation slot; each caller references the first one.
 const INVENTORY_SERVICE_VARIABLES = [
+  'INTERNAL_CALLER_TOKEN_API',
+  'INTERNAL_CALLER_TOKEN_API_PREVIOUS',
   'INTERNAL_CALLER_TOKEN_ORDER_SERVICE',
   'INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS',
 ];
 
-// The same pairs, plus the webhook secret and the provider's keys.
+// The order-service's pair, plus the webhook secret and the provider's keys.
 const PAYMENT_SERVICE_VARIABLES = [
   'INTERNAL_CALLER_TOKEN_ORDER_SERVICE',
   'INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS',
@@ -177,6 +179,9 @@ export default defineRailway(() => {
       AUTH_JWKS_URL: `http://\${{user-service.RAILWAY_PRIVATE_DOMAIN}}:${USER_SERVICE_PORT}/.well-known/jwks.json`,
       // Every row id is minted there, through the gateway's internal load balancer.
       ID_SERVICE_URL: `http://\${{gateway.RAILWAY_PRIVATE_DOMAIN}}:${ID_LB_PORT}`,
+      // Stock levels for the product page.
+      INVENTORY_SERVICE_URL: `http://\${{inventory-service.RAILWAY_PRIVATE_DOMAIN}}:${INVENTORY_SERVICE_PORT}`,
+      INVENTORY_SERVICE_TOKEN: '${{inventory-service.INTERNAL_CALLER_TOKEN_API}}',
       LOKI_URL,
       ...TRACE_EXPORT,
       // A user limited to products* (RUNBOOK); its password lives on the elasticsearch service.
@@ -305,7 +310,7 @@ export default defineRailway(() => {
   });
 
   // No source, like the id-service: CD uploads it. No domain: the gateway's inventory upstream and the
-  // order-service's internal calls are the only ways in.
+  // internal calls of the order-service and the api are the only ways in.
   const inventoryService = service('inventory-service', {
     build: { builder: 'DOCKERFILE', dockerfilePath: 'apps/inventory-service/Dockerfile' },
     deploy: {

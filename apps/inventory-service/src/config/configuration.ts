@@ -33,7 +33,7 @@ export default () => ({
     timeoutMs: parseIntOr(process.env.ID_SERVICE_TIMEOUT_MS, 2_000),
   },
   internalApi: {
-    callers: callerTokensFromEnv(['order-service']),
+    callers: callerTokensFromEnv(['order-service', 'api']),
   },
   catalog: {
     publicUrl: process.env.CATALOG_PUBLIC_URL,
@@ -49,6 +49,8 @@ export default () => ({
     // lock wait spend it. Commit/release/restock and the lapsed-hold sweep reuse it per tx. Must stay
     // below the order-service's CHECKOUT_TRY_TIMEOUT_MS, which nothing here can check.
     tryLockTimeoutMs: parseIntOr(process.env.INVENTORY_TRY_LOCK_TIMEOUT_MS, 2_000),
+    // At or below this many units left the storefront says LOW_STOCK; 0 never says it.
+    lowStockThreshold: parseIntOr(process.env.STOCK_LOW_THRESHOLD, 5),
     holdSweep: {
       enabled: process.env.INVENTORY_HOLD_SWEEP_ENABLED !== 'false',
       intervalMs: parseIntOr(process.env.INVENTORY_HOLD_SWEEP_INTERVAL_MS, 60_000),

@@ -2,14 +2,16 @@ import { context, trace } from '@opentelemetry/api';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
-import { fakeMetricsPort } from '@jcool/testing/fake-metrics-port';
+import type { CacheName } from '@jcool/metrics-port';
+import { fakeMetricsPort, type FakeMetricsPort } from '@jcool/testing/fake-metrics-port';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CacheService } from './cache.service';
 import { LocalCacheFactory } from './local-cache.factory';
+import { LocalCacheStore } from './local-cache.store';
 import type { SingleFlightLock } from './single-flight.lock';
-import { SwrCacheService } from './swr-cache.service';
-import { makeEnvelope, type TtlPolicy } from './ttl-policy';
+import { CacheRegionBusyError, SwrCacheService, type CacheRegion } from './swr-cache.service';
+import { makeEnvelope, type CacheEnvelope, type TtlPolicy } from './ttl-policy';
 
 // Short windows: the wait path polls for real, so a 500ms production budget would be 500ms of test.
 const POLICY: TtlPolicy = { softTtlMs: 60_000, staleWindowMs: 30_000, jitterMs: 0, leaseMs: 5_000, waitMs: 80 };
@@ -43,8 +45,8 @@ function build({ l1Enabled = false } = {}) {
   return { swr, cache, lock, metrics };
 }
 
-function opsOf(metrics: { recordCatalogCacheOperation: ReturnType<typeof vi.fn> }): string[] {
-  return metrics.recordCatalogCacheOperation.mock.calls.map(([result]) => result as string);
+function opsOf(metrics: FakeMetricsPort, cache: CacheName = 'catalog'): string[] {
+  return metrics.recordCacheOperation.mock.calls.filter(([name]) => name === cache).map(([, result]) => result);
 }
 
 function flushBackgroundWork(): Promise<void> {
@@ -122,6 +124,31 @@ describe('SwrCacheService', () => {
 
       // Above the limit of 10, so it was never kept.
       expect(opsOf(ctx.metrics)).toEqual(['hit_fresh', 'hit_fresh']);
+    });
+
+    it('keeps another cache in its own store and under its own label', async () => {
+      ctx = build({ l1Enabled: true });
+      ctx.cache.read.mockResolvedValue({ status: 'miss' });
+      ctx.lock.acquire.mockResolvedValue({ status: 'acquired', token: 't' });
+      const region = { name: 'availability' as const, local: new LocalCacheStore<CacheEnvelope<unknown>>(1) };
+      const readRegion = (key: string) =>
+        ctx.swr.readThroughSwr(key, () => Promise.resolve({ key }), { policy: POLICY, region });
+
+      await read(ctx.swr, vi.fn().mockResolvedValue({ id: 'p1' }));
+      await readRegion('a');
+      await readRegion('b');
+      await readRegion('b');
+
+      // Its limit of 1 pushed out `a`, and nothing of the catalog's.
+      expect(region.local.get('a')).toBeUndefined();
+      await expect(read(ctx.swr)).resolves.toEqual({ id: 'p1' });
+      expect(opsOf(ctx.metrics)).toEqual(['miss', 'lock_acquired', 'rebuild', 'hit_local']);
+      expect(opsOf(ctx.metrics, 'availability').at(-1)).toBe('hit_local');
+      expect(ctx.metrics.observeCacheRebuild.mock.calls.map(([name]) => name)).toEqual([
+        'catalog',
+        'availability',
+        'availability',
+      ]);
     });
 
     it('answers a key it holds without asking Redis, reachable or not', async () => {
@@ -207,6 +234,23 @@ describe('SwrCacheService', () => {
 
     // A holder that stores nothing (an absent value, a rebuild that threw, a refused write) used to
     // pin every waiter for the whole budget before they each queried the source anyway.
+    it('takes the value of a holder that stored it and let go between the two checks of a waiter', async () => {
+      let stored = false;
+      ctx.cache.read.mockImplementation(() =>
+        Promise.resolve(stored ? { status: 'hit', value: makeEnvelope('v', POLICY) } : { status: 'miss' }),
+      );
+      ctx.lock.acquire.mockResolvedValue({ status: 'held' });
+      ctx.lock.isHeld.mockImplementation(() => {
+        stored = true;
+        return Promise.resolve(false);
+      });
+      const rebuild = vi.fn();
+
+      await expect(ctx.swr.readThroughSwr('k', rebuild, { policy: POLICY })).resolves.toBe('v');
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(opsOf(ctx.metrics)).toEqual(['miss', 'lock_wait']);
+    });
+
     it('stops waiting the moment the holder lets the lock go without storing a value', async () => {
       ctx.cache.read.mockResolvedValue({ status: 'miss' });
       ctx.lock.acquire.mockResolvedValue({ status: 'held' });
@@ -336,6 +380,46 @@ describe('SwrCacheService', () => {
       await expect(Promise.all([holder, waiter])).resolves.toEqual([{ id: 'p1' }, { id: 'p1' }]);
       expect(rebuild).toHaveBeenCalledTimes(1);
       expect(opsOf(ctx.metrics)).toContain('lock_timeout');
+    });
+  });
+
+  describe('a region with a wait limit', () => {
+    let region: CacheRegion;
+    beforeEach(() => {
+      region = { name: 'availability', local: new LocalCacheStore<CacheEnvelope<unknown>>(1), maxWaiting: 1 };
+    });
+    const read = (key: string, rebuild: () => Promise<unknown>) =>
+      ctx.swr.readThroughSwr(key, rebuild, { policy: POLICY, region });
+
+    it.each([
+      ['reachable', { status: 'miss' }, 'miss'],
+      ['down', { status: 'error' }, 'error_fallthrough'],
+    ])('refuses a lookup past it with Redis %s, and takes the next once a slot is free', async (_, answer, outcome) => {
+      ctx.cache.read.mockResolvedValue(answer);
+      ctx.lock.acquire.mockResolvedValue({ status: 'acquired', token: 't' });
+      let finish = (_value: string) => {};
+      const first = read('a', () => new Promise<string>((resolve) => (finish = resolve)));
+      await flushBackgroundWork();
+
+      const refused = vi.fn();
+      await expect(read('b', refused)).rejects.toBeInstanceOf(CacheRegionBusyError);
+      expect(refused).not.toHaveBeenCalled();
+      expect(opsOf(ctx.metrics, 'availability').filter((op) => op === outcome)).toHaveLength(2);
+
+      finish('a');
+      await expect(first).resolves.toBe('a');
+      await expect(read('b', () => Promise.resolve('b'))).resolves.toBe('b');
+    });
+
+    it('still answers what is cached while its slots are taken', async () => {
+      ctx.cache.read.mockImplementation((key: string) =>
+        Promise.resolve(key === 'cached' ? { status: 'hit', value: makeEnvelope('v', POLICY) } : { status: 'miss' }),
+      );
+      ctx.lock.acquire.mockResolvedValue({ status: 'acquired', token: 't' });
+      void read('slow', () => new Promise(() => {}));
+      await flushBackgroundWork();
+
+      await expect(read('cached', vi.fn())).resolves.toBe('v');
     });
   });
 

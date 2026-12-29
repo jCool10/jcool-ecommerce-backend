@@ -27,6 +27,8 @@ const API_ENV = {
   INTERNAL_API_TOKEN: randomBytes(32).toString('hex'),
   // Nothing listens there either: no case here reaches a write.
   ID_SERVICE_URL: 'http://id-service.invalid',
+  INVENTORY_SERVICE_URL: 'http://inventory-service.invalid',
+  INVENTORY_SERVICE_TOKEN: randomBytes(32).toString('hex'),
   INTERNAL_CALLER_TOKEN_ORDER_SERVICE: randomBytes(32).toString('hex'),
   STORAGE_ENDPOINT: 'http://storage.invalid:9000',
   STORAGE_BUCKET: 'system-test',

@@ -2,8 +2,9 @@ import type { INestApplication } from '@nestjs/common';
 import { ThrottlerStorage } from '@nestjs/throttler';
 import request from 'supertest';
 import { type MockInstance, afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { reservationRoutes } from '@jcool/internal-contracts';
+import { reservationRoutes, stockRoutes } from '@jcool/internal-contracts';
 import { authHeader } from '../setup/bearer.helper';
+import { E2E_API_CALLER_TOKEN, E2E_CALLER_TOKEN } from '../setup/e2e-env';
 import { createTestAdminPrincipal } from '../setup/fixtures/principal.fixture';
 import { internalPost, redisOf } from '../setup/harness';
 import { testId } from '../setup/id-service-stub';
@@ -12,8 +13,8 @@ import { createTestApp } from '../setup/test-app.factory';
 // Past the default tier's 100 per minute.
 const BURST = 150;
 
-// Every call comes from the api's few private addresses, where a per-IP limit would throttle checkout
-// as a whole.
+// Every call comes from a caller's few private addresses, where a per-IP limit would throttle checkout,
+// or every product page, as a whole.
 describe('Throttling on the internal API (integration)', () => {
   let app: INestApplication;
   let increment: MockInstance<ThrottlerStorage['increment']>;
@@ -35,12 +36,15 @@ describe('Throttling on the internal API (integration)', () => {
     delete process.env.THROTTLE_ENABLED;
   });
 
-  it(`never counts, let alone refuses, ${BURST} rapid status reads from one address`, async () => {
-    const orderIds = [testId()];
+  it.each([
+    { route: reservationRoutes.status, token: E2E_CALLER_TOKEN, body: () => ({ orderIds: [testId()] }) },
+    { route: stockRoutes.availability, token: E2E_API_CALLER_TOKEN, body: () => ({ variantIds: [testId()] }) },
+  ])(`never counts, let alone refuses, ${BURST} rapid reads of $route from one address`, async (read) => {
+    const body = read.body();
 
     const refused: number[] = [];
     for (let i = 0; i < BURST; i += 1) {
-      const { status } = await internalPost(app, reservationRoutes.status).send({ orderIds });
+      const { status } = await internalPost(app, read.route, read.token).send(body);
       if (status !== 200) refused.push(status);
     }
 

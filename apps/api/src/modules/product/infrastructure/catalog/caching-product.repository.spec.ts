@@ -7,7 +7,7 @@ import {
   type SingleFlightLock,
 } from '@shared/cache';
 import { Money } from '@jcool/kernel';
-import type { CacheResult } from '@jcool/metrics-port';
+import type { MetricsPort } from '@jcool/metrics-port';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { fakeMetricsPort } from '@jcool/testing/fake-metrics-port';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
@@ -73,8 +73,8 @@ function build() {
     isHeld: vi.fn().mockResolvedValue(false),
     release: vi.fn().mockResolvedValue(undefined),
   };
-  const recordCatalogCacheOperation = vi.fn<(result: CacheResult) => void>();
-  const metrics = fakeMetricsPort({ recordCatalogCacheOperation });
+  const recordCacheOperation = vi.fn<MetricsPort['recordCacheOperation']>();
+  const metrics = fakeMetricsPort({ recordCacheOperation });
   const config = fakeConfigService(CONFIG);
   const swr = new SwrCacheService(
     cache as unknown as CacheService,
@@ -92,7 +92,7 @@ function build() {
     config,
   );
   const writtenKeys = () => cache.writeMs.mock.calls.map((call) => call[0] as string);
-  return { repo, source, cache, generations, recordCatalogCacheOperation, writtenKeys };
+  return { repo, source, cache, generations, recordCacheOperation, writtenKeys };
 }
 
 describe('CachingProductRepository', () => {
@@ -109,7 +109,7 @@ describe('CachingProductRepository', () => {
     const result = await ctx.repo.findActiveByIdOrSlug('headphones');
 
     expect(result).toBe(product);
-    expect(ctx.recordCatalogCacheOperation).toHaveBeenCalledWith('miss');
+    expect(ctx.recordCacheOperation).toHaveBeenCalledWith('catalog', 'miss');
     expect(ctx.cache.writeMs).toHaveBeenCalledWith(
       detailKey('g1', 'headphones'),
       expect.objectContaining({ data: toProductSnapshot(product) }),
@@ -125,7 +125,7 @@ describe('CachingProductRepository', () => {
     const result = await ctx.repo.findActiveByIdOrSlug('headphones');
 
     expect(result).toBe(product);
-    expect(ctx.recordCatalogCacheOperation).toHaveBeenCalledWith('error');
+    expect(ctx.recordCacheOperation).toHaveBeenCalledWith('catalog', 'error');
     // Nothing is read or written under a made-up generation that a recovered Redis would disown.
     expect(ctx.cache.read).not.toHaveBeenCalled();
     expect(ctx.cache.writeMs).not.toHaveBeenCalled();
@@ -142,7 +142,7 @@ describe('CachingProductRepository', () => {
 
     const details = Promise.all([1, 2, 3].map(() => ctx.repo.findActiveByIdOrSlug('headphones')));
     const lists = Promise.all([1, 2].map(() => ctx.repo.findManyActive({ page: 1, pageSize: 20 })));
-    await vi.waitFor(() => expect(ctx.recordCatalogCacheOperation).toHaveBeenCalledTimes(5));
+    await vi.waitFor(() => expect(ctx.recordCacheOperation).toHaveBeenCalledTimes(5));
     resolveDetail(product);
     resolveList(page);
 
@@ -163,7 +163,7 @@ describe('CachingProductRepository', () => {
     const result = await ctx.repo.findActiveByIdOrSlug('headphones');
 
     expect(result).toBe(product);
-    expect(ctx.recordCatalogCacheOperation).toHaveBeenCalledWith('miss');
+    expect(ctx.recordCacheOperation).toHaveBeenCalledWith('catalog', 'miss');
     expect(ctx.cache.writeMs).toHaveBeenCalled();
   });
 

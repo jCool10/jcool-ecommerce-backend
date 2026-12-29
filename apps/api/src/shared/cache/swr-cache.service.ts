@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { PinoLogger } from 'nestjs-pino';
 import { createLogSampler, withSpan } from '@jcool/platform/observability';
 import { toError } from '@jcool/kernel';
-import { METRICS, type MetricsPort } from '@jcool/metrics-port';
+import { METRICS, type CacheName, type MetricsPort } from '@jcool/metrics-port';
 import { CacheService } from './cache.service';
 import { LocalCacheFactory } from './local-cache.factory';
 import type { LocalCacheStore } from './local-cache.store';
@@ -28,8 +28,26 @@ export interface CacheCodec<T> {
   weigh?(value: NonNullable<T>): number;
 }
 
+/** One cache's metric label and its share of this process's memory. */
+export interface CacheRegion {
+  name: CacheName;
+  local: LocalCacheStore<CacheEnvelope<unknown>>;
+  /** Most lookups that may wait on the source at once in this process; no limit when left out. */
+  maxWaiting?: number;
+}
+
+/** A lookup the cache could not answer, refused because `maxWaiting` others are waiting already. */
+export class CacheRegionBusyError extends Error {
+  constructor(region: CacheName) {
+    super(`too many ${region} lookups are waiting on their source`);
+    this.name = 'CacheRegionBusyError';
+  }
+}
+
 export interface SwrReadOptions<T> {
   policy?: TtlPolicy;
+  /** The catalog's when left out. */
+  region?: CacheRegion;
   codec?: CacheCodec<T>;
   /**
    * Names the shape of the key on the rebuild span, so rebuilds can be grouped by what is being
@@ -41,6 +59,7 @@ export interface SwrReadOptions<T> {
 
 interface ResolvedOptions<T> {
   policy: TtlPolicy;
+  region: CacheRegion;
   codec?: CacheCodec<T>;
   label?: string;
 }
@@ -60,7 +79,8 @@ export class SwrCacheService {
   readonly defaultPolicy: TtlPolicy;
   private readonly shouldLog = createLogSampler(LOG_SAMPLE_WINDOW_MS);
   private readonly localReads = new Map<string, Promise<unknown>>();
-  private readonly localEntries: LocalCacheStore<CacheEnvelope<unknown>>;
+  private readonly waiting = new Map<CacheName, number>();
+  private readonly catalog: CacheRegion;
 
   constructor(
     private readonly cache: CacheService,
@@ -70,7 +90,7 @@ export class SwrCacheService {
     private readonly logger: PinoLogger,
     localCaches: LocalCacheFactory,
   ) {
-    this.localEntries = localCaches.create('catalog');
+    this.catalog = { name: 'catalog', local: localCaches.create('catalog') };
     this.defaultPolicy = {
       softTtlMs: config.getOrThrow<number>('cache.softTtlMs'),
       staleWindowMs: config.getOrThrow<number>('cache.staleWindowMs'),
@@ -88,35 +108,55 @@ export class SwrCacheService {
   async readThroughSwr<T>(key: string, rebuild: () => Promise<T>, options: SwrReadOptions<T> = {}): Promise<T> {
     const resolved: ResolvedOptions<T> = {
       policy: options.policy ?? this.defaultPolicy,
+      region: options.region ?? this.catalog,
       codec: options.codec,
       label: options.label,
     };
+    const { region } = resolved;
 
-    const local = this.localEntries.get(key) as CacheEnvelope<T> | undefined;
+    const local = region.local.get(key) as CacheEnvelope<T> | undefined;
     if (local && isFresh(local)) {
-      this.metrics.recordCatalogCacheOperation('hit_local');
+      this.metrics.recordCacheOperation(region.name, 'hit_local');
       return local.data;
     }
 
     const read = await this.cache.read<unknown>(key);
     if (read.status === 'error') {
       // Redis is unreachable, so the lock would be too: skip the single-flight dance entirely.
-      this.metrics.recordCatalogCacheOperation('error_fallthrough');
-      return this.readThroughShared(key, rebuild);
+      this.metrics.recordCacheOperation(region.name, 'error_fallthrough');
+      if (this.isBusy(region)) throw new CacheRegionBusyError(region.name);
+      return this.countWaiting(region, () => this.readThroughShared(key, rebuild));
     }
 
     const envelope = read.status === 'hit' ? this.toEnvelope<T>(key, read.value, resolved) : null;
     if (envelope && isFresh(envelope)) {
-      this.metrics.recordCatalogCacheOperation('hit_fresh');
+      this.metrics.recordCacheOperation(region.name, 'hit_fresh');
       return envelope.data;
     }
     if (envelope) {
-      this.metrics.recordCatalogCacheOperation('hit_stale');
+      this.metrics.recordCacheOperation(region.name, 'hit_stale');
       this.refreshInBackground(key, rebuild, resolved);
       return envelope.data;
     }
 
-    return this.rebuildSingleFlight(key, rebuild, resolved);
+    if (this.isBusy(region)) {
+      this.metrics.recordCacheOperation(region.name, 'miss');
+      throw new CacheRegionBusyError(region.name);
+    }
+    return this.countWaiting(region, () => this.rebuildSingleFlight(key, rebuild, resolved));
+  }
+
+  private isBusy({ name, maxWaiting }: CacheRegion): boolean {
+    return maxWaiting !== undefined && (this.waiting.get(name) ?? 0) >= maxWaiting;
+  }
+
+  private async countWaiting<T>({ name }: CacheRegion, read: () => Promise<T>): Promise<T> {
+    this.waiting.set(name, (this.waiting.get(name) ?? 0) + 1);
+    try {
+      return await read();
+    } finally {
+      this.waiting.set(name, (this.waiting.get(name) ?? 0) - 1);
+    }
   }
 
   private async rebuildSingleFlight<T>(
@@ -126,16 +166,16 @@ export class SwrCacheService {
   ): Promise<T> {
     const attempt = await this.singleFlightLock.acquire(lockKeyFor(key), options.policy.leaseMs);
     if (attempt.status === 'error') {
-      this.metrics.recordCatalogCacheOperation('error_fallthrough');
+      this.metrics.recordCacheOperation(options.region.name, 'error_fallthrough');
       return this.readThroughShared(key, rebuild);
     }
 
     // Recorded here rather than at the read, so exactly one of hit_local/hit_fresh/hit_stale/miss/
     // error_fallthrough is counted per lookup and a hit ratio stays a ratio.
-    this.metrics.recordCatalogCacheOperation('miss');
+    this.metrics.recordCacheOperation(options.region.name, 'miss');
 
     if (attempt.status === 'acquired') {
-      this.metrics.recordCatalogCacheOperation('lock_acquired');
+      this.metrics.recordCacheOperation(options.region.name, 'lock_acquired');
       try {
         const filled = await this.readFreshEnvelope(key, options);
         // The previous holder finished between this caller's read and its acquire: the lock is free
@@ -149,14 +189,14 @@ export class SwrCacheService {
       }
     }
 
-    this.metrics.recordCatalogCacheOperation('lock_wait');
+    this.metrics.recordCacheOperation(options.region.name, 'lock_wait');
     const filled = await this.waitForEnvelope(key, options);
     if (filled) {
       return filled.data;
     }
     // The holder is slower than the budget, or let the lock go without storing a value. Reading
     // through is the one case where the herd is not fully suppressed, hence its own count.
-    this.metrics.recordCatalogCacheOperation('lock_timeout');
+    this.metrics.recordCacheOperation(options.region.name, 'lock_timeout');
     // Sampled per key shape: a stampede times out every waiter at once, and one line each would
     // put its heaviest logging exactly where the cache is already failing to absorb load.
     if (this.shouldLog(options.label ?? UNLABELLED)) {
@@ -208,7 +248,7 @@ export class SwrCacheService {
     if (attempt.status !== 'acquired') {
       return;
     }
-    this.metrics.recordCatalogCacheOperation('lock_acquired');
+    this.metrics.recordCacheOperation(options.region.name, 'lock_acquired');
     try {
       if (!(await this.readFreshEnvelope(key, options))) {
         await this.rebuildAndStore(key, rebuild, options, 'hit_stale');
@@ -241,8 +281,8 @@ export class SwrCacheService {
       const data = await rebuild();
       const rebuildMs = Date.now() - startedAt;
       span.setAttribute('cache.rebuild_ms', rebuildMs);
-      this.metrics.observeCacheRebuild(rebuildMs / 1000);
-      this.metrics.recordCatalogCacheOperation('rebuild');
+      this.metrics.observeCacheRebuild(options.region.name, rebuildMs / 1000);
+      this.metrics.recordCacheOperation(options.region.name, 'rebuild');
 
       // An absent value is never stored. Negative caching is a per-domain call — a flood of unknown
       // ids would otherwise fill the keyspace with tombstones that evict live entries — so callers
@@ -259,13 +299,13 @@ export class SwrCacheService {
         if (!stored) {
           // A Redis that reads fine but refuses writes (out of memory, say) would otherwise look
           // like a permanent miss rate with no errors at all.
-          this.metrics.recordCatalogCacheOperation('store_rejected');
+          this.metrics.recordCacheOperation(options.region.name, 'store_rejected');
         }
       } catch (caught) {
         // `encode` is the caller's code and may throw. The value is already answered from the
         // source, so failing to file it away must not turn a served read into a 500.
         this.logger.warn({ key, err: toError(caught) }, 'cache store failed');
-        this.metrics.recordCatalogCacheOperation('store_rejected');
+        this.metrics.recordCacheOperation(options.region.name, 'store_rejected');
       }
       return data;
     });
@@ -297,9 +337,10 @@ export class SwrCacheService {
       }
       // A holder can finish without storing anything — an absent value is never cached, a rebuild
       // can throw, a write can be refused — and then no amount of waiting produces a value, so the
-      // lock disappearing is the signal to stop and read through.
+      // lock disappearing is the signal to stop and read through. One last look first: the holder may
+      // have stored the value and let go since the read above.
       if (!(await this.singleFlightLock.isHeld(lockKeyFor(key)))) {
-        return null;
+        return this.readFreshEnvelope(key, options);
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
@@ -331,9 +372,9 @@ export class SwrCacheService {
     }
   }
 
-  private keepLocally<T>(key: string, envelope: CacheEnvelope<T>, { codec }: ResolvedOptions<T>): void {
+  private keepLocally<T>(key: string, envelope: CacheEnvelope<T>, { codec, region }: ResolvedOptions<T>): void {
     if (envelope.data == null) return;
-    this.localEntries.set(key, envelope, codec?.weigh?.(envelope.data));
+    region.local.set(key, envelope, codec?.weigh?.(envelope.data));
   }
 }
 

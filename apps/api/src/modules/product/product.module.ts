@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { ClsService } from 'nestjs-cls';
 import { CircuitBreakerFactory, ResilienceModule } from '@jcool/platform/resilience';
 import { CacheModule } from '@shared/cache';
 import { MediaModule } from '@modules/media/media.module';
@@ -9,15 +10,22 @@ import {
   MEDIA_QUERY,
   PRODUCT_REPOSITORY,
   PRODUCT_SEARCH_STATE,
+  STOCK_AVAILABILITY,
 } from './application/catalog/ports';
 import { CatalogAdminService } from './application/catalog/services/catalog-admin.service';
 import { CatalogSkuQueryService } from './application/catalog/services/catalog-sku-query.service';
 import { ProductSearchSyncService } from './application/catalog/services/product-search-sync.service';
-import { GetProductDetailUseCase, ListProductsUseCase, SearchProductsUseCase } from './application/catalog/use-cases';
+import {
+  GetProductAvailabilityUseCase,
+  GetProductDetailUseCase,
+  ListProductsUseCase,
+  SearchProductsUseCase,
+} from './application/catalog/use-cases';
 import { PRODUCT_SKU_QUERY } from './application/public/product-sku-query.port';
 import {
   CachingCatalogAdminRepository,
   CachingProductRepository,
+  CachingStockAvailabilityAdapter,
   DrizzleCatalogAdminRepository,
   DrizzleProductRepository,
   ElasticsearchCatalogSearch,
@@ -26,6 +34,8 @@ import {
   SEARCH_READ_BREAKER,
   SEARCH_WRITE_BREAKER,
   SearchIndexBootstrap,
+  StockAvailabilityHttpClient,
+  createStockAvailabilityHttpClient,
   isSearchEngineFault,
   type SearchEngineCalls,
 } from './infrastructure/catalog';
@@ -43,6 +53,7 @@ import { ProductChangedHandler } from './interface/catalog/queue/product-changed
   providers: [
     ListProductsUseCase,
     GetProductDetailUseCase,
+    GetProductAvailabilityUseCase,
     SearchProductsUseCase,
     CatalogAdminService,
     DrizzleProductRepository,
@@ -67,6 +78,12 @@ import { ProductChangedHandler } from './interface/catalog/queue/product-changed
     },
     { provide: CATALOG_SEARCH, useClass: ElasticsearchCatalogSearch },
     { provide: MEDIA_QUERY, useClass: MediaQueryAdapter },
+    {
+      provide: StockAvailabilityHttpClient,
+      inject: [ConfigService, CircuitBreakerFactory, ClsService],
+      useFactory: createStockAvailabilityHttpClient,
+    },
+    { provide: STOCK_AVAILABILITY, useClass: CachingStockAvailabilityAdapter },
     SearchIndexBootstrap,
     ProductSearchSyncService,
     ProductChangedHandler,

@@ -14,6 +14,8 @@ const BASE_ENV = {
   USER_SERVICE_INTERNAL_URL: 'http://user-service.railway.internal:3000',
   INTERNAL_API_TOKEN: 'internal-api-token-not-a-real-secret-0000',
   ID_SERVICE_URL: 'http://gateway.railway.internal:4000',
+  INVENTORY_SERVICE_URL: 'http://inventory-service.railway.internal:3000',
+  INVENTORY_SERVICE_TOKEN: 'inventory-service-token-not-a-real-secret',
 };
 
 describe('env validation', () => {
@@ -47,13 +49,26 @@ describe('env validation', () => {
   });
 
   // The order-service owns checkout now; a deployment still carrying the old names must boot.
-  it('boots in production without Temporal or a participant service', () => {
+  it('boots in production without Temporal or the payment-service', () => {
     const production = { ...BASE_ENV, NODE_ENV: NodeEnv.Production, TRUST_PROXY: 'false' };
 
     expect(() => validate(production)).not.toThrow();
     expect(() =>
-      validate({ ...production, INVENTORY_SERVICE_URL: 'not-a-url', PAYMENT_COMMAND_TIMEOUT_MS: 'x' }),
+      validate({ ...production, PAYMENT_SERVICE_URL: 'not-a-url', PAYMENT_COMMAND_TIMEOUT_MS: 'x' }),
     ).not.toThrow();
+  });
+
+  it('refuses to boot without a usable link to the inventory-service', () => {
+    const refused: [string, string | undefined][] = [
+      ['INVENTORY_SERVICE_URL', undefined],
+      ['INVENTORY_SERVICE_URL', 'inventory-service:3000'],
+      ['INVENTORY_SERVICE_TOKEN', undefined],
+      ['INVENTORY_SERVICE_TOKEN', 'a'.repeat(31)],
+      ['INVENTORY_SERVICE_TIMEOUT_MS', '99'],
+    ];
+    for (const [key, value] of refused) {
+      expect(() => validate({ ...BASE_ENV, [key]: value }), `${key}=${value}`).toThrow(new RegExp(key));
+    }
   });
 
   // Each api-events job holds a connection for its transaction; HTTP keeps five no worker can take.

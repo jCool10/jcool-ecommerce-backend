@@ -1,5 +1,6 @@
 export * from './caching-catalog-admin.repository';
 export * from './caching-product.repository';
+export * from './caching-stock-availability.adapter';
 export * from './catalog-cache.keys';
 export * from './drizzle-catalog-admin.repository';
 export * from './drizzle-product.repository';
@@ -10,3 +11,4 @@ export * from './search/elasticsearch-catalog-search.adapter';
 export * from './search/reindex-runner';
 export * from './search/search-engine-error';
 export * from './search/search-index-bootstrap';
+export * from './stock-availability.http-client';

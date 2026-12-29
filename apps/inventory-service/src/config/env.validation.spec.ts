@@ -48,6 +48,8 @@ describe('validate', () => {
     const tokens = [
       'INTERNAL_CALLER_TOKEN_ORDER_SERVICE',
       'INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS',
+      'INTERNAL_CALLER_TOKEN_API',
+      'INTERNAL_CALLER_TOKEN_API_PREVIOUS',
       'USER_SERVICE_TOKEN',
     ];
 
@@ -73,6 +75,8 @@ describe('validate', () => {
       ['INVENTORY_HOLD_SWEEP_BATCH_SIZE', '501', false],
       ['INVENTORY_HOLD_SWEEP_ENABLED', '0', false],
       ['INVENTORY_HOLD_SWEEP_ENABLED', 'false', true],
+      ['STOCK_LOW_THRESHOLD', '-1', false],
+      ['STOCK_LOW_THRESHOLD', '0', true],
     ];
 
     const wrong = cases.filter(([key, value, valid]) => (refusal({ ...BASE, [key]: value }) === null) !== valid);
@@ -102,6 +106,9 @@ describe('configuration', () => {
     'INVENTORY_HOLD_SWEEP_BATCH_SIZE',
     'INTERNAL_CALLER_TOKEN_ORDER_SERVICE',
     'INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS',
+    'INTERNAL_CALLER_TOKEN_API',
+    'INTERNAL_CALLER_TOKEN_API_PREVIOUS',
+    'STOCK_LOW_THRESHOLD',
     'USER_SERVICE_URL',
     'USER_SERVICE_TOKEN',
     'USER_SERVICE_TIMEOUT_MS',
@@ -128,6 +135,7 @@ describe('configuration', () => {
       lockStrategy: 'pessimistic',
       optimisticMaxRetries: 3,
       tryLockTimeoutMs: 2_000,
+      lowStockThreshold: 5,
       holdSweep: { enabled: true, intervalMs: 60_000, batchSize: 50 },
     });
   });
@@ -142,11 +150,15 @@ describe('configuration', () => {
     expect(budgets).toEqual([3, 3]);
   });
 
-  it('accepts only the order-service as a caller, with a current and previous token', () => {
+  it('accepts the order-service and the api as callers, each with a current and previous token', () => {
     process.env.INTERNAL_CALLER_TOKEN_ORDER_SERVICE = 'order-current';
     process.env.INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS = 'order-previous';
+    process.env.INTERNAL_CALLER_TOKEN_API = 'api-current';
 
-    expect(configuration().internalApi.callers).toEqual({ 'order-service': ['order-current', 'order-previous'] });
+    expect(configuration().internalApi.callers).toEqual({
+      'order-service': ['order-current', 'order-previous'],
+      api: ['api-current'],
+    });
   });
 
   it('maps its user-service credentials onto the keys the shared client reads', () => {

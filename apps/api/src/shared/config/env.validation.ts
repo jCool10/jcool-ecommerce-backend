@@ -286,6 +286,20 @@ export class EnvironmentVariables extends PlatformEnv {
   @Min(100)
   ID_SERVICE_TIMEOUT_MS?: number;
 
+  // Stock levels for the product page.
+  @IsUrl(HTTP_URL)
+  INVENTORY_SERVICE_URL!: string;
+
+  @IsString()
+  @MinLength(32)
+  INVENTORY_SERVICE_TOKEN!: string;
+
+  @IsOptional()
+  @StrictInt()
+  @IsInt()
+  @Min(100)
+  INVENTORY_SERVICE_TIMEOUT_MS?: number;
+
   // Optional, like every caller token: the guard is what refuses a boot with none.
   @IsOptional()
   @IsString()

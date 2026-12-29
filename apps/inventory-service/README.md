@@ -1,6 +1,6 @@
 # inventory-service
 
-Owns stock and the checkout's TCC holds, from its own Postgres (`inventory-postgres`): `stock_levels`, `reservations` and the per-order fence `reservation_orders`. The order-service's checkout saga calls it over `/internal/v1/reservations`; the gateway sends `/admin/inventory*` here and answers `/internal/*` with 404 on the public listener.
+Owns stock and the checkout's TCC holds, from its own Postgres (`inventory-postgres`): `stock_levels`, `reservations` and the per-order fence `reservation_orders`. The order-service's checkout saga calls it over `/internal/v1/reservations` and the api reads stock levels over `/internal/v1/stock/availability`; the gateway sends `/admin/inventory*` here and answers `/internal/*` with 404 on the public listener.
 
 ## API
 
@@ -11,6 +11,7 @@ Owns stock and the checkout's TCC holds, from its own Postgres (`inventory-postg
 | `POST /internal/v1/reservations/:orderId/release` | `HELD` to `RELEASED`. With no header it writes `FENCED`, so a Try that arrives later is refused. |
 | `POST /internal/v1/reservations/:orderId/restock` | `COMMITTED` to `RESTOCKED`: on-hand comes back. |
 | `POST /internal/v1/reservations/status` | Body `{ orderIds }`, 1 to 200 ids. `200 { statuses: { [orderId]: status or null } }`. |
+| `POST /internal/v1/stock/availability` | Body `{ variantIds }`, 1 to 100 ids. `200 { levels: { [variantId]: level } }` with `IN_STOCK`, `LOW_STOCK` (at most `STOCK_LOW_THRESHOLD` available) or `OUT_OF_STOCK`, which is also the answer for a variant with no level. One query, no lock, never a quantity. |
 | `GET /admin/inventory/:variantId` | `{ variantId, quantityOnHand, quantityReserved, available }`, `404` with no level. |
 | `PUT /admin/inventory/:variantId` | Body `{ quantityOnHand }`, 0 to 1,000,000,000. Creates or restates the level; `409` below what is reserved. |
 | `POST /admin/inventory/:variantId/adjust` | Body `{ delta }`, non-zero and within 1,000,000,000 either way. `404` for a level never set, `409` when it would oversell, go below zero or pass 1,000,000,000. |
@@ -18,7 +19,7 @@ Owns stock and the checkout's TCC holds, from its own Postgres (`inventory-postg
 
 A command answers `200 { outcome }` with `APPLIED` or `IDEMPOTENT` (the header was already where it leads), and `409 CONFLICT` from a state it cannot move from. Every route is idempotent per order through `reservation_orders`, so retrying after a lost answer is safe. Anything the participant throws is `503` with `Retry-After: 1` and writes nothing, and the `code` says whose fault it was. `LOCK_BUDGET_EXHAUSTED` means rows another transaction held outlasted `INVENTORY_TRY_LOCK_TIMEOUT_MS`: that is contention on a hot SKU, logged at warn, and the caller's breaker does not count it. `ID_SERVICE_UNAVAILABLE` means a Try could not get its ids from the id-service; only a Try mints, so the breaker that Commit and Release share does not count it either. A bare `503` (a database fault, a pool wait, a statement that ran long without waiting on a lock) is a fault and counts. The lock budget starts after the ids are minted, so a slow id-service cannot spend it.
 
-`/internal/*` takes `Authorization: Bearer <INTERNAL_CALLER_TOKEN_ORDER_SERVICE>` from the order-service, its only caller; `_PREVIOUS` is also accepted while rotating. It is unthrottled: every call comes from a private address. `/admin/*` takes an `ADMIN` access token signed by the user-service, checked against its JWKS, the denylist and the session epoch in Redis; an epoch missing from Redis is read from the user-service with `USER_SERVICE_TOKEN`. An admin write that would break a `CHECK` answers `409`, not `500`: the constraint is the authority on what a level may become, and a violation is a fact about stock rather than a malformed request.
+`/internal/*` takes a bearer token per caller: `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` opens `/internal/v1/reservations` alone and `INTERNAL_CALLER_TOKEN_API` opens `/internal/v1/stock/availability` alone; the other route answers `403`. Each `_PREVIOUS` is also accepted while rotating. It is unthrottled: every call comes from a private address. `/admin/*` takes an `ADMIN` access token signed by the user-service, checked against its JWKS, the denylist and the session epoch in Redis; an epoch missing from Redis is read from the user-service with `USER_SERVICE_TOKEN`. An admin write that would break a `CHECK` answers `409`, not `500`: the constraint is the authority on what a level may become, and a violation is a fact about stock rather than a malformed request.
 
 ## Stock
 
@@ -44,8 +45,10 @@ Besides the platform variables (`NODE_ENV`, `PORT`, `DATABASE_URL`, `DB_*`, `RED
 | `USER_SERVICE_URL` | required | For the epoch read only. |
 | `USER_SERVICE_TOKEN` | required | The user-service's `INTERNAL_CALLER_TOKEN_INVENTORY_SERVICE`. At least 32 characters. |
 | `USER_SERVICE_TIMEOUT_MS` | `500` | |
-| `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` | required | The order-service's `INVENTORY_SERVICE_TOKEN`, at least 32 characters. Optional to env validation, but the guard refuses to boot without it. |
-| `INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS` | unset | Also accepted, while the order-service moves to a new token. |
+| `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` | required | The order-service's `INVENTORY_SERVICE_TOKEN`, at least 32 characters. Optional to env validation, but the guard refuses to boot with no caller token at all, and a checkout is refused without this one. |
+| `INTERNAL_CALLER_TOKEN_API` | required | The api's `INVENTORY_SERVICE_TOKEN`, at least 32 characters. Without it the service boots and the api shows every stock level as `UNKNOWN`. |
+| `INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS`, `INTERNAL_CALLER_TOKEN_API_PREVIOUS` | unset | Also accepted, while that caller moves to a new token. |
+| `STOCK_LOW_THRESHOLD` | `5` | Available units at or below which a variant reads `LOW_STOCK`. |
 | `CATALOG_PUBLIC_URL` | required | Public catalog the stock seed lists variants from. |
 | `INVENTORY_LOCK_STRATEGY` | `pessimistic` | Or `optimistic` or `conditional`. |
 | `INVENTORY_OPTIMISTIC_MAX_RETRIES` | `3` | 0 to 10. |
@@ -76,4 +79,4 @@ pnpm --filter @jcool/inventory-service test        # unit
 pnpm --filter @jcool/inventory-service test:e2e    # Postgres and Redis via Testcontainers
 ```
 
-In Compose, `docker compose up -d --build` runs it in-network as `inventory-service:3000` (published on 127.0.0.1:3004) after the one-shot `inventory-migrate`, and the gateway on 8080 routes `/admin/inventory*` to it. Don't run it on the host at the same time: both bind 3004. The order-service reaches it at `INVENTORY_SERVICE_URL` with `INVENTORY_SERVICE_TOKEN`, which must equal `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` here.
+In Compose, `docker compose up -d --build` runs it in-network as `inventory-service:3000` (published on 127.0.0.1:3004) after the one-shot `inventory-migrate`, and the gateway on 8080 routes `/admin/inventory*` to it. Don't run it on the host at the same time: both bind 3004. The order-service reaches it at `INVENTORY_SERVICE_URL` with `INVENTORY_SERVICE_TOKEN`, which must equal `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` here; the api uses the same two names, against `INTERNAL_CALLER_TOKEN_API`.

@@ -2,6 +2,7 @@ import { Controller, Get, Param, Query } from '@nestjs/common';
 import { ApiNotFoundResponse, ApiOkResponse, ApiParam, ApiTags } from '@nestjs/swagger';
 import { Public } from '@jcool/platform/rbac';
 import {
+  GetProductAvailabilityUseCase,
   GetProductDetailUseCase,
   ListProductsUseCase,
   SearchProductsUseCase,
@@ -9,6 +10,7 @@ import {
 import {
   ListProductsQueryDto,
   PaginatedProductsResponseDto,
+  ProductAvailabilityResponseDto,
   ProductResponseDto,
   ProductSearchResponseDto,
   SearchHitDto,
@@ -23,6 +25,7 @@ export class CatalogController {
   constructor(
     private readonly listProducts: ListProductsUseCase,
     private readonly getProductDetail: GetProductDetailUseCase,
+    private readonly getProductAvailability: GetProductAvailabilityUseCase,
     private readonly searchProducts: SearchProductsUseCase,
   ) {}
 
@@ -74,5 +77,18 @@ export class CatalogController {
   async detail(@Param('idOrSlug', ParseProductIdOrSlugPipe) idOrSlug: string): Promise<ProductResponseDto> {
     const { product, imageUrls } = await this.getProductDetail.execute(idOrSlug);
     return ProductResponseDto.fromEntity(product, imageUrls);
+  }
+
+  // Its own route: the product is cached for a minute, stock for a second, and an inventory outage
+  // must not take the product page with it.
+  @Public()
+  @Get(':idOrSlug/availability')
+  @ApiParam({ name: 'idOrSlug', description: 'Product id (decimal string) or slug' })
+  @ApiOkResponse({ type: ProductAvailabilityResponseDto })
+  @ApiNotFoundResponse({ description: 'Product not found or not ACTIVE' })
+  async availability(
+    @Param('idOrSlug', ParseProductIdOrSlugPipe) idOrSlug: string,
+  ): Promise<ProductAvailabilityResponseDto> {
+    return ProductAvailabilityResponseDto.fromResult(await this.getProductAvailability.execute(idOrSlug));
   }
 }

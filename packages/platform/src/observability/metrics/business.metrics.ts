@@ -6,6 +6,7 @@ import { toError } from '@jcool/kernel';
 import type {
   BreakerCallResult,
   BreakerState,
+  CacheName,
   CacheResult,
   CartOperation,
   CheckoutInvariantKind,
@@ -77,7 +78,7 @@ export class BusinessMetrics implements MetricsPort {
     @InjectMetric(ORDER_VALUE_MINOR) private readonly orderValue: Histogram<string>,
     @InjectMetric(CART_OPERATIONS_TOTAL) private readonly cartOps: Counter<string>,
     @InjectMetric(AUTH_EVENTS_TOTAL) private readonly authEvents: Counter<string>,
-    @InjectMetric(CATALOG_CACHE_OPERATIONS_TOTAL) private readonly catalogCacheOps: Counter<string>,
+    @InjectMetric(CATALOG_CACHE_OPERATIONS_TOTAL) private readonly cacheOps: Counter<string>,
     @InjectMetric(MESSAGING_PUBLISH_TOTAL) private readonly eventsPublished: Counter<string>,
     @InjectMetric(MESSAGING_CONSUME_TOTAL) private readonly eventsConsumed: Counter<string>,
     @InjectMetric(MESSAGING_CONSUME_RETRIES_TOTAL) private readonly consumeRetries: Counter<string>,
@@ -125,8 +126,8 @@ export class BusinessMetrics implements MetricsPort {
     this.safely('auth_event', () => this.authEvents.inc({ event, outcome }));
   }
 
-  recordCatalogCacheOperation(result: CacheResult): void {
-    this.safely('catalog_cache_operation', () => this.catalogCacheOps.inc({ cache: 'catalog', result }));
+  recordCacheOperation(cache: CacheName, result: CacheResult): void {
+    this.safely('cache_operation', () => this.cacheOps.inc({ cache, result }));
   }
 
   recordEventPublished(eventType: string, result: PublishResult): void {
@@ -190,8 +191,8 @@ export class BusinessMetrics implements MetricsPort {
     this.safely('media_bytes_reclaimed', () => this.mediaBytesReclaimed.inc(bytes));
   }
 
-  observeCacheRebuild(seconds: number): void {
-    this.safely('cache_rebuild', () => this.cacheRebuildDuration.observe(seconds));
+  observeCacheRebuild(cache: CacheName, seconds: number): void {
+    this.safely('cache_rebuild', () => this.cacheRebuildDuration.observe({ cache }, seconds));
   }
 
   setBreakerState(breaker: string, state: BreakerState): void {

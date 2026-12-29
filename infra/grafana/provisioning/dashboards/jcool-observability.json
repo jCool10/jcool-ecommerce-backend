@@ -545,14 +545,14 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "histogram_quantile(0.95, sum(rate(cache_rebuild_duration_seconds_bucket[5m])) by (le))",
-          "legendFormat": "p95",
+          "expr": "histogram_quantile(0.95, sum(rate(cache_rebuild_duration_seconds_bucket[5m])) by (cache, le))",
+          "legendFormat": "{{cache}} p95",
           "refId": "A"
         },
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "histogram_quantile(0.99, sum(rate(cache_rebuild_duration_seconds_bucket[5m])) by (le))",
-          "legendFormat": "p99",
+          "expr": "histogram_quantile(0.99, sum(rate(cache_rebuild_duration_seconds_bucket[5m])) by (cache, le))",
+          "legendFormat": "{{cache}} p99",
           "refId": "B"
         }
       ]

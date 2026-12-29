@@ -18,9 +18,9 @@ groups:
       # is already the incident.
       - alert: CircuitBreakerOpen
         expr: |
-          max by (breaker) (circuit_breaker_state{breaker!="throttler_redis"}) >= 1
+          max by (breaker) (circuit_breaker_state{breaker!~"throttler_redis|stock_availability"}) >= 1
           and
-          max by (breaker) (max_over_time(circuit_breaker_state{breaker!="throttler_redis"}[5m])) >= 2
+          max by (breaker) (max_over_time(circuit_breaker_state{breaker!~"throttler_redis|stock_availability"}[5m])) >= 2
         for: 1m
         labels:
           severity: page
@@ -45,6 +45,20 @@ groups:
         annotations:
           summary: '{{ $labels.job }} is counting rate limits in process'
           description: 'The rate limiter of {{ $labels.job }} has not reached Redis for 2 minutes, so each replica counts by itself: every limit is multiplied by the replica count, and restarts from zero with the process. Public routes keep serving. Fix Redis; the limiter goes back to it by itself. RUNBOOK → Datastores → RedisDown.'
+
+      # Not a page: the storefront shows no stock level but sells as before, and checkout has a breaker of
+      # its own. Same two clauses as above.
+      - alert: StockLevelsUnknown
+        expr: |
+          max(circuit_breaker_state{breaker="stock_availability"}) >= 1
+          and
+          max(max_over_time(circuit_breaker_state{breaker="stock_availability"}[5m])) >= 2
+        for: 2m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'Product pages show no stock level'
+          description: 'The api has had no answer from the inventory-service within INVENTORY_SERVICE_TIMEOUT_MS for 2 minutes, so availability reads UNKNOWN. Everything else serves as before, and it recovers by itself. If CircuitBreakerOpen or InventoryScrapeDown fires too, work on that one; alone, the inventory-service is slow for the api or unreachable from it.'
 
       # Threshold is a placeholder over the ~21 req/s k6 baseline recorded in slo-burn-rate.yml's
       # header — one rejection per

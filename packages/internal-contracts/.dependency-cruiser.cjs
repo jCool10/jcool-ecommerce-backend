@@ -14,8 +14,8 @@ module.exports = {
       name: 'runtime-never-loads-testing',
       severity: 'error',
       comment: 'The contract cases are for test runners; production code reaches only the root entry.',
-      from: { path: '^src/', pathNot: ['^src/testing\\.ts$', '/contract-cases\\.ts$', '/http-contract-driver\\.ts$', '\\.spec\\.ts$'] },
-      to: { path: ['^src/testing\\.ts$', '/contract-cases\\.ts$', '/http-contract-driver\\.ts$'] },
+      from: { path: '^src/', pathNot: ['^src/testing\\.ts$', 'contract-cases\\.ts$', '/http-contract-driver\\.ts$', '\\.spec\\.ts$'] },
+      to: { path: ['^src/testing\\.ts$', 'contract-cases\\.ts$', '/http-contract-driver\\.ts$'] },
     },
     {
       name: 'no-reach-outside-package',

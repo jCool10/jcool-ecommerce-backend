@@ -64,6 +64,12 @@ export default () => ({
     // Covers the gateway's retries across replicas, not one attempt.
     timeoutMs: parseIntOr(process.env.ID_SERVICE_TIMEOUT_MS, 2_000),
   },
+  inventoryService: {
+    url: process.env.INVENTORY_SERVICE_URL,
+    token: process.env.INVENTORY_SERVICE_TOKEN,
+    // Per call. A reader that waited out another's call makes its own, so UNKNOWN can take twice this.
+    timeoutMs: parseIntOr(process.env.INVENTORY_SERVICE_TIMEOUT_MS, 500),
+  },
   // Who may read carts and SKU views on /internal/v1.
   internalApi: {
     callers: callerTokensFromEnv(['order-service']),

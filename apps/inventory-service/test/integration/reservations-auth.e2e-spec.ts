@@ -3,21 +3,19 @@ import { Reflector } from '@nestjs/core';
 import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { SESSION_EPOCH_KEY_PREFIX } from '@jcool/auth-verifier';
-import { RESERVATION_COMMANDS, reservationRoutes } from '@jcool/internal-contracts';
+import { RESERVATION_COMMANDS, reservationRoutes, stockRoutes } from '@jcool/internal-contracts';
 import { INTERNAL_CALLERS_KEY } from '@jcool/platform/internal-api';
 import { ReservationsController } from '../../src/modules/inventory/interface/internal/reservations.controller';
 import { authHeader } from '../setup/bearer.helper';
 import { seedStock } from '../setup/fixtures/inventory.fixture';
 import { createTestAdminPrincipal, createTestPrincipal } from '../setup/fixtures/principal.fixture';
-import { E2E_CALLER_TOKEN } from '../setup/e2e-env';
+import { E2E_API_CALLER_TOKEN, E2E_CALLER_TOKEN } from '../setup/e2e-env';
 import { closeAppAfterAll, internalPost, redisOf } from '../setup/harness';
 import { testId } from '../setup/id-service-stub';
 import { createTestApp } from '../setup/test-app.factory';
 import { userServiceStub } from '../setup/user-service-stub';
 
 const PREVIOUS_TOKEN = 'e2e-order-service-caller-token-previous-0000';
-// What the api called with before checkout left it; Railway may still hold it until the next apply.
-const OLD_API_TOKEN = 'e2e-api-caller-token-not-a-real-secret-00000';
 
 const holdUntil = () => new Date(Date.now() + 3_600_000).toISOString();
 
@@ -35,10 +33,7 @@ describe('Internal and admin auth (integration)', () => {
   let app: INestApplication;
 
   beforeAll(async () => {
-    app = await createTestApp({
-      INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS: PREVIOUS_TOKEN,
-      INTERNAL_CALLER_TOKEN_API: OLD_API_TOKEN,
-    });
+    app = await createTestApp({ INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS: PREVIOUS_TOKEN });
   });
   closeAppAfterAll(() => app);
 
@@ -77,10 +72,19 @@ describe('Internal and admin auth (integration)', () => {
       expect(statuses.filter((line) => !line.endsWith(' 401'))).toEqual([]);
     });
 
-    it('refuses the token the api called with, on every route (401)', async () => {
-      const statuses = await statusesWith([OLD_API_TOKEN]);
+    it('refuses the api on every reservation route (403)', async () => {
+      const statuses = await statusesWith([E2E_API_CALLER_TOKEN]);
 
-      expect(statuses.filter((line) => !line.endsWith(' 401'))).toEqual([]);
+      expect(statuses.filter((line) => !line.endsWith(' 403'))).toEqual([]);
+    });
+
+    it('lets the api alone read availability', async () => {
+      const statusFor = async (token: string | null) =>
+        (await internalPost(app, stockRoutes.availability, token).send({ variantIds: [testId()] })).status;
+
+      expect([await statusFor(E2E_API_CALLER_TOKEN), await statusFor(E2E_CALLER_TOKEN), await statusFor(null)]).toEqual(
+        [200, 403, 401],
+      );
     });
 
     it('accepts the order-service, and its previous token while it rolls over', async () => {
@@ -93,7 +97,7 @@ describe('Internal and admin auth (integration)', () => {
     });
 
     // The guard refuses a route that names no caller, so a handler-level override could only narrow it.
-    it('admits only the order-service on every internal route', () => {
+    it('admits only the order-service on every reservation route', () => {
       const reflector = app.get(Reflector);
       const handlers = ['tryReserve', 'commit', 'release', 'restock', 'status'] as const;
 
@@ -155,8 +159,8 @@ describe('Internal and admin auth (integration)', () => {
 
 describe('Boot without a caller token (integration)', () => {
   it('refuses to start, so the internal API is never left open', async () => {
-    await expect(createTestApp({ INTERNAL_CALLER_TOKEN_ORDER_SERVICE: undefined })).rejects.toThrow(
-      'no internal caller token is set',
-    );
+    await expect(
+      createTestApp({ INTERNAL_CALLER_TOKEN_ORDER_SERVICE: undefined, INTERNAL_CALLER_TOKEN_API: undefined }),
+    ).rejects.toThrow('no internal caller token is set');
   });
 });

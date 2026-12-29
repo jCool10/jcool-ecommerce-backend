@@ -1594,7 +1594,7 @@ wget -qO- localhost:9090/api/v1/targets | grep -o '"lastError":"[^"]*"'
 
 ##### InventoryScrapeDown
 
-Prometheus has not scraped the inventory-service (`job="jcool-inventory"`) for 5 minutes. Its own metrics are blind, and if it is down rather than unreachable from Prometheus, checkout is stopped too: the order-service's Try fails and checkout answers `503` with `Retry-After`, and once `BREAKER_ERROR_THRESHOLD_PCT` of the calls in the breaker's window have failed (with at least `BREAKER_VOLUME_THRESHOLD` made), the `inventory-service` breaker opens, `CircuitBreakerOpen{breaker="inventory-service"}` fires, and the order-service stops calling it until `BREAKER_RESET_TIMEOUT_MS` lets one through. Sagas past their Try wait in `COMMITTING_STOCK` or `COMPENSATING`, retrying, and move by themselves once it answers. Read the target the same way as for [ApiScrapeDown](#apiscrapedown):
+Prometheus has not scraped the inventory-service (`job="jcool-inventory"`) for 5 minutes. Its own metrics are blind, and if it is down rather than unreachable from Prometheus, checkout is stopped too: the order-service's Try fails and checkout answers `503` with `Retry-After`, and once `BREAKER_ERROR_THRESHOLD_PCT` of the calls in the breaker's window have failed (with at least `BREAKER_VOLUME_THRESHOLD` made), the `inventory-service` breaker opens, `CircuitBreakerOpen{breaker="inventory-service"}` fires, and the order-service stops calling it until `BREAKER_RESET_TIMEOUT_MS` lets one through. Sagas past their Try wait in `COMMITTING_STOCK` or `COMPENSATING`, retrying, and move by themselves once it answers. The storefront's stock levels read `UNKNOWN` meanwhile, behind the api's own `stock_availability` breaker (`StockLevelsUnknown`, a ticket); the api's other routes are unaffected. Read the target the same way as for [ApiScrapeDown](#apiscrapedown):
 
 ```sh
 # container (prometheus)
@@ -1732,9 +1732,10 @@ Every internal API admits each caller by a token of its own, and each route list
 | user-service      | order-service     | `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` (+ `_PREVIOUS`)     | `USER_SERVICE_TOKEN` (reference)      | `sessions/:userId/epoch`, `users/:id/summary`                        |
 | api               | order-service     | `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` (+ `_PREVIOUS`)     | `API_SERVICE_TOKEN` (reference)       | `/internal/v1/carts/:userId/lines`, `/internal/v1/catalog/sku-views` |
 | inventory-service | order-service     | `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` (+ `_PREVIOUS`)     | `INVENTORY_SERVICE_TOKEN` (reference) | `/internal/v1/reservations/*`                                        |
+| inventory-service | api               | `INTERNAL_CALLER_TOKEN_API` (+ `_PREVIOUS`)               | `INVENTORY_SERVICE_TOKEN` (reference) | `/internal/v1/stock/availability`                                    |
 | payment-service   | order-service     | `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` (+ `_PREVIOUS`)     | `PAYMENT_SERVICE_TOKEN` (reference)   | `/internal/v1/payments/*`                                            |
 
-The caller's variable is a reference to the callee's in `.railway/railway.ts`, so only the callee's is ever set by hand. A callee refuses to boot with no caller token at all, or with two callers sharing one. The inventory-service and the payment-service admit the order-service alone: they hold no token for the api, and a token the api once called with is answered `401`. The user-service's `users/:id/summary` admits the order-service alone, so the api's token on it is answered `403`; the api keeps `sessions/:userId/epoch` and `cutover/digest`.
+The caller's variable is a reference to the callee's in `.railway/railway.ts`, so only the callee's is ever set by hand. A callee refuses to boot with no caller token at all, or with two callers sharing one. The payment-service admits the order-service alone: it holds no token for the api, and a token the api once called with is answered `401`. On the inventory-service the api may read stock levels and nothing else, so its token on `/internal/v1/reservations` is answered `403`, as the order-service's is on `/internal/v1/stock/availability`. The user-service's `users/:id/summary` admits the order-service alone, so the api's token on it is answered `403`; the api keeps `sessions/:userId/epoch` and `cutover/digest`.
 
 #### Set one
 
@@ -1743,12 +1744,13 @@ Each value is generated on its own and goes in through stdin, so it is never on 
 ```bash
 # local, after `railway link`
 openssl rand -hex 32 | tr -d '\n' | railway variable set INTERNAL_CALLER_TOKEN_INVENTORY_SERVICE --stdin --service user-service --skip-deploys
+openssl rand -hex 32 | tr -d '\n' | railway variable set INTERNAL_CALLER_TOKEN_API --stdin --service inventory-service --skip-deploys
 for s in jcool-ecommerce-backend inventory-service payment-service user-service; do
   openssl rand -hex 32 | tr -d '\n' | railway variable set INTERNAL_CALLER_TOKEN_ORDER_SERVICE --stdin --service "$s" --skip-deploys
 done
 ```
 
-Then deploy the callee, then the caller, which reads the new value through its reference only once it redeploys.
+Then deploy the callee, then the caller, which reads the new value through its reference only once it redeploys. The api refuses to boot without its `INVENTORY_SERVICE_TOKEN`, so on an environment that has no `INTERNAL_CALLER_TOKEN_API` yet, set it before the api that needs it deploys.
 
 #### Rotate one
 
@@ -1771,11 +1773,11 @@ The api and the user-service pair on `INTERNAL_API_TOKEN` rotates the same way (
 
 The callee logs each refusal at warn as `request rejected`, with the reason in `cause` and never the token:
 
-- **`401`, `internal caller token not recognized`.** The caller sends a value the callee does not hold: the caller has not redeployed since a rotation, or the callee's variable was set without a redeploy. Redeploy the one that is behind. A caller that is no longer configured at all, such as the api on the inventory-service or the payment-service, reads the same way.
+- **`401`, `internal caller token not recognized`.** The caller sends a value the callee does not hold: the caller has not redeployed since a rotation, or the callee's variable was set without a redeploy. Redeploy the one that is behind. A caller that is no longer configured at all, such as the api on the payment-service, reads the same way.
 - **`401`, `missing internal caller bearer token`.** The caller sends none; its `*_SERVICE_TOKEN` is empty.
 - **`403`, `internal caller <name> is not allowed on this route`.** The token is valid, but that caller is not on the route's list. That is a code change, not a variable: the route's `@InternalCallers(...)` decides.
 
-On the order-service's side a refused Try or cart read is a checkout `503`, a refused `/pay` is a `502`, a refused user-service read leaves `order.paid` on its ladder, and refused commands keep retrying in their saga until the token is put right.
+On the order-service's side a refused Try or cart read is a checkout `503`, a refused `/pay` is a `502`, a refused user-service read leaves `order.paid` on its ladder, and refused commands keep retrying in their saga until the token is put right. On the api's side a refused stock read shows every level as `UNKNOWN` and logs an error, since it does not heal by itself.
 
 #### Check that no two tokens match
 
@@ -1788,6 +1790,7 @@ for v in INTERNAL_CALLER_TOKEN_ORDER_SERVICE INTERNAL_CALLER_TOKEN_ORDER_SERVICE
 for s in inventory-service payment-service; do
   for v in INTERNAL_CALLER_TOKEN_ORDER_SERVICE INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS; do echo "$s $v $(fp $s $v)"; done
 done
+for v in INTERNAL_CALLER_TOKEN_API INTERNAL_CALLER_TOKEN_API_PREVIOUS; do echo "inventory-service $v $(fp inventory-service $v)"; done
 for v in INTERNAL_API_TOKEN INTERNAL_API_TOKEN_PREVIOUS INTERNAL_CALLER_TOKEN_INVENTORY_SERVICE INTERNAL_CALLER_TOKEN_INVENTORY_SERVICE_PREVIOUS INTERNAL_CALLER_TOKEN_ORDER_SERVICE INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS; do echo "user-service $v $(fp user-service $v)"; done
 ```
 
@@ -1842,6 +1845,8 @@ The api's order tables, and with them the old checkout, were removed by the late
 
 ### The contract step
 
+This is the record of a change already made. Two of the names below exist again for another purpose: the api's `INVENTORY_SERVICE_*` and the inventory-service's `INTERNAL_CALLER_TOKEN_API` now carry the storefront's stock levels, and must not be removed.
+
 The last change of the extraction deletes what the order-service made unnecessary. The api drops its order tables ([`0035_drop_retired_order_tables.sql`](./apps/api/src/shared/infrastructure/database/migrations/0035_drop_retired_order_tables.sql): `orders`, `order_items`, `idempotency_keys` and the `order_status` and `idempotency_status` enums), loses the variables of the saga, the participants and the mail, and goes back to the plain `node:24-alpine` image of the root `Dockerfile`, because it no longer carries Temporal's native core. The inventory-service and the payment-service admit the order-service alone, and the user-service's `users/:id/summary` admits it alone too. It needs no freeze, since checkout does not change owner and the running code reads none of what is deleted. It goes through CD like any destructive change:
 
 1. **Back up** the api's `Postgres` ([Back up](#back-up)): the migration drops tables.
@@ -1854,7 +1859,7 @@ The change touches nothing under `infra/prometheus/`, so Prometheus is not redep
 
 ### Rollback rules
 
-Nothing moves checkout back into the api. The contract step dropped the api's order tables, the participants admit only the order-service, the api carries no Temporal, participant or mail variable, and its image has no Temporal worker. A failure after that point is fixed forward: a commit that restores the behavior needed, shipped through CD.
+Nothing moves checkout back into the api. The contract step dropped the api's order tables, the participants take holds and payments from the order-service alone, the api carries no Temporal, payment or mail variable (its `INVENTORY_SERVICE_*` only reads stock levels), and its image has no Temporal worker. A failure after that point is fixed forward: a commit that restores the behavior needed, shipped through CD.
 
 - **A deploy that fails its healthcheck changes nothing.** Railway gates the traffic switch on `/health/ready` and CD stops at that service, so production keeps the code it runs. Fix the cause and **Re-run all jobs**. With Temporal down the cause is Temporal ([Temporal down](#temporal-down)), because the order-service's readiness includes it.
 - **A rollback is a forward commit.** Keep `.railway/railway.ts`, every migration and `_journal.json`, `infra/prometheus` and the freeze matcher as merged, so CD's plan stays empty. A plan with a destroy means the commit is wrong: never run `--confirm-destructive` or approve a destroy for a rollback ([Review a destructive change](#review-a-destructive-change)).
@@ -2304,7 +2309,7 @@ The order-service and the inventory-service verify tokens the same way, with var
 
 ## The inventory-service
 
-`apps/inventory-service` owns stock: `stock_levels`, the holds in `reservations` and their per-order headers in `reservation_orders`, on its own Postgres (`inventory-postgres`). The order-service's checkout saga calls `/internal/v1/reservations` with `INVENTORY_SERVICE_TOKEN`, and the gateway routes `/admin/inventory` and `/admin/inventory/*` to it; it has no public domain. CD deploys it after the user-service and before the payment-service. Its routes and variables are in its [README](./apps/inventory-service/README.md).
+`apps/inventory-service` owns stock: `stock_levels`, the holds in `reservations` and their per-order headers in `reservation_orders`, on its own Postgres (`inventory-postgres`). The order-service's checkout saga calls `/internal/v1/reservations` and the api reads `/internal/v1/stock/availability`, each with its own `INVENTORY_SERVICE_TOKEN`, and the gateway routes `/admin/inventory` and `/admin/inventory/*` to it; it has no public domain. CD deploys it after the user-service and before the payment-service. Its routes and variables are in its [README](./apps/inventory-service/README.md).
 
 It depends on the id-service for every row it writes (`ID_SERVICE_URL`, `x-caller: inventory-service`), on the shared Redis for the admin routes' denylist and session epochs, and on the user-service for an epoch missing from Redis (`USER_SERVICE_TOKEN`). Its readiness covers its Postgres and Redis only.
 

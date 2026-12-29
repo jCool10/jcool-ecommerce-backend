@@ -70,6 +70,16 @@ export class EnvironmentVariables extends PlatformEnv {
   @MinLength(32)
   INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS?: string;
 
+  @IsOptional()
+  @IsString()
+  @MinLength(32)
+  INTERNAL_CALLER_TOKEN_API?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(32)
+  INTERNAL_CALLER_TOKEN_API_PREVIOUS?: string;
+
   // The public catalog the stock seed lists variants from.
   @IsUrl(HTTP_URL)
   CATALOG_PUBLIC_URL!: string;
@@ -92,6 +102,12 @@ export class EnvironmentVariables extends PlatformEnv {
   @Min(100)
   @Max(30_000)
   INVENTORY_TRY_LOCK_TIMEOUT_MS?: number;
+
+  @IsOptional()
+  @StrictInt()
+  @IsInt()
+  @Min(0)
+  STOCK_LOW_THRESHOLD?: number;
 
   @IsOptional()
   @IsStrictBoolean()

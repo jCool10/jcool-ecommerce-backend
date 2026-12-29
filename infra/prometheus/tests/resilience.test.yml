@@ -111,6 +111,29 @@ tests:
         alertname: RateLimitDegraded
         exp_alerts: []
 
+  # The storefront without stock levels still sells, so its breaker is a ticket and never the page.
+  - interval: 15s
+    input_series:
+      - series: 'circuit_breaker_state{breaker="stock_availability", job="jcool-api", instance="a"}'
+        values: '2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 0+0x40'
+      - series: 'circuit_breaker_state{breaker="stock_availability", job="jcool-api", instance="b"}'
+        values: '0+0x64'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: StockLevelsUnknown
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: 'Product pages show no stock level'
+              description: 'The api has had no answer from the inventory-service within INVENTORY_SERVICE_TIMEOUT_MS for 2 minutes, so availability reads UNKNOWN. Everything else serves as before, and it recovers by itself. If CircuitBreakerOpen or InventoryScrapeDown fires too, work on that one; alone, the inventory-service is slow for the api or unreachable from it.'
+      - eval_time: 3m
+        alertname: CircuitBreakerOpen
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: StockLevelsUnknown
+        exp_alerts: []
+
   # The stampede itself: every waiter behind one hot key times out at once, then it is over. This is
   # the shape a `rate[5m]` held `for: 5m` could not catch — the burst leaves the rate window at the
   # same evaluation the `for` timer completes.

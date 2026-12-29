@@ -62,7 +62,7 @@ export class CachingProductRepository implements ProductRepositoryPort {
   async findManyActive(criteria: FindManyActiveCriteria): Promise<FindManyActiveResult> {
     const version = await this.generations.current(CATALOG_CACHE_VERSION_KEY);
     if (version === null) {
-      this.metrics.recordCatalogCacheOperation('error');
+      this.metrics.recordCacheOperation('catalog', 'error');
       return this.swrCacheService.readThroughShared(productListReadKey(criteria), () =>
         this.source.findManyActive(criteria),
       );
@@ -82,7 +82,7 @@ export class CachingProductRepository implements ProductRepositoryPort {
   async findActiveByIdOrSlug(idOrSlug: string): Promise<Product | null> {
     const version = await this.generations.current(CATALOG_CACHE_VERSION_KEY);
     if (version === null) {
-      this.metrics.recordCatalogCacheOperation('error');
+      this.metrics.recordCacheOperation('catalog', 'error');
       return this.swrCacheService.readThroughShared(productDetailReadKey(idOrSlug), () =>
         this.source.findActiveByIdOrSlug(idOrSlug),
       );

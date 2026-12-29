@@ -132,7 +132,7 @@ export const BUSINESS_METRIC_PROVIDERS: Provider[] = [
   }),
   makeCounterProvider({
     name: CATALOG_CACHE_OPERATIONS_TOTAL,
-    help: 'Catalog cache lookups. Exactly one outcome per lookup: hit_local when this process answered from memory, hit_fresh/hit_stale/miss when Redis answered or was refilled, error/error_fallthrough when Redis was unreachable and Postgres answered instead. The same metric also counts the work a lookup did — lock_acquired, rebuild, lock_wait, lock_timeout (waited for another rebuilder and got nothing), store_rejected — so a hit ratio must name the outcome values on both sides of the division instead of dividing by the total.',
+    help: 'Read-through cache lookups, by cache (catalog = product pages, availability = stock levels). Exactly one outcome per lookup: hit_local when this process answered from memory, hit_fresh/hit_stale/miss when Redis answered or was refilled, error/error_fallthrough when Redis was unreachable and the source answered instead. The same metric also counts the work a lookup did — lock_acquired, rebuild, lock_wait, lock_timeout (waited for another rebuilder and got nothing), store_rejected — so a hit ratio must name the outcome values on both sides of the division instead of dividing by the total.',
     labelNames: ['cache', 'result'],
   }),
   makeCounterProvider({
@@ -247,7 +247,8 @@ export const BUSINESS_METRIC_PROVIDERS: Provider[] = [
   }),
   makeHistogramProvider({
     name: CACHE_REBUILD_DURATION_SECONDS,
-    help: 'Time to rebuild one cache entry from its source, measured while the single-flight lock is held.',
+    help: 'Time to rebuild one cache entry from its source, measured while the single-flight lock is held, by cache.',
+    labelNames: ['cache'],
     buckets: CACHE_REBUILD_BUCKETS,
   }),
   makeGaugeProvider({

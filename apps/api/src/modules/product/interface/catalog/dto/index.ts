@@ -6,6 +6,7 @@ export * from './create-product.dto';
 export * from './create-sku.dto';
 export * from './list-products-query.dto';
 export * from './paginated-response.dto';
+export * from './product-availability.response.dto';
 export * from './product-response.dto';
 export * from './product-search-response.dto';
 export * from './search-products-query.dto';

@@ -33,7 +33,7 @@ describe('BusinessMetrics', () => {
     metrics.observeOrderValue(125_000);
     metrics.recordCartOperation('add');
     metrics.recordAuthEvent('login.failed', 'failure');
-    metrics.recordCatalogCacheOperation('hit_fresh');
+    metrics.recordCacheOperation('catalog', 'hit_fresh');
     metrics.recordEventPublished('order.placed', 'refused');
     metrics.recordEventConsumed('order.placed', 'duplicate');
     metrics.recordConsumeRetry('order.paid');
@@ -59,7 +59,7 @@ describe('BusinessMetrics', () => {
     metrics.observeRetentionSweepDuration('messaging:outbox', 0.2);
     metrics.recordRetentionSweepFailure('messaging:outbox');
     metrics.recordMediaBytesReclaimed(2048);
-    metrics.observeCacheRebuild(0.042);
+    metrics.observeCacheRebuild('availability', 0.042);
     metrics.setBreakerState('payment_gateway', 'open');
     metrics.recordBreakerTransition('payment_gateway', 'open');
     metrics.recordBreakerCall('payment_gateway', 'rejected');
@@ -102,7 +102,7 @@ describe('BusinessMetrics', () => {
       'retention_sweep_duration_seconds_count{sweep="messaging:outbox"} 1',
       'retention_sweep_failures_total{sweep="messaging:outbox"} 1',
       'media_bytes_reclaimed_total 2048',
-      'cache_rebuild_duration_seconds_count 1',
+      'cache_rebuild_duration_seconds_count{cache="availability"} 1',
       'circuit_breaker_state{breaker="payment_gateway"} 2',
       'circuit_breaker_transitions_total{breaker="payment_gateway",to="open"} 1',
       'circuit_breaker_calls_total{breaker="payment_gateway",result="rejected"} 1',

@@ -14,7 +14,7 @@ export default defineConfig({
         'src/**/*.spec.ts',
         'src/index.ts',
         'src/testing.ts',
-        'src/**/contract-cases.ts',
+        'src/**/*contract-cases.ts',
         'src/**/contract-mismatch.ts',
         'src/**/http-contract-driver.ts',
       ],
