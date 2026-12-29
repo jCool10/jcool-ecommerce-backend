@@ -1,8 +1,10 @@
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createTestAppWithPool } from '../setup/harness';
 import { withRedisDown } from '../setup/redis-outage';
-import { createTestApp } from '../setup/test-app.factory';
+import { resetCatalogCache } from '../setup/reset-cache';
+import { resetDatabase } from '../setup/reset-database';
 
 // Overshoots the global floor of 100 requests per 60s.
 const PROBES = 120;
@@ -12,7 +14,11 @@ describe('Health probes vs rate limiting (integration, real Redis)', () => {
 
   beforeAll(async () => {
     process.env.THROTTLE_ENABLED = 'true';
-    app = await createTestApp();
+    const resources = await createTestAppWithPool();
+    app = resources.app;
+    // A product image left by an earlier file fails GET /products here, where no storage is configured.
+    await resetDatabase(resources.pool);
+    await resetCatalogCache(app);
   });
 
   // Clears the opt-in so the next file in this worker boots with rate limiting off.

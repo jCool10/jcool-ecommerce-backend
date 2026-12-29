@@ -1,17 +1,27 @@
-// An id-service replica the spec can steer: POST /__mode/{ok|503|hang}; GET /__hits counts mints it saw.
+// An id-service replica the spec can steer: POST /__mode/{ok|503|hang|drop-idle}; GET /__hits counts mints it saw.
+// drop-idle cuts a mint that arrives on a connection left idle for almost Node's 5s keep-alive, as a real
+// replica does when the mint crosses its close.
 // A mint whose body is not the one the spec sends is refused with 400, so a retry that lost its body shows.
 // A mint's answer names the trace context the replica received.
 const http = require('node:http');
 const { hostname } = require('node:os');
 
 const EXPECTED_BODY = JSON.stringify({ count: 1 });
+const IDLE_LIMIT_MS = 4_500;
 
+const lastUsedAt = new WeakMap();
 let mode = 'ok';
 let hits = 0;
 
 http
-  .createServer((req, res) => {
-    const control = /^\/__mode\/(ok|503|hang)$/.exec(req.url ?? '');
+  .createServer({ keepAliveTimeout: 30_000 }, (req, res) => {
+    const idleMs = Date.now() - (lastUsedAt.get(req.socket) ?? Date.now());
+    lastUsedAt.set(req.socket, Date.now());
+    if (mode === 'drop-idle' && idleMs > IDLE_LIMIT_MS) {
+      req.socket.destroy();
+      return;
+    }
+    const control = /^\/__mode\/(ok|503|hang|drop-idle)$/.exec(req.url ?? '');
     if (control) {
       mode = control[1];
       // Declared text/plain so the echo cannot be sniffed as markup.

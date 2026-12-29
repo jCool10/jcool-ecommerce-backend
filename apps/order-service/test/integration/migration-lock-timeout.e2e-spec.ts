@@ -40,7 +40,8 @@ describe('Migration lock timeout (integration, real Postgres)', () => {
 
   afterAll(async () => {
     await pool.end();
-    await admin.query(`DROP DATABASE IF EXISTS "${DATABASE}" WITH (FORCE)`);
+    // Not FORCE: `pool.end()` returns before its sockets close, and killing one is an uncaught error.
+    await admin.query(`DROP DATABASE IF EXISTS "${DATABASE}"`);
     await admin.end();
     rmSync(folder, { recursive: true, force: true });
   });

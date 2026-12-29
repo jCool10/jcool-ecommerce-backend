@@ -187,6 +187,14 @@ Error-severity rules in [`apps/api/.dependency-cruiser.cjs`](../apps/api/.depend
 - **Consequences:** a memory entry keeps the `freshUntil` it was written with, so two tiers never add up to a longer fresh window. When Redis does not take the new generation of an admin write, the replica that took the write answers from Postgres and offers a new one on every read until Redis accepts it; until then the others keep the old entries, for about 100 s at most at defaults, and that is also the bound if the replica dies first. The object keys behind product images are kept in memory too, since a row never changes its key; signed URLs never are. SKU views, which prices are charged from, are not cached in either tier. Memory is bounded by `CACHE_L1_MAX_ENTRIES`, counted in products because the caller of a list chooses its page size, and entries of retired generations stay until newer ones push them out.
 - **Revisit when:** a second of staleness on another replica is too long for something the catalog shows.
 
+### Product images on public URLs, uploads still signed
+
+- **Decision:** the media bucket is readable without a signature, object by object and never as a listing, and the api builds an image's URL from `STORAGE_PUBLIC_BASE_URL` and the object key. Uploads still need a presigned `PUT`. With the variable unset the api signs every read, as before.
+- **Why:** the images are on public product pages, so a signature protected nothing, and it took two thirds to three quarters of the CPU of a catalog read ([Runtime sizing](./engineering-highlights.md#runtime-sizing)). It also gave every response new URLs, which neither a browser nor a CDN can cache.
+- **Rejected alternatives:** caching signed URLs, which must then expire before the signature does, in every tier that holds them; passing the images through the api, which spends its in-flight slots on bytes.
+- **Consequences:** anyone with a URL can read the image, including one of an unpublished product or an upload not yet attached. Keys are the asset id, which is ordered by time and not a secret, so nothing private may go into this bucket. A deleted image can outlive its object in a CDN's cache ([RUNBOOK → Serve images from a public domain](../RUNBOOK.md#serve-images-from-a-public-domain)).
+- **Revisit when:** the bucket has to hold something that is not public; that belongs in a second bucket.
+
 ### Without Redis: rate limits per process, token checks refuse
 
 - **Decision:** when Redis is down, hung or full, the rate limiter counts in process ([`ResilientThrottlerStorage`](../packages/platform/src/throttler/resilient-throttler.storage.ts), behind a breaker with a 250 ms timeout) and public routes keep serving. The access-token check does not fall back: when it cannot read the denylist and the epoch, it refuses the request. A service that starts while Redis is unreachable boots, and stays out of readiness until Redis is back and passes the durability check.

@@ -18,6 +18,7 @@ import type {
   ApplyOrderChangeInput,
   ApplyTryResultInput,
   SagaWriteResult,
+  TryWriteResult,
 } from '../../application/ports/order-repository.port';
 
 // Shared by the workflow bundle, the worker and the client. Runtime imports stay limited to the two
@@ -90,7 +91,7 @@ export interface CompensationInput {
  */
 export interface CheckoutSagaActivityFunctions {
   tryReserve(input: { orderId: string; lines: CheckoutSagaLine[]; holdUntil: string }): Promise<ParticipantTryOutcome>;
-  applyTryResult(input: ApplyTryResultInput): Promise<SagaWriteResult>;
+  applyTryResult(input: ApplyTryResultInput): Promise<TryWriteResult>;
   applyOrderChange(input: ApplyOrderChangeInput): Promise<SagaWriteResult>;
   verifyAuthorization(input: { orderId: string; paymentId: string }): Promise<AuthorizationVerdict>;
   commitStock(input: { orderId: string }): Promise<CommitOutcome>;

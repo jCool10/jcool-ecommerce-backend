@@ -96,6 +96,9 @@ export type SettledSagaOrderCursor = Pick<SettledSagaOrder, 'id' | 'finalizedAt'
 /** `already`: the order is in the target status, nothing was written. `stale`: it is somewhere else. */
 export type SagaWriteResult = 'applied' | 'already' | 'stale';
 
+/** `held`: a failed Try found the order already PENDING, so an earlier attempt's hold stands. */
+export type TryWriteResult = SagaWriteResult | 'held';
+
 /** `reason` is the rejected order's finalize_reason. */
 export type ApplyTryResultInput =
   | { orderId: string; outcome: 'HELD'; reason: null }
@@ -123,7 +126,7 @@ export interface OrderRepositoryPort {
    * `order.placed` and freezes the key with the 201 body; anything else rejects it and clears the
    * order's key, so a retry under the same key places a new order.
    */
-  applyTryResult(input: ApplyTryResultInput): Promise<SagaWriteResult>;
+  applyTryResult(input: ApplyTryResultInput): Promise<TryWriteResult>;
 
   /** One saga status change, compare-and-set on `from`, with the target status's event if it has one. */
   applyOrderChange(input: ApplyOrderChangeInput): Promise<SagaWriteResult>;

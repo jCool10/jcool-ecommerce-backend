@@ -1,7 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import type { Pool } from 'pg';
 import request from 'supertest';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ORDER_EVENTS_QUEUE } from '@jcool/internal-contracts/queues/order-events';
 import { DomainEventProcessor, InboxStore } from '@jcool/messaging';
 import {
@@ -71,6 +71,8 @@ const SHUTDOWN_FORCE_MS = 2_000;
 // and the retry finds the change already applied.
 const CONVERGE_MS = ACTIVITY_TIMEOUT_MS + RETRY_BASE_MS + 5_000;
 const CASE_TIMEOUT_MS = CONVERGE_MS + 10_000;
+// Temporal's default: how long it waits for a dead worker before it hands the task to another.
+const WORKFLOW_TASK_TIMEOUT_MS = 10_000;
 
 // Four activity slots: every hung attempt keeps one until the test releases it. 5 queue + 4 + 2 local
 // + 5 spare stays inside the pool of 20.
@@ -394,13 +396,15 @@ describe('Checkout saga crash convergence: worker restart (integration, two apps
   let second: INestApplication | undefined;
   let firstClosed = false;
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     ({ app: first, pool: firstPool } = await createTestAppWithPool(CRASH_ENV));
+    firstClosed = false;
   });
-  afterAll(async () => {
+  afterEach(async () => {
     if (!firstClosed) await first.close();
+    await second?.close();
+    second = undefined;
   });
-  closeAppAfterAll(() => second);
   resetSagasAndDatabaseBeforeEach(
     () => [first],
     () => firstPool,
@@ -435,5 +439,36 @@ describe('Checkout saga crash convergence: worker restart (integration, two apps
       await expectSettledCleanly(second, sku);
     },
     CASE_TIMEOUT_MS + 20_000,
+  );
+
+  it(
+    'pays an order authorized while the workflow task that placed it was being lost',
+    async () => {
+      const sku = await seedSellableSku(first, { onHand: ON_HAND });
+      const token = await buyerWithCart(first, sku.variantId);
+      const applyTryResult = hangAfter(ordersOf(first), 'applyTryResult');
+      const placing = checkout(first, token).then(
+        () => undefined,
+        () => undefined,
+      );
+      await applyTryResult.reached;
+      const [{ id: orderId }] = (await firstPool.query<{ id: string }>('SELECT id FROM orders')).rows;
+      expect((await readOrder(first, orderId)).status).toBe('PENDING');
+
+      await openSession(first, token, orderId).expect(201);
+      await authorizePayment(orderId);
+      await relayAuthorization(first, orderId);
+      await first.close();
+      firstClosed = true;
+      await placing;
+      ({ app: second } = await createTestAppWithPool(CRASH_ENV));
+
+      await untilOrderStatus(second, orderId, 'PAID', WORKFLOW_TASK_TIMEOUT_MS + CONVERGE_MS);
+      expect(payment.providerCaptures(orderId)).toBe(1);
+      expect(await orderEventTypes(second, orderId)).toEqual(['order.placed', 'order.paid']);
+      expect((await reservationsFor(second, orderId)).map(({ status }) => status)).toEqual(['COMMITTED']);
+      await expectSettledCleanly(second, sku);
+    },
+    WORKFLOW_TASK_TIMEOUT_MS + CASE_TIMEOUT_MS + 20_000,
   );
 });

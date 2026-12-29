@@ -23,6 +23,8 @@ const SERVER_ERROR_MIN: number = HttpStatus.INTERNAL_SERVER_ERROR;
 const SERVICE_UNAVAILABLE: number = HttpStatus.SERVICE_UNAVAILABLE;
 const UNPROCESSABLE_ENTITY: number = HttpStatus.UNPROCESSABLE_ENTITY;
 
+const DEFAULT_RETRY_AFTER_SEC = '2';
+
 const LOG_CONTEXT = 'HttpExceptionFilter';
 
 /** Unified error envelope: <500 keep their payload, >=500 are masked to a generic message with the
@@ -118,6 +120,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
     }
 
     this.setRequestIdHeader(response, requestId);
+    // A route that knows better has set its own already.
+    if (status === SERVICE_UNAVAILABLE && response.getHeader('Retry-After') === undefined) {
+      response.setHeader('Retry-After', DEFAULT_RETRY_AFTER_SEC);
+    }
     response.status(status).json({
       statusCode: status,
       path: request.url,

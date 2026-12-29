@@ -175,6 +175,9 @@
 		max_fails 1
 		unhealthy_status 503
 		transport http {
+			# Below Node's 5s keepAliveTimeout: one connection reused as the replica closes it fails the
+			# try, and that benches the replica for fail_duration.
+			keepalive 4s
 			dial_timeout {$ID_LB_DIAL_TIMEOUT:200ms}
 			response_header_timeout {$ID_LB_RESPONSE_HEADER_TIMEOUT:300ms}
 		}

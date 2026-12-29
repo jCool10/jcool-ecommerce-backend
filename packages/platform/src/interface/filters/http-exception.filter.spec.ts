@@ -138,6 +138,21 @@ describe('HttpExceptionFilter', () => {
   });
 
   describe('status mapping', () => {
+    it('tells the client of a 503 when to retry, unless the route already did', () => {
+      const plain = makeHost('POST', '/orders');
+      filter.catch(new ServiceUnavailableException('id service down'), plain.host);
+      expect(plain.response.setHeader).toHaveBeenCalledWith('Retry-After', '2');
+
+      const decided = makeHost('POST', '/orders');
+      decided.response.getHeader.mockReturnValue('7' as never);
+      filter.catch(new ServiceUnavailableException('engine down'), decided.host);
+      expect(decided.response.setHeader).not.toHaveBeenCalledWith('Retry-After', expect.anything());
+
+      const broken = makeHost('POST', '/orders');
+      filter.catch(new Error('bug'), broken.host);
+      expect(broken.response.setHeader).not.toHaveBeenCalledWith('Retry-After', expect.anything());
+    });
+
     it('answers 503 for a stalled identity clock, not 500', () => {
       const { host, response } = makeHost('POST', '/auth/register');
 

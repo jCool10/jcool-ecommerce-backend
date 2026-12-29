@@ -185,15 +185,23 @@ describe('Order repository: saga writes (integration, real Postgres)', () => {
       expect(retry.order.id).not.toBe(orderId);
     });
 
+    it('answers held, and rejects nothing, when a failed repeat finds the order already placed', async () => {
+      const orderId = await place();
+      await repo.applyTryResult({ orderId, outcome: 'HELD', reason: null });
+
+      expect(await repo.applyTryResult({ orderId, outcome: 'ABANDONED', reason: 'saga:abandoned' })).toBe('held');
+      expect((await readOrderRow(orderId)).status).toBe('PENDING');
+    });
+
     it('answers stale when the order moved somewhere the result does not lead', async () => {
-      const held = await place();
-      await repo.applyTryResult({ orderId: held, outcome: 'HELD', reason: null });
+      const paid = await place();
+      await setStatus(paid, OrderStatus.PAID);
       const rejected = await place();
       await repo.applyTryResult({ orderId: rejected, outcome: 'ABANDONED', reason: 'saga:abandoned' });
 
-      expect(await repo.applyTryResult({ orderId: held, outcome: 'ERROR', reason: 'saga:try_timeout' })).toBe('stale');
+      expect(await repo.applyTryResult({ orderId: paid, outcome: 'ERROR', reason: 'saga:try_timeout' })).toBe('stale');
       expect(await repo.applyTryResult({ orderId: rejected, outcome: 'HELD', reason: null })).toBe('stale');
-      expect((await readOrderRow(held)).status).toBe('PENDING');
+      expect((await readOrderRow(paid)).status).toBe('PAID');
       expect((await readOrderRow(rejected)).status).toBe('REJECTED');
     });
   });

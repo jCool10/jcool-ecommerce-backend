@@ -39,6 +39,8 @@ export async function createTestAppWithObjectStorage(
 ): Promise<TestAppResources> {
   return createTestAppWithPool(
     {
+      // A developer's .env points this at their own bucket.
+      STORAGE_PUBLIC_BASE_URL: undefined,
       ...envOverrides,
       // After the spread, not before: these four ARE the wiring this wrapper exists to guarantee, so
       // a caller that passes one in `envOverrides` would otherwise silently point the app at a

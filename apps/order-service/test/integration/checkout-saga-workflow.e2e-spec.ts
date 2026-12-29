@@ -182,11 +182,12 @@ describe('CheckoutSaga workflow (dev server, stub activities)', () => {
     return input;
   };
 
-  const reserve = (input: CheckoutSagaInput): Promise<string> => {
+  const reserve = (input: CheckoutSagaInput, options: { workflowTaskTimeout?: '1s' } = {}): Promise<string> => {
     started.push(input.orderId);
     return client.workflow.executeUpdateWithStart(reserveUpdate, {
       startWorkflowOperation: new WithStartWorkflowOperation(CHECKOUT_SAGA_WORKFLOW, {
         ...startOptions(input),
+        ...options,
         workflowIdConflictPolicy: 'USE_EXISTING',
       }),
       updateId: RESERVE_UPDATE_ID,
@@ -347,6 +348,17 @@ describe('CheckoutSaga workflow (dev server, stub activities)', () => {
       expect(inputsOf(input.orderId, 'releaseStock')).toEqual([{ orderId: input.orderId, reason: 'ABANDONED' }]);
     });
 
+    it('keeps the hold when a retry past the budget finds the order already placed', async () => {
+      const input = script(sagaInput({ placedAgoMs: SETTINGS.tryTimeoutMs + 500 }), {
+        applyTryResult: () => Promise.resolve('held'),
+      });
+
+      await expect(reserve(input)).resolves.toBe('HELD');
+
+      await expect(viewOf(input.orderId)).resolves.toMatchObject({ step: 'AWAITING_AUTH' });
+      expect(compensationsOf(input.orderId)).toEqual([]);
+    });
+
     it('counts the Try budget from the time the caller gives, not from the order stamp', async () => {
       const input = script(
         { ...sagaInput({ placedAgoMs: SETTINGS.tryTimeoutMs + 500 }), tryStartedAt: new Date().toISOString() },
@@ -414,6 +426,32 @@ describe('CheckoutSaga workflow (dev server, stub activities)', () => {
       const description = await handleOf(input.orderId).describe();
       expect(description.typedSearchAttributes.get(checkoutStepKey)).toBe('COMPLETED');
       await exportHistory(input.orderId, 'completed');
+    });
+
+    it('pays an authorization signalled before the run recorded its Try', async () => {
+      const writeGate = hold('applied');
+      const input = script(
+        { ...sagaInput(), settings: { ...SETTINGS, activityTimeoutMs: 10_000 } },
+        { applyTryResult: writeGate.impl },
+      );
+      // The long local activity ends its task early with a heartbeat, which lets the signal in.
+      const outcome = reserve(input, { workflowTaskTimeout: '1s' });
+      await writeGate.started;
+
+      await authorize(input.orderId, authorization());
+      await waitFor(async () => {
+        const events = (await handleOf(input.orderId).fetchHistory()).events ?? [];
+        const signalled = events.findIndex((event) => event.workflowExecutionSignaledEventAttributes);
+        return signalled >= 0 && events.slice(signalled).some((event) => event.workflowTaskCompletedEventAttributes);
+      });
+      await expect(viewOf(input.orderId)).resolves.toMatchObject({ step: 'RESERVING' });
+      writeGate.release();
+
+      await expect(outcome).resolves.toBe('HELD');
+      await expect(resultOf(input.orderId)).resolves.toBe('COMPLETED');
+      expect(inputsOf(input.orderId, 'verifyAuthorization')).toHaveLength(1);
+      expect(compensationsOf(input.orderId)).toEqual([]);
+      await exportHistory(input.orderId, 'completed-early-authorization');
     });
 
     it('drops a signal whose amount or currency is off, without asking payment', async () => {

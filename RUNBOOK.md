@@ -23,6 +23,7 @@ Conventions used below:
   - [Rebuild the search index](#rebuild-the-search-index)
   - [Reconcile the bucket against `media_assets`](#reconcile-the-bucket-against-media_assets)
     - [CORS, content sniffing and downloads are bucket configuration, not app code](#cors-content-sniffing-and-downloads-are-bucket-configuration-not-app-code)
+    - [Serve images from a public domain](#serve-images-from-a-public-domain)
   - [Outbox relay is not draining](#outbox-relay-is-not-draining)
   - [Replay the dead-letter queue](#replay-the-dead-letter-queue)
     - [Dead-letter queues](#dead-letter-queues)
@@ -328,6 +329,18 @@ The app signs `Content-Type` on upload and stores only what the allowlist permit
 - **`Content-Disposition: attachment`** (or a bucket domain isolated from the app's) — so a direct object URL downloads rather than renders in a context that shares an origin with anything.
 
 None of the three can be enforced from this codebase; they belong in the bucket/CDN policy, and the last two are why `STORAGE_PUBLIC_BASE_URL` should point at a domain that hosts nothing else.
+
+### Serve images from a public domain
+
+Until `STORAGE_PUBLIC_BASE_URL` is set on the api, it signs a URL per image on every catalog read, which is most of what the read costs. To switch on R2:
+
+1. **Check what is in the bucket.** A public domain exposes every object in it, not only `media/`. `storage:verify --prefix ''` scans all of it, where the default stops at `media/`, and lists what no row points at: anything that is not a product image has to move to another bucket first.
+2. **Connect a custom domain** to the bucket, one that serves nothing else. Not the `r2.dev` address, which is rate-limited and meant for development.
+3. **Add the response header** `X-Content-Type-Options: nosniff` on that domain, for the reason above.
+4. **Test it without credentials**: a known image, `curl -sI https://<domain>/media/<asset id>.<ext>`, answers `200` with its image type and `nosniff`, and `https://<domain>/` lists nothing.
+5. **Set `STORAGE_PUBLIC_BASE_URL=https://<domain>`** on the api, with no bucket name in it, and redeploy. `GET /products` then returns URLs on that domain with no `X-Amz-` parameters.
+
+An image removed from a product, or uploaded and never attached, stays readable by its URL until the sweep deletes the object, and in the CDN's cache until that expires: purge the URL when it has to go at once. To roll back, unset the variable and redeploy: the URLs are signed again at once, with no data to change. Leave the domain connected for a while, since pages already loaded still point at it.
 
 ---
 

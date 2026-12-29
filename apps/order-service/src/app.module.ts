@@ -13,6 +13,7 @@ import { HttpExceptionFilter } from '@jcool/platform/interface';
 import { MetricsModule } from '@jcool/platform/metrics';
 import { CanonicalLogInterceptor, ObservabilityLoggerModule, clsModuleOptions } from '@jcool/platform/observability';
 import { RedisDurabilityCheck, RedisModule } from '@jcool/platform/redis';
+import { LoadSheddingModule } from '@jcool/platform/resilience';
 import { RetentionModule } from '@jcool/platform/retention';
 import { ThrottlerSecurityModule } from '@jcool/platform/throttler';
 import configuration from './config/configuration';
@@ -35,6 +36,7 @@ import { OrderMessagingModule } from './shared/messaging/order-messaging.module'
     SentryModule.forRoot(),
     DrizzleModule.forRoot({ schema }),
     RedisModule,
+    LoadSheddingModule,
     IdentityModule,
     RetentionModule,
     OrderMessagingModule,

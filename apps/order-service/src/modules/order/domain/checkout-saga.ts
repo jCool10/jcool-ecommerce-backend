@@ -75,6 +75,8 @@ export interface CheckoutSagaState {
   readonly tryOutcome: ReserveOutcome | null;
   /** The authorization that passed verification. */
   readonly authorization: PaymentAuthorization | null;
+  /** Authorizations that arrived before the Try result, handled once it is in. */
+  readonly early: readonly PaymentAuthorization[];
   readonly verifying: readonly string[];
   /** Authorizations a late CANCEL_PAYMENT was already issued for. */
   readonly voided: readonly string[];
@@ -98,6 +100,7 @@ export function initialCheckoutSagaState(mode: CheckoutSagaMode): CheckoutSagaSt
     orderStatus: mode === 'checkout' ? OrderStatus.RESERVING : null,
     tryOutcome: null,
     authorization: null,
+    early: [],
     verifying: [],
     voided: [],
     pending: [],
@@ -136,14 +139,36 @@ export function finalizeReasonOf(reason: CompensationReason): string {
 
 export function onTryResult(state: CheckoutSagaState, outcome: ReserveOutcome): Transition {
   if (state.step !== CheckoutStep.RESERVING) return noop(state);
+  const paymentIds = state.early.map(({ paymentId }) => paymentId);
   if (outcome === 'HELD') {
     return {
-      state: { ...state, step: CheckoutStep.AWAITING_AUTH, orderStatus: OrderStatus.PENDING, tryOutcome: outcome },
-      commands: [],
+      state: {
+        ...state,
+        step: CheckoutStep.AWAITING_AUTH,
+        orderStatus: OrderStatus.PENDING,
+        tryOutcome: outcome,
+        early: [],
+        verifying: [...state.verifying, ...paymentIds],
+      },
+      commands: state.early.map((authorization) => ({ type: 'VERIFY_AUTHORIZATION', authorization })),
     };
   }
-  const tried = { ...state, orderStatus: OrderStatus.REJECTED, tryOutcome: outcome };
-  return compensate(tried, [], [['RELEASE_STOCK', compensationReasonForTry(outcome)]]);
+  const tried = {
+    ...state,
+    orderStatus: OrderStatus.REJECTED,
+    tryOutcome: outcome,
+    early: [],
+    voided: [...state.voided, ...paymentIds],
+  };
+  // CANCEL_PAYMENT voids whatever the order holds, so one covers every early authorization.
+  return compensate(
+    tried,
+    [],
+    [
+      ['RELEASE_STOCK', compensationReasonForTry(outcome)],
+      ...(paymentIds.length > 0 ? [['CANCEL_PAYMENT', 'LATE_AUTHORIZATION'] as const] : []),
+    ],
+  );
 }
 
 export function onAuthorized(
@@ -160,10 +185,16 @@ export function onAuthorized(
     if (state.mode === 'lateAuthorization' && state.orderStatus === null) return ignored(seen, null);
     return { ...compensate(seen, [], [['CANCEL_PAYMENT', 'LATE_AUTHORIZATION']]), ignored: null };
   }
-  if (state.step !== CheckoutStep.AWAITING_AUTH) return ignored(state, null);
+  if (state.step !== CheckoutStep.AWAITING_AUTH && state.step !== CheckoutStep.RESERVING) return ignored(state, null);
 
   if (authorization.amountMinor !== expected.totalMinor || authorization.currency !== expected.currency) {
     return ignored(state, 'AMOUNT_MISMATCH');
+  }
+  if (state.step === CheckoutStep.RESERVING) {
+    // The Try commits the order as payable before the workflow records its result. A workflow task
+    // lost in between is retried from RESERVING, with the buyer's payment already waiting.
+    if (state.early.some((seen) => seen.paymentId === paymentId)) return ignored(state, null);
+    return { state: { ...state, early: [...state.early, authorization] }, commands: [], ignored: null };
   }
   if (state.verifying.includes(paymentId)) return ignored(state, null);
   return {
@@ -274,7 +305,7 @@ export function onLateAuthorizationContext(state: CheckoutSagaState, orderStatus
 function compensate(
   state: CheckoutSagaState,
   first: readonly SagaCommand[],
-  compensations: ReadonlyArray<[CompensationCommand['type'], CompensationReason]>,
+  compensations: ReadonlyArray<readonly [CompensationCommand['type'], CompensationReason]>,
 ): Transition {
   let nextCommandId = state.nextCommandId;
   const issued = compensations.map(([type, reason]): CompensationCommand => ({ type, id: nextCommandId++, reason }));

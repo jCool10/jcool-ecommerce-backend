@@ -214,4 +214,22 @@ describe('Product images (integration, real MinIO + Postgres + Redis)', () => {
     );
     expect(listed?.images.map((image) => image.assetId)).toEqual([assetId]);
   });
+
+  it('serves unsigned, stable URLs once the bucket has a public address', async () => {
+    const assetId = await seedAsset();
+    await attach(assetId).expect(201);
+    const [asset] = await db.select().from(schema.mediaAssets).where(eq(schema.mediaAssets.id, assetId));
+
+    const published = await createTestAppWithObjectStorage(storage, {
+      STORAGE_PUBLIC_BASE_URL: 'https://images.test',
+    });
+    try {
+      const res = await request(published.app.getHttpServer()).get(`/products/${product.productId}`).expect(200);
+      expect(res.body.images.map((image: { url: string }) => image.url)).toEqual([
+        `https://images.test/${asset.storageKey}`,
+      ]);
+    } finally {
+      await published.app.close();
+    }
+  });
 });

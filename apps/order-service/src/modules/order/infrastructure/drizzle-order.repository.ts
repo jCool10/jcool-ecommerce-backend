@@ -23,6 +23,7 @@ import {
   type OrderStatusStamp,
   type ReservingCreateResult,
   type SagaWriteResult,
+  type TryWriteResult,
   type SettledSagaOrder,
   type SettledSagaOrderCursor,
 } from '../application/ports/order-repository.port';
@@ -125,7 +126,7 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
     });
   }
 
-  async applyTryResult(input: ApplyTryResultInput): Promise<SagaWriteResult> {
+  async applyTryResult(input: ApplyTryResultInput): Promise<TryWriteResult> {
     const target = input.outcome === 'HELD' ? OrderStatus.PENDING : OrderStatus.REJECTED;
     // Only a placed order emits an event. Minted up front so the row lock never waits on the id service.
     const outboxId = target === OrderStatus.PENDING ? (await this.idGenerator.mint(1))[0] : undefined;
@@ -135,6 +136,7 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
       if (!locked) return 'stale';
       const { order, idempotencyKey } = locked;
       if (order.status === target) return 'already';
+      if (order.status === OrderStatus.PENDING) return 'held';
       if (order.status !== OrderStatus.RESERVING) return 'stale';
 
       if (input.outcome !== 'HELD') {

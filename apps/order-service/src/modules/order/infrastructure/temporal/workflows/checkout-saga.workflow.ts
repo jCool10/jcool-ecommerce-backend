@@ -5,6 +5,7 @@ import {
   allHandlersFinished,
   condition,
   log,
+  patched,
   proxyActivities,
   proxyLocalActivities,
   setHandler,
@@ -50,6 +51,8 @@ import {
 // Handlers change state through the pure transitions at once; what those return is executed here.
 // Order changes run first and in order, compensations after them and in parallel. Every activity but
 // the Try retries until it lands, so a command only ever finishes by succeeding.
+
+const KEEP_EARLY_AUTHORIZATION = 'keep-early-authorization';
 
 const SETTLED_STEPS: ReadonlySet<CheckoutStep> = new Set([CheckoutStep.COMPLETED, CheckoutStep.COMPENSATED]);
 
@@ -143,13 +146,16 @@ export async function CheckoutSaga(input: CheckoutSagaInput): Promise<CheckoutSt
   const runTry = (): Promise<ReserveOutcome> => (tryRun ??= reserveStock());
 
   const reserveStock = async (): Promise<ReserveOutcome> => {
-    const outcome = await attemptTry();
+    const tried = await attemptTry();
     const written = await applyTryResult(
-      outcome === 'HELD'
-        ? { orderId, outcome, reason: null }
-        : { orderId, outcome, reason: finalizeReasonOf(compensationReasonForTry(outcome)) },
+      tried === 'HELD'
+        ? { orderId, outcome: tried, reason: null }
+        : { orderId, outcome: tried, reason: finalizeReasonOf(compensationReasonForTry(tried)) },
     );
-    if (written === 'stale') log.warn('saga Try result found the order elsewhere', { orderId, outcome });
+    if (written === 'stale') log.warn('saga Try result found the order elsewhere', { orderId, outcome: tried });
+    // A retried workflow task may be past the Try's budget while its first run already placed the
+    // order: releasing the stock then would leave a payable order with nothing held for it.
+    const outcome = written === 'held' ? 'HELD' : tried;
     apply(onTryResult(state, outcome));
     return outcome;
   };
@@ -196,6 +202,8 @@ export async function CheckoutSaga(input: CheckoutSagaInput): Promise<CheckoutSt
   );
 
   setHandler(paymentAuthorizedSignal, (authorization) => {
+    // Runs recorded before early authorizations were kept dropped them, and must replay that way.
+    if (state.step === CheckoutStep.RESERVING && !patched(KEEP_EARLY_AUTHORIZATION)) return;
     const transition = onAuthorized(state, authorization, { totalMinor: input.totalMinor, currency: input.currency });
     if (transition.ignored) {
       log.warn('payment authorization ignored', {

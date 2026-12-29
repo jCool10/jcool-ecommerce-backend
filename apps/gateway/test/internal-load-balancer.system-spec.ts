@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Network, type StartedNetwork, type StartedTestContainer } from 'testcontainers';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildGatewayImage, fixtureUrl, hits, LB_PORT, startFixture, startGateway, urlOf } from './gateway-stack';
@@ -6,7 +7,7 @@ const ID_SERVICE_ALIAS = 'id-service';
 const ID_SERVICE_PORT = 3000;
 const REQUESTS = 30;
 
-type Mode = 'ok' | '503' | 'hang';
+type Mode = 'ok' | '503' | 'hang' | 'drop-idle';
 
 interface Answer {
   status: number;
@@ -120,6 +121,17 @@ describe('gateway: internal load balancer over id-service', () => {
     expect(failed(answers)).toEqual([]);
     expect(answers.map((answer) => answer.replica)).not.toContain(replicaName(hung));
     expect(Math.max(...answers.map((answer) => answer.ms))).toBeLessThan(1_000);
+  });
+
+  it('keeps every replica in rotation after a pause as long as their keep-alive timeout', async () => {
+    await Promise.all(replicas.map((replica) => setMode(replica, 'drop-idle')));
+    await mintMany();
+    await sleep(5_000);
+
+    const answers = await mintMany();
+
+    expect(failed(answers)).toEqual([]);
+    expect(new Set(answers.map((answer) => answer.replica))).toEqual(new Set(replicas.map(replicaName)));
   });
 
   it('retries past a replica that was killed while still listed in DNS', async () => {

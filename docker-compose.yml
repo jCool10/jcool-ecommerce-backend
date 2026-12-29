@@ -148,9 +148,15 @@ services:
     depends_on:
       minio:
         condition: service_healthy
-    entrypoint: >
-      sh -c "mc alias set local http://minio:9000 $${STORAGE_ACCESS_KEY_ID} $${STORAGE_SECRET_ACCESS_KEY} &&
-             mc mb --ignore-existing local/$${STORAGE_BUCKET}"
+    # Images are read without a signature. Not `mc anonymous set download`: that also lets anyone list the bucket.
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        mc alias set local http://minio:9000 "$$STORAGE_ACCESS_KEY_ID" "$$STORAGE_SECRET_ACCESS_KEY"
+        mc mb --ignore-existing "local/$$STORAGE_BUCKET"
+        echo '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["*"]},"Action":["s3:GetObject"],"Resource":["arn:aws:s3:::'"$$STORAGE_BUCKET"'/media/*"]}]}' > /tmp/public-read.json
+        mc anonymous set-json /tmp/public-read.json "local/$$STORAGE_BUCKET"
     environment:
       STORAGE_ACCESS_KEY_ID: ${STORAGE_ACCESS_KEY_ID}
       STORAGE_SECRET_ACCESS_KEY: ${STORAGE_SECRET_ACCESS_KEY}
@@ -180,6 +186,8 @@ services:
       SEARCH_URL: http://elasticsearch:9200
       SEARCH_PASSWORD: ${SEARCH_PASSWORD:-jcool-local-search-pw-not-secret}
       STORAGE_ENDPOINT: http://minio:9000
+      # Read by the browser, so the host's address rather than the service name.
+      STORAGE_PUBLIC_BASE_URL: ${STORAGE_PUBLIC_BASE_URL:-http://localhost:${STORAGE_HOST_PORT:-9000}/${STORAGE_BUCKET}}
       # Traces export to the Collector service (only up under `--profile observability`). Harmless
       # when OTEL_ENABLED is false or the Collector is down — OTLP export is fire-and-forget.
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318

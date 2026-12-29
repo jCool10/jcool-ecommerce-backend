@@ -140,6 +140,40 @@ describe('checkout saga', () => {
       }
     });
 
+    it('keeps an authorization that beats the Try result, and verifies it once the stock is held', () => {
+      const early = onAuthorized(reserving(), AUTH, EXPECTED);
+      expect(early.commands).toEqual([]);
+      expect(early.ignored).toBeNull();
+      expect(early.state.step).toBe(CheckoutStep.RESERVING);
+      unchanged(early.state, onAuthorized(early.state, AUTH, EXPECTED));
+
+      const { state, commands } = onTryResult(early.state, 'HELD');
+
+      expect(state.step).toBe(CheckoutStep.AWAITING_AUTH);
+      expect(commands).toEqual([{ type: 'VERIFY_AUTHORIZATION', authorization: AUTH }]);
+      unchanged(state, onAuthorized(state, AUTH, EXPECTED));
+      expect(onAuthorizationVerified(state, AUTH, 'VERIFIED').state.step).toBe(CheckoutStep.COMMITTING_STOCK);
+    });
+
+    it('voids an authorization that beat a failed Try, once', () => {
+      const early = onAuthorized(reserving(), AUTH, EXPECTED).state;
+
+      const { state, commands } = onTryResult(early, 'TIMEOUT');
+
+      expect(compensations(commands).map(({ type, reason }) => [type, reason])).toEqual([
+        ['RELEASE_STOCK', 'TRY_TIMEOUT'],
+        ['CANCEL_PAYMENT', 'LATE_AUTHORIZATION'],
+      ]);
+      unchanged(state, onAuthorized(state, AUTH, EXPECTED));
+    });
+
+    it('drops an early signal whose amount differs from the order', () => {
+      const transition = onAuthorized(reserving(), { ...AUTH, amountMinor: 1 }, EXPECTED);
+
+      expect(transition.ignored).toBe('AMOUNT_MISMATCH');
+      expect(onTryResult(transition.state, 'HELD').commands).toEqual([]);
+    });
+
     it('verifies one paymentId only once while its verification is in flight', () => {
       const asked = onAuthorized(awaitingAuth(), AUTH, EXPECTED).state;
 
