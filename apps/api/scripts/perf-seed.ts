@@ -390,9 +390,9 @@ async function main(): Promise<void> {
     console.log(
       `\nPerf seed complete in ${secs.toFixed(1)}s (SCALE=${scale}, CART_LINES=${cartLines}).\n` +
         `Login as ${PERF_USER_EMAIL} (password from PERF_USER_PASSWORD, or the script's default).\n` +
-        `Bump the catalog cache generation before measuring — a direct write does not invalidate it,\n` +
+        `Drop the catalog cache generation before measuring — a direct write does not invalidate it,\n` +
         `so reads keep being served from the generation cached before this seed:\n` +
-        `  docker compose exec redis redis-cli INCR ${CATALOG_CACHE_VERSION_KEY}\n` +
+        `  docker compose exec redis redis-cli DEL ${CATALOG_CACHE_VERSION_KEY}\n` +
         `then give the new SKUs stock: pnpm --filter @jcool/inventory-service db:seed\n` +
         `Remove the synthetic rows with: npm run db:seed:perf -- --clean`,
     );

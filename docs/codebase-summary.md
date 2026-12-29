@@ -18,7 +18,7 @@ apps/api/
 │       ├── config/          # the api's env schema (platform fragments + its own keys) + config factory
 │       ├── messaging/       # the api's route table, queue handlers and DLQ replay CLI over @jcool/messaging
 │       ├── infrastructure/  # Drizzle schema + migrations, the api's DrizzleDB alias, object storage
-│       ├── cache/           # stale-while-revalidate cache + single-flight rebuild lock
+│       ├── cache/           # stale-while-revalidate cache in memory and Redis + single-flight rebuild lock
 │       ├── identity/        # ID_GENERATOR port + module: every row id comes from the id-service
 │       ├── idempotency/     # request fingerprint + CLS carrier
 │       ├── interface/       # debug controller

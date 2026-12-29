@@ -8,9 +8,11 @@ export type CartOperation = 'add' | 'update' | 'remove' | 'clear';
 /**
  * `error` is Redis unreachable — a served-from-source read, NOT a cold miss, and the signal that
  * the cache is down. The stampede-protected path reports exactly one outcome per lookup
- * (hit_fresh/hit_stale/miss/error_fallthrough) plus the work it did (lock_*, rebuild).
+ * (hit_local/hit_fresh/hit_stale/miss/error_fallthrough) plus the work it did (lock_*, rebuild).
+ * `hit_local` came from this process's memory; the other two hits came from Redis.
  */
 export type CacheResult =
+  | 'hit_local'
   | 'miss'
   | 'error'
   | 'hit_fresh'
@@ -21,6 +23,9 @@ export type CacheResult =
   | 'lock_timeout'
   | 'error_fallthrough'
   | 'store_rejected';
+
+/** The `cache` label: a fixed set, never a key. */
+export type CacheName = 'catalog' | 'media_key';
 
 /** `half_open` is the single trial call that decides whether the downstream has recovered. */
 export type BreakerState = 'closed' | 'half_open' | 'open';

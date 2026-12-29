@@ -5,6 +5,8 @@ import { createLogSampler, withSpan } from '@jcool/platform/observability';
 import { toError } from '@jcool/kernel';
 import { METRICS, type MetricsPort } from '@jcool/metrics-port';
 import { CacheService } from './cache.service';
+import { LocalCacheFactory } from './local-cache.factory';
+import type { LocalCacheStore } from './local-cache.store';
 import { SingleFlightLock } from './single-flight.lock';
 import { computeHardTtlMs, isEnvelope, isFresh, makeEnvelope, type CacheEnvelope, type TtlPolicy } from './ttl-policy';
 
@@ -22,6 +24,8 @@ export interface CacheCodec<T> {
   // Never called with an absent value: the read-through does not store one.
   encode(value: NonNullable<T>): unknown;
   decode(raw: unknown): T;
+  /** How many entries of the local cache's limit this value takes up. 1 when left out. */
+  weigh?(value: NonNullable<T>): number;
 }
 
 export interface SwrReadOptions<T> {
@@ -47,12 +51,16 @@ interface ResolvedOptions<T> {
  * rebuild, and TTL jitter so keys written together do not expire together. Redis is never
  * load-bearing here either: any failure degrades to reading through to `rebuild`, once per key per
  * process at a time, so an outage multiplies source reads by the replica count, not by the traffic.
+ *
+ * With `CACHE_L1_ENABLED`, decoded entries are also kept in this process and answer without Redis.
+ * They keep the `freshUntil` they were written with, so the two tiers never add up to a longer one.
  */
 @Injectable()
 export class SwrCacheService {
   readonly defaultPolicy: TtlPolicy;
   private readonly shouldLog = createLogSampler(LOG_SAMPLE_WINDOW_MS);
   private readonly localReads = new Map<string, Promise<unknown>>();
+  private readonly localEntries: LocalCacheStore<CacheEnvelope<unknown>>;
 
   constructor(
     private readonly cache: CacheService,
@@ -60,7 +68,9 @@ export class SwrCacheService {
     @Inject(METRICS) private readonly metrics: MetricsPort,
     config: ConfigService,
     private readonly logger: PinoLogger,
+    localCaches: LocalCacheFactory,
   ) {
+    this.localEntries = localCaches.create('catalog');
     this.defaultPolicy = {
       softTtlMs: config.getOrThrow<number>('cache.softTtlMs'),
       staleWindowMs: config.getOrThrow<number>('cache.staleWindowMs'),
@@ -81,6 +91,12 @@ export class SwrCacheService {
       codec: options.codec,
       label: options.label,
     };
+
+    const local = this.localEntries.get(key) as CacheEnvelope<T> | undefined;
+    if (local && isFresh(local)) {
+      this.metrics.recordCatalogCacheOperation('hit_local');
+      return local.data;
+    }
 
     const read = await this.cache.read<unknown>(key);
     if (read.status === 'error') {
@@ -114,7 +130,7 @@ export class SwrCacheService {
       return this.readThroughShared(key, rebuild);
     }
 
-    // Recorded here rather than at the read, so exactly one of hit_fresh/hit_stale/miss/
+    // Recorded here rather than at the read, so exactly one of hit_local/hit_fresh/hit_stale/miss/
     // error_fallthrough is counted per lookup and a hit ratio stays a ratio.
     this.metrics.recordCatalogCacheOperation('miss');
 
@@ -237,11 +253,9 @@ export class SwrCacheService {
 
       try {
         const payload = options.codec ? options.codec.encode(data) : data;
-        const stored = await this.cache.writeMs(
-          key,
-          makeEnvelope(payload, options.policy),
-          computeHardTtlMs(options.policy),
-        );
+        const envelope = makeEnvelope(payload, options.policy);
+        this.keepLocally(key, { data, freshUntil: envelope.freshUntil }, options);
+        const stored = await this.cache.writeMs(key, envelope, computeHardTtlMs(options.policy));
         if (!stored) {
           // A Redis that reads fine but refuses writes (out of memory, say) would otherwise look
           // like a permanent miss rate with no errors at all.
@@ -304,17 +318,22 @@ export class SwrCacheService {
     if (!isEnvelope<unknown>(value)) {
       return null;
     }
-    if (!options.codec) {
-      return value as CacheEnvelope<T>;
-    }
     try {
-      return { data: options.codec.decode(value.data), freshUntil: value.freshUntil };
+      const data = options.codec ? options.codec.decode(value.data) : (value.data as T);
+      const envelope = { data, freshUntil: value.freshUntil };
+      if (isFresh(envelope)) this.keepLocally(key, envelope, options);
+      return envelope;
     } catch (caught) {
       if (warnOnDrift) {
         this.logger.warn({ key, err: toError(caught) }, 'discarding undecodable cache entry');
       }
       return null;
     }
+  }
+
+  private keepLocally<T>(key: string, envelope: CacheEnvelope<T>, { codec }: ResolvedOptions<T>): void {
+    if (envelope.data == null) return;
+    this.localEntries.set(key, envelope, codec?.weigh?.(envelope.data));
   }
 }
 

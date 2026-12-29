@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import { SwrCacheService, type CacheService, type SingleFlightLock } from '@shared/cache';
+import {
+  LocalCacheFactory,
+  SwrCacheService,
+  type CacheService,
+  type GenerationTracker,
+  type SingleFlightLock,
+} from '@shared/cache';
 import { Money } from '@jcool/kernel';
 import type { CacheResult } from '@jcool/metrics-port';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
@@ -11,7 +17,9 @@ import { CachingProductRepository } from './caching-product.repository';
 import type { DrizzleProductRepository } from './drizzle-product.repository';
 import { toProductSnapshot } from './product-cache.codec';
 
-const CONFIG: Record<string, number> = {
+const CONFIG: Record<string, number | boolean> = {
+  'cache.l1Enabled': false,
+  'cache.l1MaxEntries': 10,
   // Different from the shared default below, so the catalog override is observable.
   'catalog.cacheTtlSec': 60,
   'cache.softTtlMs': 999_000,
@@ -26,8 +34,8 @@ const HARD_TTL_MS = 90_000;
 // Rebuilt here rather than imported from `catalog-cache.keys`: asserting against the helper the
 // code under test calls would hold for any implementation of it. `lookup` is what the key generator
 // should already have normalised (uuids folded to lower case).
-function detailKey(version: number, lookup: string): string {
-  return `catalog:v3:${version}:product:${createHash('sha256').update(lookup).digest('hex').slice(0, 32)}`;
+function detailKey(version: string, lookup: string): string {
+  return `catalog:v4:${version}:product:${createHash('sha256').update(lookup).digest('hex').slice(0, 32)}`;
 }
 
 function buildProduct(slug = 'headphones'): Product {
@@ -57,9 +65,8 @@ function build() {
   const cache = {
     read: vi.fn().mockResolvedValue({ status: 'miss' }),
     writeMs: vi.fn().mockResolvedValue(true),
-    readCounter: vi.fn().mockResolvedValue(0),
-    bumpCounter: vi.fn().mockResolvedValue(undefined),
   };
+  const generations = { current: vi.fn().mockResolvedValue('g1') };
   // Uncontended: the lock has its own unit tests, and every case here is one caller.
   const lock = {
     acquire: vi.fn().mockResolvedValue({ status: 'acquired', token: 't' }),
@@ -75,16 +82,17 @@ function build() {
     metrics,
     config,
     fakePinoLogger(),
+    new LocalCacheFactory(config),
   );
   const repo = new CachingProductRepository(
     source as unknown as DrizzleProductRepository,
-    cache as unknown as CacheService,
+    generations as unknown as GenerationTracker,
     swr,
     metrics,
     config,
   );
   const writtenKeys = () => cache.writeMs.mock.calls.map((call) => call[0] as string);
-  return { repo, source, cache, recordCatalogCacheOperation, writtenKeys };
+  return { repo, source, cache, generations, recordCatalogCacheOperation, writtenKeys };
 }
 
 describe('CachingProductRepository', () => {
@@ -103,15 +111,15 @@ describe('CachingProductRepository', () => {
     expect(result).toBe(product);
     expect(ctx.recordCatalogCacheOperation).toHaveBeenCalledWith('miss');
     expect(ctx.cache.writeMs).toHaveBeenCalledWith(
-      detailKey(0, 'headphones'),
+      detailKey('g1', 'headphones'),
       expect.objectContaining({ data: toProductSnapshot(product) }),
       HARD_TTL_MS,
     );
   });
 
-  it('falls through to the source when the generation counter is unreachable', async () => {
+  it('falls through to the source when the generation is unreachable', async () => {
     const product = buildProduct();
-    ctx.cache.readCounter.mockResolvedValue(null);
+    ctx.generations.current.mockResolvedValue(null);
     ctx.source.findActiveByIdOrSlug.mockResolvedValue(product);
 
     const result = await ctx.repo.findActiveByIdOrSlug('headphones');
@@ -123,12 +131,12 @@ describe('CachingProductRepository', () => {
     expect(ctx.cache.writeMs).not.toHaveBeenCalled();
   });
 
-  it('shares one source read per lookup among concurrent callers while the counter is unreachable', async () => {
+  it('shares one source read per lookup among concurrent callers while the generation is unreachable', async () => {
     const product = buildProduct();
     const page = { items: [], total: 0 };
     let resolveDetail!: (value: Product) => void;
     let resolveList!: (value: typeof page) => void;
-    ctx.cache.readCounter.mockResolvedValue(null);
+    ctx.generations.current.mockResolvedValue(null);
     ctx.source.findActiveByIdOrSlug.mockReturnValue(new Promise<Product>((resolve) => (resolveDetail = resolve)));
     ctx.source.findManyActive.mockReturnValue(new Promise<typeof page>((resolve) => (resolveList = resolve)));
 
@@ -167,7 +175,7 @@ describe('CachingProductRepository', () => {
       await ctx.repo.findActiveByIdOrSlug(lookup);
     }
 
-    expect(ctx.writtenKeys()).toEqual([detailKey(0, 'Headphones'), detailKey(0, 'headphones')]);
+    expect(ctx.writtenKeys()).toEqual([detailKey('g1', 'Headphones'), detailKey('g1', 'headphones')]);
   });
 
   // The segment comes straight off the URL, and the single-flight lock appends `:lock` to whatever
@@ -180,7 +188,7 @@ describe('CachingProductRepository', () => {
 
     const [key] = ctx.writtenKeys();
     expect(key).not.toContain(':lock');
-    expect(key).toBe(detailKey(0, hostile));
+    expect(key).toBe(detailKey('g1', hostile));
     expect(key.length).toBeLessThan(80);
   });
 

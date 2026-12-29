@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { DrizzleProductRepository } from '../../src/modules/product/infrastructure/catalog/drizzle-product.repository';
 import { createTestProduct } from '../setup/fixtures/catalog.fixture';
 import { createTestAppWithPool } from '../setup/harness';
-import { E2E_METRICS_TOKEN, metricsAuthHeader } from '../setup/metrics.helper';
+import { E2E_METRICS_TOKEN, scrapeMetrics } from '../setup/metrics.helper';
 import { resetCatalogCache } from '../setup/reset-cache';
 import { resetDatabase } from '../setup/reset-database';
 import { sleep } from '../setup/sleep';
@@ -15,9 +15,7 @@ const HERD = 20;
 const SOURCE_DELAY_MS = 200;
 
 async function readCacheCounter(app: INestApplication, result: string): Promise<number> {
-  const res = await request(app.getHttpServer()).get('/metrics').set(metricsAuthHeader()).expect(200);
-  const match = new RegExp(`^catalog_cache_operations_total\\{result="${result}"\\} (\\d+)`, 'm').exec(res.text);
-  return match ? Number(match[1]) : 0;
+  return (await scrapeMetrics(app)).value('catalog_cache_operations_total', { result }) ?? 0;
 }
 
 function slowDetailRead(source: DrizzleProductRepository) {

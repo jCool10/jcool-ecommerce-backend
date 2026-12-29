@@ -126,7 +126,7 @@ export class BusinessMetrics implements MetricsPort {
   }
 
   recordCatalogCacheOperation(result: CacheResult): void {
-    this.safely('catalog_cache_operation', () => this.catalogCacheOps.inc({ result }));
+    this.safely('catalog_cache_operation', () => this.catalogCacheOps.inc({ cache: 'catalog', result }));
   }
 
   recordEventPublished(eventType: string, result: PublishResult): void {

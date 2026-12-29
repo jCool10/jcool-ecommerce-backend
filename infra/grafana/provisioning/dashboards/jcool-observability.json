@@ -381,7 +381,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum(rate(catalog_cache_operations_total{result=~\"hit_fresh|hit_stale\"}[5m])) / clamp_min(sum(rate(catalog_cache_operations_total{result=~\"hit_fresh|hit_stale|miss|error|error_fallthrough\"}[5m])), 1)",
+          "expr": "sum(rate(catalog_cache_operations_total{cache=\"catalog\", result=~\"hit_local|hit_fresh|hit_stale\"}[5m])) / (sum(rate(catalog_cache_operations_total{cache=\"catalog\", result=~\"hit_local|hit_fresh|hit_stale|miss|error|error_fallthrough\"}[5m])) > 0)",
           "legendFormat": "hit ratio",
           "refId": "A"
         }
@@ -572,7 +572,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (result) (rate(catalog_cache_operations_total{result=~\"lock_wait|lock_timeout|rebuild|store_rejected|error_fallthrough\"}[5m]))",
+          "expr": "sum by (result) (rate(catalog_cache_operations_total{cache=\"catalog\", result=~\"lock_wait|lock_timeout|rebuild|store_rejected|error_fallthrough\"}[5m]))",
           "legendFormat": "{{result}}",
           "refId": "A"
         }
@@ -595,6 +595,48 @@
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "sum by (tier, route) (rate(rate_limit_rejections_total[5m]))",
           "legendFormat": "{{tier}} / {{route}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Catalog lookups by the tier that answered (5m)",
+      "description": "hit_local is this process's memory, hit_fresh and hit_stale are Redis, the rest went to Postgres. hit_local stays at 0 while CACHE_L1_ENABLED is off.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 79 },
+      "id": 36,
+      "fieldConfig": {
+        "defaults": { "unit": "percentunit", "min": 0, "max": 1, "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2 } },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (result) (rate(catalog_cache_operations_total{cache=\"catalog\", result=~\"hit_local|hit_fresh|hit_stale|miss|error|error_fallthrough\"}[5m])) / ignoring (result) group_left () sum(rate(catalog_cache_operations_total{cache=\"catalog\", result=~\"hit_local|hit_fresh|hit_stale|miss|error|error_fallthrough\"}[5m]))",
+          "legendFormat": "{{result}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Local cache entries per process",
+      "description": "The catalog line levels off at CACHE_L1_MAX_ENTRIES. Entries of retired generations stay until newer ones push them out.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 79 },
+      "id": 37,
+      "fieldConfig": {
+        "defaults": { "unit": "short", "min": 0, "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2 } },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "cache_local_entries",
+          "legendFormat": "{{cache}} / {{instance}}",
           "refId": "A"
         }
       ]

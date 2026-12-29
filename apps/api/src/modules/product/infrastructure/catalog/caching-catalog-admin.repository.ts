@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { CacheService } from '@shared/cache';
+import { GenerationTracker } from '@shared/cache';
 import type { AdminProduct, Category, Price, ProductImage, Sku } from '../../domain/catalog/entities';
 import type {
   ArchiveCategoryResult,
@@ -18,15 +18,15 @@ import { DrizzleCatalogAdminRepository } from './drizzle-catalog-admin.repositor
 
 /**
  * Invalidation lives here rather than in `CatalogAdminService` so the application layer keeps no
- * cache knowledge, and the generation bump runs after the adapter's transaction has committed — a
- * bump for a write that then rolled back only costs a needless miss, but a bump before commit could
+ * cache knowledge, and the generation changes after the adapter's transaction has committed — a
+ * change for a write that then rolled back only costs a needless miss, but one before commit could
  * refill the cache from the pre-commit state and stay stale until the TTL.
  */
 @Injectable()
 export class CachingCatalogAdminRepository implements CatalogAdminRepositoryPort {
   constructor(
     private readonly source: DrizzleCatalogAdminRepository,
-    private readonly cache: CacheService,
+    private readonly generations: GenerationTracker,
   ) {}
 
   findCategoryById(id: string): Promise<Category | null> {
@@ -45,7 +45,7 @@ export class CachingCatalogAdminRepository implements CatalogAdminRepositoryPort
   async archiveCategoryIfEmpty(id: string): Promise<ArchiveCategoryResult> {
     const result = await this.source.archiveCategoryIfEmpty(id);
     if (result.category !== null) {
-      await this.cache.bumpCounter(CATALOG_CACHE_VERSION_KEY);
+      await this.generations.renew(CATALOG_CACHE_VERSION_KEY);
     }
     return result;
   }
@@ -107,7 +107,7 @@ export class CachingCatalogAdminRepository implements CatalogAdminRepositoryPort
   private async invalidatingWrite<T>(write: () => Promise<T>, mutates = true): Promise<T> {
     const result = await write();
     if (mutates && result !== null) {
-      await this.cache.bumpCounter(CATALOG_CACHE_VERSION_KEY);
+      await this.generations.renew(CATALOG_CACHE_VERSION_KEY);
     }
     return result;
   }

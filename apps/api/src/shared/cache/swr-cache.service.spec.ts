@@ -4,8 +4,9 @@ import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import { fakeMetricsPort } from '@jcool/testing/fake-metrics-port';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CacheService } from './cache.service';
+import { LocalCacheFactory } from './local-cache.factory';
 import type { SingleFlightLock } from './single-flight.lock';
 import { SwrCacheService } from './swr-cache.service';
 import { makeEnvelope, type TtlPolicy } from './ttl-policy';
@@ -13,7 +14,8 @@ import { makeEnvelope, type TtlPolicy } from './ttl-policy';
 // Short windows: the wait path polls for real, so a 500ms production budget would be 500ms of test.
 const POLICY: TtlPolicy = { softTtlMs: 60_000, staleWindowMs: 30_000, jitterMs: 0, leaseMs: 5_000, waitMs: 80 };
 
-const CONFIG_VALUES: Record<string, number> = {
+const CONFIG_VALUES: Record<string, number | boolean> = {
+  'cache.l1MaxEntries': 10,
   'cache.softTtlMs': 1_000,
   'cache.staleWindowMs': 2_000,
   'cache.jitterMs': 3_000,
@@ -21,7 +23,8 @@ const CONFIG_VALUES: Record<string, number> = {
   'cache.waitMs': 5_000,
 };
 
-function build() {
+function build({ l1Enabled = false } = {}) {
+  const config = fakeConfigService({ ...CONFIG_VALUES, 'cache.l1Enabled': l1Enabled });
   const cache = { read: vi.fn(), write: vi.fn(), writeMs: vi.fn().mockResolvedValue(true) };
   const lock = {
     acquire: vi.fn(),
@@ -33,8 +36,9 @@ function build() {
     cache as unknown as CacheService,
     lock as unknown as SingleFlightLock,
     metrics,
-    fakeConfigService(CONFIG_VALUES),
+    config,
     fakePinoLogger(),
+    new LocalCacheFactory(config),
   );
   return { swr, cache, lock, metrics };
 }
@@ -65,6 +69,70 @@ describe('SwrCacheService', () => {
       expect(rebuild).not.toHaveBeenCalled();
       expect(ctx.lock.acquire).not.toHaveBeenCalled();
       expect(opsOf(ctx.metrics)).toEqual(['hit_fresh']);
+    });
+  });
+
+  describe('local cache', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const read = (swr: SwrCacheService, rebuild = vi.fn()) => swr.readThroughSwr('k', rebuild, { policy: POLICY });
+
+    it('answers from memory until the entry it read from Redis stops being fresh', async () => {
+      vi.useFakeTimers();
+      ctx = build({ l1Enabled: true });
+      ctx.lock.acquire.mockResolvedValue({ status: 'held' });
+      const remainingMs = 10_000;
+      const envelope = { data: { id: 'p1' }, freshUntil: Date.now() + remainingMs };
+      ctx.cache.read.mockResolvedValue({ status: 'hit', value: envelope });
+
+      await read(ctx.swr);
+      vi.advanceTimersByTime(remainingMs - 1);
+      await expect(read(ctx.swr)).resolves.toEqual({ id: 'p1' });
+      expect(ctx.cache.read).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(1);
+      await expect(read(ctx.swr)).resolves.toEqual({ id: 'p1' });
+      expect(ctx.cache.read).toHaveBeenCalledTimes(2);
+      expect(opsOf(ctx.metrics)).toEqual(['hit_fresh', 'hit_local', 'hit_stale']);
+    });
+
+    it('answers from memory after its own rebuild, even one Redis refused to store', async () => {
+      ctx = build({ l1Enabled: true });
+      ctx.cache.read.mockResolvedValue({ status: 'miss' });
+      ctx.cache.writeMs.mockResolvedValue(false);
+      ctx.lock.acquire.mockResolvedValue({ status: 'acquired', token: 't' });
+      const rebuild = vi.fn().mockResolvedValue({ id: 'p1' });
+
+      await read(ctx.swr, rebuild);
+      await expect(read(ctx.swr, rebuild)).resolves.toEqual({ id: 'p1' });
+
+      expect(rebuild).toHaveBeenCalledTimes(1);
+      expect(opsOf(ctx.metrics).at(-1)).toBe('hit_local');
+    });
+
+    it('weighs an entry through its codec', async () => {
+      ctx = build({ l1Enabled: true });
+      ctx.cache.read.mockResolvedValue({ status: 'hit', value: makeEnvelope({ id: 'p1' }, POLICY) });
+      const codec = { encode: (v: unknown) => v, decode: (v: unknown) => v, weigh: () => 11 };
+
+      await ctx.swr.readThroughSwr('k', vi.fn(), { policy: POLICY, codec });
+      await ctx.swr.readThroughSwr('k', vi.fn(), { policy: POLICY, codec });
+
+      // Above the limit of 10, so it was never kept.
+      expect(opsOf(ctx.metrics)).toEqual(['hit_fresh', 'hit_fresh']);
+    });
+
+    it('answers a key it holds without asking Redis, reachable or not', async () => {
+      ctx = build({ l1Enabled: true });
+      ctx.cache.read
+        .mockResolvedValueOnce({ status: 'hit', value: makeEnvelope({ id: 'p1' }, POLICY) })
+        .mockResolvedValue({ status: 'error' });
+
+      await read(ctx.swr);
+
+      await expect(read(ctx.swr)).resolves.toEqual({ id: 'p1' });
     });
   });
 

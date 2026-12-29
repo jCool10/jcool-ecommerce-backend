@@ -98,6 +98,10 @@ export default () => ({
     // every waiter out and the herd arrives anyway. Rising lock_timeout is that failure, and the
     // fix is a faster rebuild or a longer wait, not a longer lease.
     waitMs: parseIntOr(process.env.CACHE_LOCK_WAIT_MS, 500),
+    l1Enabled: process.env.CACHE_L1_ENABLED === 'true',
+    // How long a replica may keep serving the catalog an admin write on another replica just changed.
+    l1GenerationTtlMs: parseIntOr(process.env.CACHE_L1_GENERATION_TTL_MS, 1000),
+    l1MaxEntries: parseIntOr(process.env.CACHE_L1_MAX_ENTRIES, 5000),
   },
   search: {
     // Off unless explicitly on: the index is derived from Postgres and only ever an extra read

@@ -1,4 +1,4 @@
-import type { CacheService } from '@shared/cache';
+import type { GenerationTracker } from '@shared/cache';
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { CATALOG_CACHE_VERSION_KEY } from './catalog-cache.keys';
 import { CachingCatalogAdminRepository } from './caching-catalog-admin.repository';
@@ -34,13 +34,13 @@ function build() {
   ) as Record<string, AsyncMock>;
   // The archive answers with an outcome rather than a row: a refusal is not a missing category.
   source.archiveCategoryIfEmpty.mockResolvedValue({ category: { id: 'x' }, blocked: false });
-  const bumpCounter = vi.fn<(key: string) => Promise<void>>().mockResolvedValue(undefined);
+  const renew = vi.fn<(key: string) => Promise<boolean>>().mockResolvedValue(true);
   const repo = new CachingCatalogAdminRepository(
     source as unknown as DrizzleCatalogAdminRepository,
-    { bumpCounter } as unknown as CacheService,
+    { renew } as unknown as GenerationTracker,
   );
   const call = (method: string, ...args: unknown[]) => (repo[method as keyof typeof repo] as AnyMethod)(...args);
-  return { call, source, bumpCounter };
+  return { call, source, renew };
 }
 
 describe('CachingCatalogAdminRepository', () => {
@@ -52,12 +52,12 @@ describe('CachingCatalogAdminRepository', () => {
 
   it('bumps the catalog generation once after each committed mutation', async () => {
     for (const mutation of MUTATIONS) {
-      ctx.bumpCounter.mockClear();
+      ctx.renew.mockClear();
 
       // A non-empty payload: the update methods treat an all-undefined patch as a no-op.
       await ctx.call(mutation, 'id', { name: 'x' });
 
-      expect(ctx.bumpCounter, mutation).toHaveBeenCalledExactlyOnceWith(CATALOG_CACHE_VERSION_KEY);
+      expect(ctx.renew, mutation).toHaveBeenCalledExactlyOnceWith(CATALOG_CACHE_VERSION_KEY);
     }
   });
 
@@ -67,7 +67,7 @@ describe('CachingCatalogAdminRepository', () => {
       expect(ctx.source[read], read).toHaveBeenCalled();
     }
 
-    expect(ctx.bumpCounter).not.toHaveBeenCalled();
+    expect(ctx.renew).not.toHaveBeenCalled();
   });
 
   it('declares every port method as either a mutation or a read', () => {
@@ -86,7 +86,7 @@ describe('CachingCatalogAdminRepository', () => {
     await ctx.call('updateCategory', 'id', { name: undefined });
     await ctx.call('updateSku', 'id', {});
 
-    expect(ctx.bumpCounter).not.toHaveBeenCalled();
+    expect(ctx.renew).not.toHaveBeenCalled();
   });
 
   it('does not bump when a category archive is refused or the category is unknown', async () => {
@@ -97,7 +97,7 @@ describe('CachingCatalogAdminRepository', () => {
     await ctx.call('archiveCategoryIfEmpty', 'cat1');
     await ctx.call('archiveCategoryIfEmpty', 'missing');
 
-    expect(ctx.bumpCounter).not.toHaveBeenCalled();
+    expect(ctx.renew).not.toHaveBeenCalled();
   });
 
   it('bumps only after the write resolves', async () => {
@@ -106,9 +106,9 @@ describe('CachingCatalogAdminRepository', () => {
       order.push('write');
       return Promise.resolve({ id: 'p-1' });
     });
-    ctx.bumpCounter.mockImplementation(() => {
+    ctx.renew.mockImplementation(() => {
       order.push('bump');
-      return Promise.resolve();
+      return Promise.resolve(true);
     });
 
     await ctx.call('archiveProduct', 'p-1');

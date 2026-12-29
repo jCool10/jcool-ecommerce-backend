@@ -116,7 +116,7 @@ tests:
   # same evaluation the `for` timer completes.
   - interval: 15s
     input_series:
-      - series: 'catalog_cache_operations_total{result="lock_timeout"}'
+      - series: 'catalog_cache_operations_total{cache="catalog", result="lock_timeout"}'
         values: '0 0 500+0x60'
     alert_rule_test:
       - eval_time: 3m
@@ -132,7 +132,7 @@ tests:
   # threshold is what keeps it from becoming a ticket.
   - interval: 15s
     input_series:
-      - series: 'catalog_cache_operations_total{result="lock_timeout"}'
+      - series: 'catalog_cache_operations_total{cache="catalog", result="lock_timeout"}'
         values: '0 0 3+0x60'
     alert_rule_test:
       - eval_time: 3m

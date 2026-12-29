@@ -9,22 +9,27 @@ import { authHeader } from '../setup/bearer.helper';
 import { createTestProduct } from '../setup/fixtures/catalog.fixture';
 import { createTestAdminPrincipal, createTestPrincipal } from '../setup/fixtures/principal.fixture';
 import { createTestAppWithPool } from '../setup/harness';
-import { E2E_METRICS_TOKEN, metricsAuthHeader } from '../setup/metrics.helper';
+import { E2E_METRICS_TOKEN, scrapeMetrics } from '../setup/metrics.helper';
 import { withRedisDown } from '../setup/redis-outage';
 import { resetCatalogCache } from '../setup/reset-cache';
 import { resetDatabase } from '../setup/reset-database';
 import { testId } from '../setup/id-service-stub';
 
-// Skips the admin path that bumps the cache generation, so an unchanged read came from Redis.
+// Skips the admin path that changes the cache generation, so an unchanged read came from the cache.
 async function renameBehindTheCache(app: INestApplication, productId: string, name: string): Promise<void> {
   const db = app.get<DrizzleDB>(DRIZZLE);
   await db.update(schema.products).set({ name }).where(eq(schema.products.id, productId));
 }
 
-async function readCacheCounter(app: INestApplication, result: 'hit_fresh' | 'miss' | 'error'): Promise<number> {
-  const res = await request(app.getHttpServer()).get('/metrics').set(metricsAuthHeader()).expect(200);
-  const match = new RegExp(`^catalog_cache_operations_total\\{result="${result}"\\} (\\d+)`, 'm').exec(res.text);
-  return match ? Number(match[1]) : 0;
+// Which tier answers depends on CACHE_L1_ENABLED; what these tests assert does not.
+const OUTCOMES = { hit: ['hit_local', 'hit_fresh'], miss: ['miss'], error: ['error', 'error_fallthrough'] };
+
+async function readCacheCounter(app: INestApplication, outcome: keyof typeof OUTCOMES): Promise<number> {
+  const metrics = await scrapeMetrics(app);
+  return OUTCOMES[outcome].reduce(
+    (total, result) => total + (metrics.value('catalog_cache_operations_total', { result }) ?? 0),
+    0,
+  );
 }
 
 describe('Catalog cache-aside (integration, real Postgres + Redis)', () => {
@@ -54,7 +59,7 @@ describe('Catalog cache-aside (integration, real Postgres + Redis)', () => {
   });
 
   describe('read-through', () => {
-    it('serves the detail and the list from Redis on the second read', async () => {
+    it('serves the detail and the list from the cache on the second read', async () => {
       const { productId, slug } = await createTestProduct(app);
 
       const firstDetail = await request(app.getHttpServer()).get(`/products/${slug}`).expect(200);
@@ -102,16 +107,13 @@ describe('Catalog cache-aside (integration, real Postgres + Redis)', () => {
 
     it('counts hits and misses', async () => {
       const { slug } = await createTestProduct(app);
-      const [missesBefore, hitsBefore] = [
-        await readCacheCounter(app, 'miss'),
-        await readCacheCounter(app, 'hit_fresh'),
-      ];
+      const [missesBefore, hitsBefore] = [await readCacheCounter(app, 'miss'), await readCacheCounter(app, 'hit')];
 
       await request(app.getHttpServer()).get(`/products/${slug}`).expect(200);
       await request(app.getHttpServer()).get(`/products/${slug}`).expect(200);
 
       expect(await readCacheCounter(app, 'miss')).toBe(missesBefore + 1);
-      expect(await readCacheCounter(app, 'hit_fresh')).toBe(hitsBefore + 1);
+      expect(await readCacheCounter(app, 'hit')).toBe(hitsBefore + 1);
     });
   });
 
@@ -214,7 +216,7 @@ describe('Catalog cache-aside (integration, real Postgres + Redis)', () => {
       const { slug } = await createTestProduct(app);
       const token = await adminToken();
       await request(app.getHttpServer()).get(`/products/${slug}`).expect(200);
-      const hitsBefore = await readCacheCounter(app, 'hit_fresh');
+      const hitsBefore = await readCacheCounter(app, 'hit');
 
       await request(app.getHttpServer())
         .patch(`/admin/products/${testId()}`)
@@ -223,7 +225,7 @@ describe('Catalog cache-aside (integration, real Postgres + Redis)', () => {
         .expect(404);
 
       await request(app.getHttpServer()).get(`/products/${slug}`).expect(200);
-      expect(await readCacheCounter(app, 'hit_fresh')).toBe(hitsBefore + 1);
+      expect(await readCacheCounter(app, 'hit')).toBe(hitsBefore + 1);
     });
   });
 

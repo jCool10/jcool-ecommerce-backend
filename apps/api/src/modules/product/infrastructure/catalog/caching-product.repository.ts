@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { CacheService, SwrCacheService, type CacheCodec, type TtlPolicy } from '@shared/cache';
+import { GenerationTracker, SwrCacheService, type CacheCodec, type TtlPolicy } from '@shared/cache';
 import { METRICS, type MetricsPort } from '@jcool/metrics-port';
 import type { Product } from '../../domain/catalog/entities';
 import type {
@@ -34,6 +34,7 @@ const DETAIL_CODEC: CacheCodec<Product | null> = {
 const LIST_CODEC: CacheCodec<FindManyActiveResult> = {
   encode: toProductListSnapshot,
   decode: fromProductListSnapshot,
+  weigh: (page) => page.items.length,
 };
 
 /**
@@ -46,7 +47,7 @@ export class CachingProductRepository implements ProductRepositoryPort {
 
   constructor(
     private readonly source: DrizzleProductRepository,
-    private readonly cache: CacheService,
+    private readonly generations: GenerationTracker,
     private readonly swrCacheService: SwrCacheService,
     @Inject(METRICS) private readonly metrics: MetricsPort,
     config: ConfigService,
@@ -59,7 +60,7 @@ export class CachingProductRepository implements ProductRepositoryPort {
   }
 
   async findManyActive(criteria: FindManyActiveCriteria): Promise<FindManyActiveResult> {
-    const version = await this.cache.readCounter(CATALOG_CACHE_VERSION_KEY);
+    const version = await this.generations.current(CATALOG_CACHE_VERSION_KEY);
     if (version === null) {
       this.metrics.recordCatalogCacheOperation('error');
       return this.swrCacheService.readThroughShared(productListReadKey(criteria), () =>
@@ -79,7 +80,7 @@ export class CachingProductRepository implements ProductRepositoryPort {
   }
 
   async findActiveByIdOrSlug(idOrSlug: string): Promise<Product | null> {
-    const version = await this.cache.readCounter(CATALOG_CACHE_VERSION_KEY);
+    const version = await this.generations.current(CATALOG_CACHE_VERSION_KEY);
     if (version === null) {
       this.metrics.recordCatalogCacheOperation('error');
       return this.swrCacheService.readThroughShared(productDetailReadKey(idOrSlug), () =>

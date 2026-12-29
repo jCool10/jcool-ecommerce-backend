@@ -7,6 +7,15 @@ import { toError } from '@jcool/kernel';
 
 const LOG_CONTEXT = 'CacheService';
 
+// Stamped inside Redis because ioredis sends an unanswered command again after a reconnect: a plain
+// SET could then put back a value that others have replaced since, and this one makes a new value.
+const REPLACE_STAMPED_SCRIPT = `
+local now = redis.call('time')
+local value = ARGV[1] .. '-' .. now[1] .. '.' .. now[2]
+redis.call('set', KEYS[1], value)
+return value
+`;
+
 /**
  * `miss` and `error` are kept apart because a cold key and an unreachable Redis are different
  * incidents — folding them together hides an outage behind a plausible-looking miss rate.
@@ -58,26 +67,32 @@ export class CacheService {
   }
 
   /**
-   * Counter value, 0 when unset. `null` means Redis is unreachable — distinct from 0 so a caller
-   * that mixes the counter into its keys can skip the cache entirely instead of reading and
-   * writing a fabricated generation that a recovered Redis would then disagree with.
+   * The string at `key`, first set to `candidate` when there is none. Callers racing on an unset key
+   * all get the one that landed. `null` means Redis is unreachable or would not take the value.
    */
-  async readCounter(key: string): Promise<number | null> {
+  async readOrCreate(key: string, candidate: string): Promise<string | null> {
     try {
-      const raw = await this.redis.getClient().get(key);
-      const parsed = Number(raw);
-      return Number.isInteger(parsed) ? parsed : 0;
+      const client = this.redis.getClient();
+      const current = await client.get(key);
+      if (current) return current;
+      await client.set(key, candidate, 'NX');
+      return (await client.get(key)) || null;
     } catch (caught) {
-      this.warn('readCounter', key, caught);
+      this.warn('readOrCreate', key, caught);
       return null;
     }
   }
 
-  async bumpCounter(key: string): Promise<void> {
+  /**
+   * Sets `key` to `prefix` plus Redis's clock, with no expiry, and answers with what it set. `null`
+   * means Redis did not confirm it.
+   */
+  async replaceStamped(key: string, prefix: string): Promise<string | null> {
     try {
-      await this.redis.getClient().incr(key);
+      return (await this.redis.getClient().eval(REPLACE_STAMPED_SCRIPT, 1, key, prefix)) as string;
     } catch (caught) {
-      this.warn('bumpCounter', key, caught);
+      this.warn('replaceStamped', key, caught);
+      return null;
     }
   }
 

@@ -5,13 +5,12 @@ import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CATALOG_CACHE_VERSION_KEY } from '../../src/modules/product/infrastructure/catalog/catalog-cache.keys';
 import { DrizzleProductRepository } from '../../src/modules/product/infrastructure/catalog/drizzle-product.repository';
-import { CacheService } from '../../src/shared/cache';
 import { PG_POOL } from '../../src/shared/infrastructure/database/drizzle.tokens';
 import { RedisService } from '@jcool/platform/redis';
 import { authHeader } from '../setup/bearer.helper';
 import { createTestProduct } from '../setup/fixtures/catalog.fixture';
 import { createTestAdminPrincipal } from '../setup/fixtures/principal.fixture';
-import { E2E_METRICS_TOKEN, metricsAuthHeader } from '../setup/metrics.helper';
+import { E2E_METRICS_TOKEN, scrapeMetrics } from '../setup/metrics.helper';
 import { resetCatalogCache } from '../setup/reset-cache';
 import { resetDatabase } from '../setup/reset-database';
 import { sleep } from '../setup/sleep';
@@ -24,15 +23,12 @@ const LOCK_WAIT_MS = 500;
 const LOCK_LEASE_MS = 5_000;
 
 async function readCacheCounter(app: INestApplication, result: string): Promise<number> {
-  const res = await request(app.getHttpServer()).get('/metrics').set(metricsAuthHeader()).expect(200);
-  const match = new RegExp(`^catalog_cache_operations_total\\{result="${result}"\\} (\\d+)`, 'm').exec(res.text);
-  return match ? Number(match[1]) : 0;
+  return (await scrapeMetrics(app)).value('catalog_cache_operations_total', { result }) ?? 0;
 }
 
 describe('Catalog cache generation and lock budget (integration, real Postgres + Redis)', () => {
   let app: INestApplication;
   let pool: Pool;
-  let cache: CacheService;
   let redis: RedisService;
   let source: DrizzleProductRepository;
 
@@ -47,7 +43,6 @@ describe('Catalog cache generation and lock budget (integration, real Postgres +
       CACHE_LOCK_LEASE_MS: String(LOCK_LEASE_MS),
     });
     pool = app.get<Pool>(PG_POOL);
-    cache = app.get(CacheService);
     redis = app.get(RedisService);
     source = app.get(DrizzleProductRepository);
   });
@@ -66,16 +61,13 @@ describe('Catalog cache generation and lock budget (integration, real Postgres +
     vi.restoreAllMocks();
   });
 
-  const evictTheGenerationCounter = () => redis.getClient().del(CATALOG_CACHE_VERSION_KEY);
+  const evictTheGeneration = () => redis.getClient().del(CATALOG_CACHE_VERSION_KEY);
 
   const readProduct = (slug: string) => request(app.getHttpServer()).get(`/products/${slug}`).expect(200);
 
-  // Known defect. Intended: a snapshot an admin write invalidated is never served again.
-  // Actual: CacheService.readCounter reads an evicted CATALOG_CACHE_VERSION_KEY as generation 0,
-  // whose entries are still cached, so the write is undone for every reader until they expire.
-  it('re-serves an invalidated snapshot after the generation counter is evicted', async () => {
-    await evictTheGenerationCounter();
-    expect(await cache.readCounter(CATALOG_CACHE_VERSION_KEY)).toBe(0);
+  // The entries of every earlier generation outlive the key that named it.
+  it('never serves an invalidated snapshot again after the generation is evicted', async () => {
+    await evictTheGeneration();
 
     const { productId, slug, name } = await createTestProduct(app);
     expect((await readProduct(slug)).body.name).toBe(name);
@@ -87,13 +79,11 @@ describe('Catalog cache generation and lock budget (integration, real Postgres +
       .send({ name: 'Renamed By Admin' })
       .expect(200);
 
-    expect(await cache.readCounter(CATALOG_CACHE_VERSION_KEY)).toBe(1);
     expect((await readProduct(slug)).body.name).toBe('Renamed By Admin');
 
-    await evictTheGenerationCounter();
+    await evictTheGeneration();
 
-    expect(await cache.readCounter(CATALOG_CACHE_VERSION_KEY)).toBe(0);
-    expect((await readProduct(slug)).body.name).toBe(name);
+    expect((await readProduct(slug)).body.name).toBe('Renamed By Admin');
   });
 
   // Known defect, bounded. Intended: the single-flight lock keeps a herd on one cold key to one read.

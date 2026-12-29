@@ -3,29 +3,27 @@ import type { FindManyActiveCriteria } from '../../application/catalog/ports';
 
 // The trailing `vN` is the cached payload's shape version — bump it alongside a snapshot change so
 // a rolling deploy can never decode an old snapshot into a new shape. v2 added `imageAssetIds`;
-// v3 carries snowflake ids.
-const NAMESPACE = 'catalog:v3';
+// v3 carries snowflake ids; v4 has generations that are never reused.
+const NAMESPACE = 'catalog:v4';
 
 /**
- * Generation counter mixed into every catalog key: one INCR after any admin write strands the
+ * Holds the generation mixed into every catalog key: replacing it after any admin write strands the
  * whole generation in O(1) (no SCAN/KEYS), and orphans die on their own TTL. Coarser than
  * targeted deletes but complete — a cached detail embeds its category's name and slug, and a
  * rename leaves the old slug addressable, so targeted deletes would have to fan out.
  *
- * This key carries no TTL and must never be evicted while data keys survive: losing it rewinds
- * the generation to 0 and re-exposes entries a write already invalidated. Keep Redis off any
- * `allkeys-*` maxmemory policy, or give this key its own non-evictable store.
+ * This key carries no TTL. Losing it costs one cold catalog, never an invalidated entry served again.
  */
 export const CATALOG_CACHE_VERSION_KEY = `${NAMESPACE}:ver`;
 
-export function productDetailKey(version: number, idOrSlug: string): string {
+export function productDetailKey(version: string, idOrSlug: string): string {
   // Hashed for the same reason `q` is below: the path segment is free-form user text, so it is
   // unbounded in length and can carry the `:` that shapes the key (and the `:lock` suffix the
   // single-flight lock appends to it).
   return `${NAMESPACE}:${version}:product:${digestOf(idOrSlug)}`;
 }
 
-export function productListKey(version: number, criteria: FindManyActiveCriteria): string {
+export function productListKey(version: string, criteria: FindManyActiveCriteria): string {
   return `${NAMESPACE}:${version}:list:${listDigestOf(criteria)}`;
 }
 

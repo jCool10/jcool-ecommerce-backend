@@ -80,7 +80,7 @@ describe('BusinessMetrics', () => {
       'order_value_minor_sum 125000',
       'cart_operations_total{op="add"} 1',
       'auth_events_total{event="login.failed",outcome="failure"} 1',
-      'catalog_cache_operations_total{result="hit_fresh"} 1',
+      'catalog_cache_operations_total{cache="catalog",result="hit_fresh"} 1',
       'messaging_publish_total{event_type="order.placed",result="refused"} 1',
       'messaging_consume_total{event_type="order.placed",result="duplicate"} 1',
       'messaging_consume_retries_total{event_type="order.paid"} 1',

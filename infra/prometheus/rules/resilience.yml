@@ -69,7 +69,7 @@ groups:
       # produces. Read cache_rebuild_duration_seconds against the wait and lease budgets before
       # widening either.
       - alert: CacheStampedeLockTimeout
-        expr: sum(increase(catalog_cache_operations_total{result="lock_timeout"}[10m])) > 5
+        expr: sum(increase(catalog_cache_operations_total{cache="catalog", result="lock_timeout"}[10m])) > 5
         labels:
           severity: ticket
         annotations:

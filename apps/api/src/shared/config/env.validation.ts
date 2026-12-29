@@ -146,6 +146,23 @@ export class EnvironmentVariables extends PlatformEnv {
 
   @IsOptional()
   @IsStrictBoolean()
+  CACHE_L1_ENABLED?: string;
+
+  @IsOptional()
+  @StrictInt()
+  @IsInt()
+  @Min(1)
+  @Max(60_000)
+  CACHE_L1_GENERATION_TTL_MS?: number;
+
+  @IsOptional()
+  @StrictInt()
+  @IsInt()
+  @Min(1)
+  CACHE_L1_MAX_ENTRIES?: number;
+
+  @IsOptional()
+  @IsStrictBoolean()
   SEARCH_ENABLED?: string;
 
   // @IsNotEmpty so a blank value fails at boot instead of silently falling back to the local default.
