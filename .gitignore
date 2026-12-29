@@ -47,6 +47,9 @@ docs/*.html
 docs/interview-*
 docs/test-dedup-backlog.md
 
+# The load-test suite: k6 scenarios, rig overlays, tools and reports, kept on this machine only.
+load-tests/
+
 .agentkit/
 .claude/
 *.txt

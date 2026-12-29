@@ -1,4 +1,4 @@
-# Grafana datasource provisioning (auto-loaded on start). Both point at compose service names
+# Grafana datasource provisioning (auto-loaded on start). All point at compose service names
 # on jcool-net. Fixed UIDs so the provisioned dashboard can reference them deterministically.
 apiVersion: 1
 
@@ -18,3 +18,25 @@ datasources:
     uid: jaeger
     access: proxy
     url: http://jaeger:16686
+
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    url: http://loki:3100
+    jsonData:
+      maxLines: 1000
+      # `$$` because provisioning expands `$` as an environment variable.
+      derivedFields:
+        - name: traceId
+          matcherType: regex
+          matcherRegex: '"traceId":"(\w+)"'
+          datasourceUid: loki
+          url: '{service=~".+"} |= "$${__value.raw}"'
+          urlDisplayLabel: Logs for this trace
+        - name: traceId
+          matcherType: regex
+          matcherRegex: '"traceId":"(\w+)"'
+          datasourceUid: jaeger
+          url: '$${__value.raw}'
+          urlDisplayLabel: View trace

@@ -42,8 +42,16 @@ Replicas: `docker compose -f docker-compose.yml -f docker-compose.replicas.yml u
 The local stack is profile-gated and binds to loopback only:
 
 ```bash
-docker compose --profile observability up -d   # Collector + Prometheus + Grafana + Jaeger + datastore exporters
+docker compose --profile observability up -d   # Collector + Prometheus + Grafana + Jaeger + Loki + datastore exporters
 ```
+
+Tracing and log shipping stay off until a service is told otherwise. To get both, with every service in Compose:
+
+```bash
+OTEL_ENABLED=true LOKI_URL=http://loki:3100 docker compose --profile observability --profile user-service up -d
+```
+
+In Grafana's Explore, query Loki with `{service=~".+"} |= "<traceId>"` for every service's lines of one request, or open a line's `traceId` for the same query and for the trace in Jaeger. The user-service and the id-service ship their logs but start no trace. For services run on the host, set `LOKI_URL=http://localhost:3100` in their `.env` instead; that address does not work inside a container, so pass the one above when you go back to Compose. Loki keeps a week of lines in the `lokidata` volume, under a 256 MB memory cap, and the load rig leaves it out.
 
 Prometheus <http://localhost:9090> · Grafana <http://localhost:3001> · Jaeger <http://localhost:16686>. Every service with a `/metrics` is scraped, the user-service (`jcool-user`) only while its profile is up, and each exports its `pg.Pool` as `db_pool_connections{state="total|idle"}` and `db_pool_waiting_clients`. Every Postgres and the Redis are scraped from the server side through `postgres-exporter` and `redis-exporter` (unpublished, multi-target), drawn on Grafana's "JCool — Datastores" dashboard, and alerted on by `infra/prometheus/rules/datastores.yml`. Every compose Postgres preloads `pg_stat_statements` with utility statements left out, and the one-shot `pg-monitor-init` creates the `metrics` role (`pg_monitor` only, `PG_METRICS_PASSWORD`) and the extension on each server on every `up`; the user-service's Postgres is covered only when its profile is up too. Redis runs with `maxmemory` `REDIS_MAXMEMORY` (default `512mb`) and `noeviction`, and every Postgres with `max_connections` `PG_MAX_CONNECTIONS` (default `100`). What each datastore alert means: [RUNBOOK → Datastores](../RUNBOOK.md#datastores). Scraping the app locally needs `infra/prometheus/secrets/metrics-token` to match `METRICS_TOKEN` (gitignored; only the `.example` is committed), and `pnpm alerts:*` needs `promtool` on `PATH` — it is not an npm dependency, CI installs it from the pinned Prometheus release. What is wired and what runs on Railway: [engineering-highlights.md → Observability](./engineering-highlights.md#observability).
 

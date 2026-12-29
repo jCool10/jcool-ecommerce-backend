@@ -110,7 +110,7 @@ The two-replica case is pinned where a second run would act: the payment reconci
 
 ## Measured performance
 
-The first three sets of numbers below are from k6 against the **live Railway deployment**, not a local run and not a projection; the [local controlled rig](#local-controlled-rig) after them is where a bottleneck can be attributed. The live runs use an anonymous read profile (health, catalog list, product detail) from one client against `https://jcool-ecommerce.up.railway.app`. The k6 harness itself is kept out of the repository.
+The first three sets of numbers below are from k6 against the **live Railway deployment**, not a local run and not a projection; the [local controlled rig](#local-controlled-rig) after them is where a bottleneck can be attributed. The live runs use an anonymous read profile (health, catalog list, product detail) from one client against `https://jcool-ecommerce.up.railway.app`. Those scripts are gone; the suite that replaced them targets the local rig only and is not in the repository.
 
 **Read this before reading the numbers.** They are client-side timings taken from a single machine in Vietnam against a deployment in another region, so **the round trip dominates every figure**. The measured TCP connect time is **≈90 ms**, and `GET /health/live` — which touches no database, no cache, and no authentication — still costs **≈305 ms**. That ~305 ms is the floor of the path, not the cost of the application. What the application costs is the *gap above that floor*, and the whole point of the table is that there barely is one.
 
@@ -146,9 +146,27 @@ Those `429`s are also where the `TRUST_PROXY` gap in [Known limits](./system-arc
 
 > At the time of this run `/metrics` answered `404` on the deployment (no `METRICS_TOKEN` was configured), so no server-side latency, cache-hit or pool figures were available to corroborate these client-side numbers. Prometheus on Railway now scrapes it with the api's token.
 
+### Runtime sizing
+
+How many replicas, connections and threads to give a service, from a campaign on a local rig whose scripts and reports are not in the repository: Apple M4, every container capped, 20,000 products with 1 to 3 images each. The arms behind this table ran at least twice. The CPU costs hold for this machine; the shapes should carry over.
+
+| Setting | Rule | Measured |
+| --- | --- | --- |
+| api replicas | `ceil(peak req/s ÷ 200)`, 1 CPU each. 200 is the rate one replica holds at 70% CPU; at 85% it starts to shed | 1 × 1 CPU serves 288–333 req/s flat out, 1 × 2 CPUs 419–433, 2 × 1 CPU 594–612, 4 × 0.5 CPU 478–557 |
+| `HTTP_MAX_IN_FLIGHT` of the api | High enough for bursts at the target rate, and well below the gateway's `UPSTREAM_MAX_CONNS`: a request without a connection waits at the gateway, where the api cannot refuse it. Past the CPU ceiling it only lengthens the queue | At 300 req/s, 48 slots refuse 0.5–3.4%, 96 refuse 0–0.4%. At 600, a refusal takes 3.9–5.0 s at the median with 48 slots and 64 connections, 70–80 ms with 96 and 256. The defaults are still 48 and 64 |
+| `UV_THREADPOOL_SIZE` where argon2 runs | No more than the container's CPUs, and 1 below a whole CPU. Node's default is 4 | On 2 CPUs: 2 threads 111 logins/s, 4 threads 89, 8 threads 73. On 0.4 CPU: 1 thread 22, 2 threads 16, 4 threads 12 |
+| `DB_POOL_MAX` of the order-service | At least its workers' connections plus 5 for HTTP (14, checked at boot), and `replicas × pool × 2 < max_connections`, because a deploy overlaps old and new replicas | 14, 20 and 40 perform the same at 3 orders/s with no client waiting. At the default 16, 2 replicas need 64 of 100 connections and 3 replicas 96, which leaves no room for anything else |
+| Checkout drain rate | 3 paid orders/s per order-service of 0.75 CPU | 3/s held in 7 runs of 7, 4/s in 4 of 5, 5/s in 6 of 11, 10/s in 0 of 3. Placing alone holds 15/s |
+
+**Node is one thread of JavaScript, not one CPU.** A second CPU on the same process adds 30 to 47%, plausibly by moving garbage collection and network work off the main thread's core. A second process adds 79 to 112%.
+
+**Reads are bound by signing.** On every read, cache hit or not, the api looks up the images' storage keys and signs one URL per image with the AWS SDK. At the same rate, a read costs 3.5 ms of CPU signed and 1.2 ms unsigned at 200 req/s, and 3.3 against 0.9 ms at 300: signing takes two thirds to three quarters. With `STORAGE_PUBLIC_BASE_URL` set there is nothing to sign, and the same replica serves 600 req/s at about 40% CPU; past 800 its 48 in-flight slots give out before the CPU does. The Redis client is 2% of the profile and JSON little more, so caching in process pays only if it also avoids signing.
+
+**Checkout above 3 orders a second has two outcomes.** A run either holds or collapses: something slows the sagas for a minute, buyers poll for longer, requests rise two to five times, and the order-service stays saturated until the load stops, long after the cause is gone. One vacuum of Temporal's visibility table, which has 74 indexes, is enough: it keeps temporal-postgres at its CPU cap for about a minute, and all five runs at 5/s with a vacuum forced in the middle collapsed. It is not the only trigger, because three of five collapsed without one. What keeps a run down is placements that wait 5.7 s, fail after their saga has started, and are tried again: at 10/s about 1,650 orders were created for 470 paid. So the drain rate stays at 3, and the remedy is to refuse or queue a checkout before its saga starts.
+
 ### Local controlled rig
 
-The same stack on one machine, with every container's CPU and memory capped so that a run can name the layer that gave out. The harness (k6 scripts, the compose overlay with the caps, and the analyzer that reads each run back from Prometheus into a step table, `R_sustain`, `R_knee` and the saturated layer) is local tooling and not part of the repository; each run kept its k6 summary, the applied limits, `docker info` and the commit beside its report.
+The same stack on one machine, with every container's CPU and memory capped so that a run can name the layer that gave out. The numbers in this section come from an earlier harness that is no longer kept. Its successor, behind [Runtime sizing](#runtime-sizing), uses nearly the same caps but also pays its orders, so do not compare its checkout numbers with the tables below. The catalog here had no product images, so the read figures leave out the cost of signing image URLs; [Runtime sizing](#runtime-sizing) has the figures with images.
 
 **Rig.** Apple M4 (10 cores, 16 GB), macOS 26.6.2, OrbStack 7.2.12 with its VM left at 10 CPUs and 7.8 GiB, k6 2.1.0 on the host. A compose overlay caps the stack at 6.00 CPUs, shared by each container's measured demand, and pins what a run depends on: the api's `HTTP_MAX_IN_FLIGHT=48`, `DB_POOL_MAX=10` per service, the IP throttle off, a 2-hour access token (the 5-minute default expires mid-run) and the inventory lock strategy. Measured on the application code of `adec28e` plus the connection-pool gauges committed with these numbers.
 

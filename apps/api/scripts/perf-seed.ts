@@ -24,15 +24,18 @@ import { type ScriptsMint, withScriptsMintLock } from '../src/shared/infrastruct
 import {
   categories,
   prices,
+  productImages,
   productVariants,
   products,
 } from '../src/modules/product/infrastructure/catalog/schema/catalog.schema';
+import { mediaAssets } from '../src/modules/media/infrastructure/schema/media.schema';
 import { CATALOG_CACHE_VERSION_KEY } from '../src/modules/product/infrastructure/catalog/catalog-cache.keys';
 import { cartItems, carts } from '../src/modules/cart/infrastructure/schema/cart.schema';
 
 const CATEGORY_SLUG_PREFIX = 'perf-cat-';
 const PRODUCT_SLUG_PREFIX = 'perf-prod-';
 const SKU_PREFIX = 'PERF-';
+const IMAGE_KEY_PREFIX = 'perf/';
 const PERF_USER_EMAIL = 'perf@loadtest.jcool.local';
 
 // Same default as user-service's seed; overridable because the account authenticates over HTTP.
@@ -103,6 +106,10 @@ function createdAtFor(i: number, epoch: number): Date {
 }
 
 function variantCountFor(i: number): number {
+  return (i % 3) + 1;
+}
+
+function imageCountFor(i: number): number {
   return (i % 3) + 1;
 }
 
@@ -205,14 +212,62 @@ async function seedPrices(db: Db, mint: ScriptsMint, variantIds: readonly string
   }
 }
 
-// The cart is deliberately fat, so `GET /cart` shows the per-line SKU fan-out.
-async function seedPerfUserCart(
+// Rows only: the reads sign an image's URL without asking the bucket, so no object is uploaded and
+// `storage:verify` reports every one of these as missing.
+async function seedImages(
   db: Db,
   mint: ScriptsMint,
-  cartLines: number,
-): Promise<{ userId: string; lines: number }> {
-  const userId = await perfUserId();
+  scale: number,
+  productIds: Map<string, string>,
+  uploadedBy: string,
+): Promise<number> {
+  const links = Array.from({ length: scale }, (_, i) =>
+    Array.from({ length: imageCountFor(i) }, (_, position) => ({
+      productId: productIds.get(`${PRODUCT_SLUG_PREFIX}${i}`)!,
+      storageKey: `${IMAGE_KEY_PREFIX}${i}-${position}.webp`,
+      position,
+    })),
+  ).flat();
 
+  for (const chunk of chunks(links, CHUNK)) {
+    await db
+      .insert(mediaAssets)
+      .values(
+        chunk.map(({ storageKey }) => ({
+          id: mint(),
+          storageKey,
+          contentType: 'image/webp',
+          sizeBytes: 120_000,
+          status: 'ATTACHED' as const,
+          uploadedBy,
+        })),
+      )
+      .onConflictDoNothing();
+  }
+  const stored = await db
+    .select({ id: mediaAssets.id, storageKey: mediaAssets.storageKey })
+    .from(mediaAssets)
+    .where(like(mediaAssets.storageKey, `${IMAGE_KEY_PREFIX}%`));
+  const assetIds = new Map(stored.map((asset) => [asset.storageKey, asset.id]));
+
+  for (const chunk of chunks(links, CHUNK)) {
+    await db
+      .insert(productImages)
+      .values(
+        chunk.map(({ productId, storageKey, position }) => ({
+          id: mint(),
+          productId,
+          assetId: assetIds.get(storageKey)!,
+          position,
+        })),
+      )
+      .onConflictDoNothing();
+  }
+  return links.length;
+}
+
+// The cart is deliberately fat, so `GET /cart` shows the per-line SKU fan-out.
+async function seedPerfUserCart(db: Db, mint: ScriptsMint, userId: string, cartLines: number): Promise<number> {
   await db.insert(carts).values({ id: mint(), userId }).onConflictDoNothing();
   const [cart] = await db.select({ id: carts.id }).from(carts).where(eq(carts.userId, userId));
   if (!cart) throw new Error(`Seed precondition failed: cart for ${PERF_USER_EMAIL} not found`);
@@ -248,7 +303,7 @@ async function seedPerfUserCart(
     .select({ value: sql<number>`count(*)::int` })
     .from(cartItems)
     .where(eq(cartItems.cartId, cart.id));
-  return { userId, lines };
+  return lines;
 }
 
 async function clean(db: Db): Promise<void> {
@@ -270,6 +325,12 @@ async function clean(db: Db): Promise<void> {
   for (const chunk of chunks(variantIds, CHUNK)) {
     await db.delete(prices).where(inArray(prices.variantId, chunk));
   }
+  const perfAssets = db
+    .select({ id: mediaAssets.id })
+    .from(mediaAssets)
+    .where(like(mediaAssets.storageKey, `${IMAGE_KEY_PREFIX}%`));
+  await db.delete(productImages).where(inArray(productImages.assetId, perfAssets));
+  await db.delete(mediaAssets).where(like(mediaAssets.storageKey, `${IMAGE_KEY_PREFIX}%`));
   await db.delete(productVariants).where(like(productVariants.sku, `${SKU_PREFIX}%`));
   await db.delete(products).where(like(products.slug, `${PRODUCT_SLUG_PREFIX}%`));
   await db.delete(categories).where(like(categories.slug, `${CATEGORY_SLUG_PREFIX}%`));
@@ -303,7 +364,8 @@ async function main(): Promise<void> {
     const cartLines = intEnv('CART_LINES', 30, 10_000);
     const startedAt = Date.now();
 
-    const cart = await withScriptsMintLock(pool, async (mint) => {
+    const userId = await perfUserId();
+    const lines = await withScriptsMintLock(pool, async (mint) => {
       const categoryIds = await seedCategories(db, mint);
       console.log(`  categories: ${categoryIds.size}`);
       const productIds = await seedProducts(db, mint, scale, categoryIds);
@@ -312,13 +374,16 @@ async function main(): Promise<void> {
       console.log(`  variants:   ${variantIds.length}`);
       await seedPrices(db, mint, variantIds);
       console.log(`  prices:     ${variantIds.length}`);
-      return seedPerfUserCart(db, mint, cartLines);
+      console.log(`  images:     ${await seedImages(db, mint, scale, productIds, userId)}`);
+      return seedPerfUserCart(db, mint, userId, cartLines);
     });
-    console.log(`  cart:       ${cart.lines} lines for ${PERF_USER_EMAIL} (user ${cart.userId})`);
+    console.log(`  cart:       ${lines} lines for ${PERF_USER_EMAIL} (user ${userId})`);
 
     // Autovacuum has not run yet, so without this the planner still describes the pre-seed table
     // and every EXPLAIN taken afterwards is read off stats for data that is no longer there.
-    await db.execute(sql`analyze categories, products, product_variants, prices, carts, cart_items`);
+    await db.execute(
+      sql`analyze categories, products, product_variants, prices, media_assets, product_images, carts, cart_items`,
+    );
     console.log('  analyzed:   planner stats refreshed');
 
     const secs = (Date.now() - startedAt) / 1000;

@@ -183,6 +183,8 @@ services:
       # Traces export to the Collector service (only up under `--profile observability`). Harmless
       # when OTEL_ENABLED is false or the Collector is down — OTLP export is fire-and-forget.
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      # Here and below: off unless set, and never blank, which the boot refuses.
+      LOKI_URL:
       # The user-service signs every token this app accepts, so it must be up for auth to work.
       AUTH_JWKS_URL: http://user-service:3000/.well-known/jwks.json
       JWT_ISSUER: http://localhost:8080
@@ -275,6 +277,7 @@ services:
       ETCD_ENDPOINTS: http://id-etcd:2379
       # Keeps minting this long after SIGTERM, then releases its node; stop_grace_period must outlast it.
       SHUTDOWN_GRACE_PERIOD_MS: 8000
+      LOKI_URL:
     stop_grace_period: 20s
     depends_on:
       id-floors:
@@ -430,6 +433,7 @@ services:
       INTERNAL_CALLER_TOKEN_ORDER_SERVICE: local-order-to-user-token-not-a-secret-00000
       # Taken from .env, like the app's, so infra/prometheus/secrets/metrics-token matches both.
       METRICS_TOKEN:
+      LOKI_URL:
     depends_on:
       user-migrate:
         condition: service_completed_successfully
@@ -518,6 +522,8 @@ services:
       # Taken from .env, like the app's, so infra/prometheus/secrets/metrics-token matches both.
       METRICS_TOKEN:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_ENABLED:
+      LOKI_URL:
     depends_on:
       inventory-migrate:
         condition: service_completed_successfully
@@ -604,6 +610,8 @@ services:
       STRIPE_CANCEL_URL:
       METRICS_TOKEN:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_ENABLED:
+      LOKI_URL:
     depends_on:
       payment-migrate:
         condition: service_completed_successfully
@@ -702,6 +710,8 @@ services:
       MAIL_FROM:
       METRICS_TOKEN:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_ENABLED:
+      LOKI_URL:
     depends_on:
       order-migrate:
         condition: service_completed_successfully
@@ -886,6 +896,24 @@ services:
     networks:
       - jcool-net
 
+  # Holds lines only from services started with LOKI_URL=http://loki:3100. Railway's image, with chunks on a
+  # volume instead of in a bucket. Distroless: no healthcheck.
+  loki:
+    build:
+      context: .
+      dockerfile: infra/loki/Dockerfile
+    container_name: jcool-loki
+    profiles: [observability]
+    restart: unless-stopped
+    volumes:
+      - ./infra/loki/config.local.yaml:/etc/loki/config.yaml:ro
+      - lokidata:/loki
+    ports:
+      - "127.0.0.1:${LOKI_HOST_PORT:-3100}:3100"
+    mem_limit: 256m
+    networks:
+      - jcool-net
+
   # UI is mapped to host 3001 to avoid clashing with the app on 3000.
   grafana:
     image: grafana/grafana:11.3.0
@@ -918,6 +946,7 @@ volumes:
   esdata:
   miniodata:
   promdata:
+  lokidata:
   grafanadata:
 
 networks:

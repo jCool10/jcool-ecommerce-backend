@@ -146,9 +146,9 @@ k6 against the live deployment, from a single client in Vietnam. The round trip 
 | `GET /products` (cached list) | 311.9 ms | 308.4 ms | 737.6 ms |
 | `GET /products/:slug` (cached detail) | 310.4 ms | 307.7 ms | 646.3 ms |
 
-A cached catalog read sits within about 1.5 ms of the floor, and a 32× rise in load left every median within about 5 ms. At 150 req/s offered, the deployment served about 81 req/s and shed the rest as `429` with flat latency; that ceiling is not attributed to any one component. Method, caveats and the saturation run: [engineering-highlights.md](./docs/engineering-highlights.md#measured-performance).
+A cached catalog read sits within about 1.5 ms of the floor, and a 32× rise in load left every median within about 5 ms. At 150 req/s offered, the run reached about 81 req/s, with 28% of requests refused as `429` by the per-IP rate limit and flat latency on the rest; that ceiling is not attributed to any one component. Method, caveats and the saturation run: [engineering-highlights.md](./docs/engineering-highlights.md#measured-performance).
 
-On a local rig with every container capped (6 CPUs in all), the api sustains 800 catalog reads a second at a 6 ms p99 and sheds past its 48 in-flight slots, and checkout runs out in the saga's Postgres long before the inventory lock contends. [Local controlled rig](./docs/engineering-highlights.md#local-controlled-rig) has the numbers and their saturated layers.
+On a local rig with every container capped (about 7 CPUs in all), one api replica on one CPU holds 200 cached catalog reads a second, images included, at a p99 of 67 to 118 ms; about two thirds of its CPU goes to signing image URLs, and without signing it holds 600. The whole checkout, payment included, holds 3 orders a second in seven runs of seven. At 4 it can collapse, at 5 it does in about half the runs, and at 10 the order-service runs out of CPU and refuses with `503` and `Retry-After`. Every audit still finds no lost payment and no oversold unit. [Runtime sizing](./docs/engineering-highlights.md#runtime-sizing) has the rules that follow, and [Local controlled rig](./docs/engineering-highlights.md#local-controlled-rig) the earlier breakpoint and stock-contention runs.
 
 ## Known limits
 

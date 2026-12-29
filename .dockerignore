@@ -40,8 +40,7 @@ docker-compose.yml
 # from the host, so excluding them from the build context costs nothing.
 infra
 bruno
-k6
-test/load
+load-tests
 
 # Railway has no bind mounts: the prometheus, grafana, loki, elasticsearch and exporter images bake their
 # config instead, so these files must be in the context. Last match wins, which is why the secrets
