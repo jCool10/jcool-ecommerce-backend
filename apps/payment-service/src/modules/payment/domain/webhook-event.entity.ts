@@ -2,7 +2,7 @@ import { assertNonEmpty } from '@jcool/kernel';
 import { WebhookEventStatus } from './webhook-event-status';
 
 /**
- * Pure: no framework/DB imports. The verified `payload` is kept for audit/reconcile. Uniqueness by
+ * Pure: no framework/DB imports. `payload` holds the facts kept from the verified body. Uniqueness by
  * (provider, providerEventId) is a persistence concern (the unique index), not modelled here.
  * `id`/`receivedAt` are null before persistence, set once rehydrated from a row.
  */

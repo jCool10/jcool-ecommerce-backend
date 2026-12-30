@@ -1,11 +1,19 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { useFakeClock } from '@jcool/testing/fake-clock';
+import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { FakeRefreshTokenRepository } from '../../testing/refresh-token-repository.double';
 import { FakeSessionEpochPublisher } from '../../testing/session-epoch.double';
+import { RecordingTokenDenylist } from '../../testing/token-denylist.double';
 import { SessionEpochNotPublishedError } from '../ports';
 import { SessionService } from './session.service';
 
+const NOW = new Date('2026-09-24T08:00:00.000Z');
+
 describe('SessionService', () => {
+  useFakeClock(NOW);
+
   let log: string[];
+  let denylist: RecordingTokenDenylist;
   let refreshTokens: FakeRefreshTokenRepository;
   let publisher: FakeSessionEpochPublisher;
   let service: SessionService;
@@ -14,7 +22,33 @@ describe('SessionService', () => {
     log = [];
     refreshTokens = new FakeRefreshTokenRepository(log);
     publisher = new FakeSessionEpochPublisher(log);
-    service = new SessionService(refreshTokens, publisher);
+    denylist = new RecordingTokenDenylist(log);
+    service = new SessionService(refreshTokens, publisher, denylist, fakeConfigService({ 'auth.jwtAccessTtl': '5m' }));
+  });
+
+  describe('revokeSession', () => {
+    // Six minutes: the five a token lives, and one for a refresh that signs just after the revoke.
+    it('revokes the family, then blocks its access tokens for as long as one could live', async () => {
+      await expect(service.revokeSession('u1', 'fam1')).resolves.toBe(true);
+
+      expect(log).toEqual(['revokeFamily', 'denylistSession']);
+      expect(denylist.sessions).toEqual(new Map([['fam1', new Date(NOW.getTime() + 6 * 60_000)]]));
+    });
+
+    it("blocks nothing for a session that is not the user's", async () => {
+      refreshTokens.familyRevoked = false;
+
+      await expect(service.revokeSession('u1', 'fam1')).resolves.toBe(false);
+
+      expect(log).toEqual(['revokeFamily']);
+    });
+
+    it('surfaces a failed block after the revoke', async () => {
+      denylist.failSessions = true;
+
+      await expect(service.revokeSession('u1', 'fam1')).rejects.toThrow('Connection is closed.');
+      expect(log).toEqual(['revokeFamily', 'denylistSession']);
+    });
   });
 
   describe('revokeAll', () => {

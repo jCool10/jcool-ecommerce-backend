@@ -4,9 +4,13 @@ import type { Pool } from 'pg';
 import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { encode } from '@jcool/id-codec';
-import { authHeader, loginAs, sessionHeaders } from '../setup/auth.helper';
+import { hashRefreshToken } from '../../src/modules/user/application/hash-refresh-token';
+import { SessionEpochReconciler } from '../../src/modules/user/application/services/session-epoch-reconciler';
+import { SessionService } from '../../src/modules/user/application/services/session.service';
+import { type Session, authHeader, loginAs, sessionFrom, sessionHeaders } from '../setup/auth.helper';
 import { createTestUser } from '../setup/fixtures/user.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
+import { withRedisDown } from '../setup/redis-outage';
 
 // The epoch bump behind logout-all and change-password rejects every outstanding access token at once.
 describe('Auth session management (integration, real Postgres + Redis)', () => {
@@ -21,6 +25,20 @@ describe('Auth session management (integration, real Postgres + Redis)', () => {
   });
   closeAppAfterAll(() => app);
   resetDatabaseBeforeEach(() => pool);
+
+  const me = async (accessToken: string): Promise<number> =>
+    (await request(app.getHttpServer()).get('/auth/me').set(authHeader(accessToken))).status;
+
+  const familyOf = async ({ refreshToken }: Session): Promise<string> => {
+    const { rows } = await pool.query<{ family_id: string }>(
+      'SELECT family_id::text FROM refresh_tokens WHERE token_hash = $1',
+      [hashRefreshToken(refreshToken)],
+    );
+    return rows[0].family_id;
+  };
+
+  const revoke = (id: string, by: Session) =>
+    request(app.getHttpServer()).delete(`/auth/sessions/${id}`).set(authHeader(by.accessToken));
 
   it('refuses every session route without a bearer token with 401', async () => {
     const server = app.getHttpServer();
@@ -136,6 +154,57 @@ describe('Auth session management (integration, real Postgres + Redis)', () => {
 
       await request(app.getHttpServer()).post('/auth/refresh').set(sessionHeaders(b)).expect(401);
       await request(app.getHttpServer()).post('/auth/refresh').set(sessionHeaders(a)).expect(200);
+    });
+
+    it("refuses the revoked session's access tokens at the next request, and no other session's", async () => {
+      const { user } = await createTestUser(app, { password });
+      const kept = await loginAs(app, { email: user.email, password });
+      const ended = await loginAs(app, { email: user.email, password });
+      const rotated = sessionFrom(
+        await request(app.getHttpServer()).post('/auth/refresh').set(sessionHeaders(ended)).expect(200),
+      );
+      for (const { accessToken } of [kept, ended, rotated]) expect(await me(accessToken)).toBe(200);
+
+      await revoke(await familyOf(ended), kept).expect(204);
+
+      expect(await me(ended.accessToken)).toBe(401);
+      expect(await me(rotated.accessToken)).toBe(401);
+      expect(await me(kept.accessToken)).toBe(200);
+    });
+
+    // A rotation stamps the old token revoked as well, and every active user rotates.
+    it('leaves a session alone when all it did was refresh', async () => {
+      const { user } = await createTestUser(app, { password });
+      const session = await loginAs(app, { email: user.email, password });
+      const rotated = sessionFrom(
+        await request(app.getHttpServer()).post('/auth/refresh').set(sessionHeaders(session)).expect(200),
+      );
+
+      await app.get(SessionEpochReconciler).reconcileOnce();
+
+      expect(await me(rotated.accessToken)).toBe(200);
+      expect(await me(session.accessToken)).toBe(200);
+    });
+
+    // The revoke commits before Redis is written, and a retry finds no live session left to revoke.
+    it('refuses them after the next reconcile pass when Redis was down at the revoke', async () => {
+      const { user } = await createTestUser(app, { password });
+      const kept = await loginAs(app, { email: user.email, password });
+      const ended = await loginAs(app, { email: user.email, password });
+      const id = await familyOf(ended);
+      const service = app.get(SessionService);
+
+      // Straight to the service: with Redis down the verifier would refuse the caller first.
+      await withRedisDown(app, async () => {
+        await expect(service.revokeSession(user.id, id)).rejects.toThrow();
+      });
+      await revoke(id, kept).expect(404);
+      expect(await me(ended.accessToken)).toBe(200);
+
+      await app.get(SessionEpochReconciler).reconcileOnce();
+
+      expect(await me(ended.accessToken)).toBe(401);
+      expect(await me(kept.accessToken)).toBe(200);
     });
 
     it('404s revoking a session that belongs to another user', async () => {

@@ -40,3 +40,12 @@ groups:
         annotations:
           summary: 'Prometheus has not scraped the order-service for 5 minutes'
           description: 'The order-service is down, unreachable from Prometheus, or refusing the metrics token. Down, no checkout starts or settles; in any case every saga and checker alert, the absent-metrics ones included, is blind until it is scraped again. RUNBOOK → The checkout saga → OrderScrapeDown.'
+
+      - alert: UserScrapeDown
+        expr: up{job="jcool-user"} == 0 or absent(up{job="jcool-user"})
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: 'Prometheus has not scraped the user-service for 5 minutes'
+          description: 'The user-service is down, unreachable from Prometheus, or refusing the metrics token. Down, nobody can log in or refresh, so everyone is signed out as their access token expires; in any case the auth alerts are blind until it is scraped again. RUNBOOK → The user-service → UserScrapeDown.'

@@ -41,7 +41,7 @@ import {
   USER_THROTTLER,
   UserThrottlerGuard,
 } from '@jcool/platform/throttler';
-import { AUTH_AUDIT, type AuthAuditPort } from '../application/ports';
+import { AUTH_AUDIT, type AuthAuditPort, LoginTemporarilyBlockedError } from '../application/ports';
 import { EmailVerificationService, PasswordResetService, SessionService } from '../application/services';
 import {
   ChangePasswordUseCase,
@@ -174,7 +174,7 @@ export class AuthController {
     @Ip() ip: string,
     @Headers('user-agent') userAgent?: string,
   ): Promise<void> {
-    const { userId } = await this.passwordResetService.reset(dto.token, dto.password);
+    const { userId } = await this.passwordResetService.reset(dto.token, dto.password, ip);
     this.authAudit.record({ event: 'password.reset', outcome: 'success', userId, ip, userAgent });
   }
 
@@ -193,20 +193,19 @@ export class AuthController {
     @Headers('user-agent') userAgent?: string,
   ): Promise<AuthTokensResponseDto> {
     try {
-      const tokens = await this.loginUser.execute({ email: dto.email, password: dto.password });
+      const tokens = await this.loginUser.execute({ email: dto.email, password: dto.password, ip });
       const csrfToken = this.authCookieService.setSession(res, tokens.refreshToken);
       this.authAudit.record({ event: 'login.succeeded', outcome: 'success', email: dto.email, ip, userAgent });
       return { accessToken: tokens.accessToken, expiresIn: tokens.expiresIn, csrfToken };
     } catch (error) {
+      if (error instanceof LoginTemporarilyBlockedError) {
+        res.setHeader('Retry-After', String(error.retryAfterSec));
+      }
       // Audited as a brute-force signal, then rethrown unchanged so the response reveals nothing beyond status.
-      this.authAudit.record({
-        event: 'login.failed',
-        outcome: 'failure',
-        email: dto.email,
-        ip,
-        userAgent,
-        reason: loginFailureReason(error),
-      });
+      const reason = loginFailureReason(error);
+      if (reason) {
+        this.authAudit.record({ event: 'login.failed', outcome: 'failure', email: dto.email, ip, userAgent, reason });
+      }
       throw error;
     }
   }
@@ -236,11 +235,27 @@ export class AuthController {
     @Ip() ip: string,
     @Headers('user-agent') userAgent?: string,
   ): Promise<void> {
-    await this.changePassword.execute({
-      userId: current.userId,
-      currentPassword: dto.currentPassword,
-      newPassword: dto.newPassword,
-    });
+    try {
+      await this.changePassword.execute({
+        userId: current.userId,
+        currentPassword: dto.currentPassword,
+        newPassword: dto.newPassword,
+        ip,
+      });
+    } catch (error) {
+      // Someone holding a stolen access token looks exactly like this.
+      if (error instanceof UnauthorizedException) {
+        this.authAudit.record({
+          event: 'password.change_failed',
+          outcome: 'failure',
+          userId: current.userId,
+          ip,
+          userAgent,
+          reason: 'invalid_credentials',
+        });
+      }
+      throw error;
+    }
     this.authCookieService.clear(res);
     this.authAudit.record({ event: 'password.changed', outcome: 'success', userId: current.userId, ip, userAgent });
   }
@@ -353,8 +368,10 @@ export class AuthController {
   }
 }
 
-function loginFailureReason(error: unknown): string {
+/** Undefined for a fault of ours, a busy hasher included: nobody's password was judged. */
+function loginFailureReason(error: unknown): string | undefined {
   if (error instanceof UnauthorizedException) return 'invalid_credentials';
   if (error instanceof ForbiddenException) return 'email_not_verified';
-  return 'error';
+  if (error instanceof LoginTemporarilyBlockedError) return 'temporarily_blocked';
+  return undefined;
 }

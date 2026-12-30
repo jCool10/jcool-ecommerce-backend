@@ -2,7 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import type Redis from 'ioredis';
 import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { SESSION_EPOCH_KEY_PREFIX } from '@jcool/auth-verifier';
+import { SESSION_DENYLIST_KEY_PREFIX, SESSION_EPOCH_KEY_PREFIX } from '@jcool/auth-verifier';
 import { RedisService } from '@jcool/platform/redis';
 import { authHeader } from '../setup/bearer.helper';
 import { createTestPrincipal } from '../setup/fixtures/principal.fixture';
@@ -77,5 +77,20 @@ describe('Route authorization (integration)', () => {
 
     await request(app.getHttpServer()).get('/orders').set(authHeader(accessToken)).expect(401);
     expect(stub.calls('epoch')).toBe(asked + 1);
+  });
+
+  it('refuses every token of a revoked session, and none of another', async () => {
+    const { user } = await createTestPrincipal(app);
+    const stub = await userServiceStub();
+    const [ended, kept] = [testId(), testId()];
+    const listOrders = async (sid: string) =>
+      request(app.getHttpServer())
+        .get('/orders')
+        .set(authHeader(await stub.sign(user, 0, sid)));
+
+    await redis.set(SESSION_DENYLIST_KEY_PREFIX + ended, '1', 'EX', 60);
+
+    expect((await listOrders(ended)).status).toBe(401);
+    expect((await listOrders(kept)).status).toBe(200);
   });
 });

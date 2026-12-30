@@ -2,7 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { SESSION_EPOCH_KEY_PREFIX } from '@jcool/auth-verifier';
+import { SESSION_DENYLIST_KEY_PREFIX, SESSION_EPOCH_KEY_PREFIX } from '@jcool/auth-verifier';
 import { RESERVATION_COMMANDS, reservationRoutes, stockRoutes } from '@jcool/internal-contracts';
 import { INTERNAL_CALLERS_KEY } from '@jcool/platform/internal-api';
 import { ReservationsController } from '../../src/modules/inventory/interface/internal/reservations.controller';
@@ -140,6 +140,16 @@ describe('Internal and admin auth (integration)', () => {
       await redisOf(app).set(SESSION_EPOCH_KEY_PREFIX + user.id, String(epoch));
 
       await getStock(accessToken).expect(401);
+    });
+
+    it('refuses every token of a revoked session, and none of another', async () => {
+      const { user } = await createTestAdminPrincipal(app);
+      const stub = await userServiceStub();
+      const [ended, kept] = [testId(), testId()];
+      await redisOf(app).set(SESSION_DENYLIST_KEY_PREFIX + ended, '1', 'EX', 60);
+
+      await getStock(await stub.sign(user, 0, ended)).expect(401);
+      await getStock(await stub.sign(user, 0, kept)).expect(404);
     });
 
     it('asks the user-service for the epoch when Redis has none, and refuses a revoked session', async () => {

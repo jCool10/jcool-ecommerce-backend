@@ -150,6 +150,20 @@ describe('ProcessWebhookEventUseCase', () => {
     expect(markProcessed).not.toHaveBeenCalled();
   });
 
+  it("hands every path, and the log, a body without the buyer's details", async () => {
+    const verify = stripeEvent('checkout.session.completed', 'paid') as Extract<VerifiedEvent, { kind: 'valid' }>;
+    const { data } = verify.payload as { data: { object: Record<string, unknown> } };
+    data.object.customer_details = { email: 'canary@example.com' };
+    const { useCase, insertIfNew, tccExecute, refundExecute, disputeExecute } = build({ verify });
+
+    await useCase.execute(RAW, HEADERS);
+
+    for (const seen of [insertIfNew, tccExecute, refundExecute, disputeExecute]) {
+      expect(seen).toHaveBeenCalledOnce();
+      expect(JSON.stringify(seen.mock.calls[0][0])).not.toContain('canary');
+    }
+  });
+
   // Only a cleared charge leaves money to hand back; an unpaid or expired session moved none.
   it('flags money as moved only for a completed session that cleared', async () => {
     const deliveries: Array<[string, VerifiedEvent]> = [

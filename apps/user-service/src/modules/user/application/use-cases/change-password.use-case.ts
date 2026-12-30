@@ -1,11 +1,19 @@
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
-import { PASSWORD_HASHER, type PasswordHasherPort, USER_REPOSITORY, type UserRepositoryPort } from '../ports';
+import {
+  LOGIN_BACKOFF,
+  type LoginBackoffPort,
+  PASSWORD_HASHER,
+  type PasswordHasherPort,
+  USER_REPOSITORY,
+  type UserRepositoryPort,
+} from '../ports';
 import { SessionService } from '../services';
 
 export interface ChangePasswordInput {
   userId: string;
   currentPassword: string;
   newPassword: string;
+  ip: string;
 }
 
 /** Re-verifies the current password: holding a valid access token must not be enough to change it. */
@@ -15,6 +23,7 @@ export class ChangePasswordUseCase {
     @Inject(USER_REPOSITORY) private readonly userRepo: UserRepositoryPort,
     @Inject(PASSWORD_HASHER) private readonly passwordHasher: PasswordHasherPort,
     private readonly sessionService: SessionService,
+    @Inject(LOGIN_BACKOFF) private readonly loginBackoff: LoginBackoffPort,
   ) {}
 
   async execute(input: ChangePasswordInput): Promise<void> {
@@ -37,5 +46,6 @@ export class ChangePasswordUseCase {
     if (!replaced) {
       throw new UnauthorizedException('Current password is incorrect');
     }
+    await this.loginBackoff.passwordReplaced({ email: user.email, ip: input.ip });
   }
 }

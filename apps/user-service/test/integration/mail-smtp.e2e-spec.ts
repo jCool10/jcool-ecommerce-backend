@@ -100,31 +100,52 @@ describe('Auth mail over SMTP (integration, real Mailpit + Postgres + Redis)', (
       .expect(204);
   });
 
-  it('serves the verify-email link as a page and marks the account verified', async () => {
+  // Mail scanners open links, so the GET alone must neither spend the token nor verify anything.
+  it('serves the verify-email link as a form, and verifies the account when it is submitted', async () => {
     const email = freshEmail();
     await request(app.getHttpServer()).post('/auth/register').send({ email, password: PASSWORD }).expect(201);
     const [delivered] = await mail.waitForMail(email);
     const link = linkIn(await mail.body(delivered.ID), '/auth/verify-email');
 
-    const res = await request(app.getHttpServer()).get(link.pathname + link.search);
+    const token = link.searchParams.get('token');
+    const verifiedAt = async () => {
+      const { rows } = await pool.query<{ at: Date | null }>(
+        'SELECT email_verified_at AS at FROM users WHERE email = $1',
+        [email],
+      );
+      return rows[0].at;
+    };
 
-    expect(res.status).toBe(200);
-    expect(res.text).toContain('verified');
-    expectLinkPageHeaders(res);
+    const page = await request(app.getHttpServer()).get(link.pathname + link.search);
 
-    const { rows } = await pool.query<{ email_verified_at: Date | null }>(
-      'SELECT email_verified_at FROM users WHERE email = $1',
-      [email],
-    );
-    expect(rows[0].email_verified_at).not.toBeNull();
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('action="/auth/verify-email/form"');
+    expect(page.text).toContain(`value="${token}"`);
+    expectLinkPageHeaders(page);
+    expect(await verifiedAt()).toBeNull();
+
+    const submit = await request(app.getHttpServer()).post('/auth/verify-email/form').type('form').send({ token });
+
+    expect(submit.status).toBe(200);
+    expect(submit.text).toContain('verified');
+    expectLinkPageHeaders(submit);
+    expect(await verifiedAt()).not.toBeNull();
   });
 
-  it('answers a bad verify-email token with the generic invalid-link page', async () => {
-    const res = await request(app.getHttpServer()).get('/auth/verify-email').query({ token: 'not-a-real-token' });
+  it('answers a bad or missing verify-email token with the generic invalid-link page', async () => {
+    const form = (body: object) => request(app.getHttpServer()).post('/auth/verify-email/form').type('form').send(body);
 
-    expect(res.status).toBe(400);
-    expect(res.text).toContain('invalid or has expired');
-    expectLinkPageHeaders(res);
+    const answers = [
+      await form({ token: 'not-a-real-token' }),
+      await form({}),
+      await request(app.getHttpServer()).get('/auth/verify-email'),
+    ];
+
+    for (const res of answers) {
+      expect(res.status).toBe(400);
+      expect(res.text).toContain('invalid or has expired');
+      expectLinkPageHeaders(res);
+    }
   });
 
   it('serves the reset-password link as a form with the token escaped into a hidden field', async () => {

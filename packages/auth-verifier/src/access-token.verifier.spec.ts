@@ -203,7 +203,20 @@ describe('AccessTokenVerifier', () => {
     denylist.isDenylisted.mockResolvedValue(true);
 
     await expectRefused(es256(current), { message: 'Token has been revoked' });
-    expect(denylist.isDenylisted).toHaveBeenCalledWith('jti-1');
+    expect(denylist.isDenylisted).toHaveBeenCalledWith('jti-1', undefined);
+  });
+
+  it('checks the session a token names along with the token itself', async () => {
+    denylist.isDenylisted.mockImplementation((_jti, sid) => Promise.resolve(sid === '42'));
+
+    await expectRefused(es256(current, { claims: { ...CLAIMS, sid: '42' } }), { message: 'Token has been revoked' });
+    await expect(verifier().verify(await es256(current, { claims: { ...CLAIMS, sid: '43' } }))).resolves.toMatchObject({
+      userId: USER_ID,
+    });
+  });
+
+  it('refuses a session claim that is not a string', async () => {
+    await expectRefused(es256(current, { claims: { ...CLAIMS, sid: 42 } }), { cause: MALFORMED });
   });
 
   // Fails closed: a revoked token must not pass while the denylist is unreachable, and the outage is

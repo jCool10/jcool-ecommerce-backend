@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 /** Runs `run` while every UPDATE that sets `column` on `users` fails inside Postgres. */
 export async function whileUserUpdatesFail<T>(
   pool: Pool,
-  column: 'password_hash' | 'token_epoch',
+  column: 'password_hash' | 'token_epoch' | 'email_verified_at',
   run: () => Promise<T>,
 ): Promise<T> {
   await pool.query(`

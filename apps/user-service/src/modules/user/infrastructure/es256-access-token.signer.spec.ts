@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
-import { AccessTokenVerifier, type SessionEpochReader, type TokenDenylistPort } from '@jcool/auth-verifier';
+import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose';
+import { AccessTokenVerifier, type SessionEpochReader, type TokenDenylistReader } from '@jcool/auth-verifier';
 import { Es256AccessTokenSigner } from './es256-access-token.signer';
 import { Es256SigningKeys } from './es256-signing-keys';
 
@@ -10,7 +10,7 @@ function pem(namedCurve = 'P-256'): string {
 
 const ISSUER = 'https://auth.jcool.test';
 const AUDIENCE = 'jcool';
-const CLAIMS = { sub: '137465797020397179', role: 'CUSTOMER', jti: 'jti-1', epoch: 2 } as const;
+const CLAIMS = { sub: '137465797020397179', role: 'CUSTOMER', jti: 'jti-1', sid: '42', epoch: 2 } as const;
 
 describe('Es256SigningKeys', () => {
   it('publishes every key, public half only, and signs with the active one', () => {
@@ -57,7 +57,7 @@ describe('Es256SigningKeys', () => {
 });
 
 describe('Es256AccessTokenSigner', () => {
-  const options = { issuer: ISSUER, audience: AUDIENCE, expiresIn: 300 };
+  const options = { issuer: ISSUER, audience: AUDIENCE, expiresIn: 300, sessionClaim: true };
   const keys = Es256SigningKeys.parse(`old:${pem()},new:${pem()}`, 'new');
   const signer = new Es256AccessTokenSigner(keys, options);
 
@@ -74,6 +74,15 @@ describe('Es256AccessTokenSigner', () => {
     expect(payload.exp! - payload.iat!).toBe(300);
   });
 
+  it('leaves the session out when the claim is switched off, or the token has none', async () => {
+    const { sid: _sid, ...noSession } = CLAIMS;
+    const switchedOff = new Es256AccessTokenSigner(keys, { ...options, sessionClaim: false });
+
+    for (const token of [await switchedOff.sign(CLAIMS), await signer.sign(noSession)]) {
+      expect(decodeJwt(token)).not.toHaveProperty('sid');
+    }
+  });
+
   it('keeps tokens signed before a rotation verifiable after it', async () => {
     const oldPem = pem();
     const token = await new Es256AccessTokenSigner(Es256SigningKeys.parse(`old:${oldPem}`, 'old'), options).sign(
@@ -88,10 +97,7 @@ describe('Es256AccessTokenSigner', () => {
 
   it('issues what the shared verifier accepts', async () => {
     const epochs: SessionEpochReader = { current: () => Promise.resolve(2) };
-    const denylist: TokenDenylistPort = {
-      denylist: () => Promise.resolve(),
-      isDenylisted: () => Promise.resolve(false),
-    };
+    const denylist: TokenDenylistReader = { isDenylisted: () => Promise.resolve(false) };
     const verifier = new AccessTokenVerifier(
       { es256: { keys: createLocalJWKSet(keys.jwks), issuer: ISSUER, audience: AUDIENCE } },
       epochs,

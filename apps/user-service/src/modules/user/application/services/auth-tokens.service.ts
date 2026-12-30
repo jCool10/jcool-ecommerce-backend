@@ -22,6 +22,14 @@ export interface AuthTokens {
   expiresIn: number;
 }
 
+export interface AccessTokenSubject {
+  userId: string;
+  role: Role;
+  epoch?: number;
+  /** The refresh-token family; revoking it revokes the token. */
+  sessionId?: string;
+}
+
 export interface IssuedRefreshToken {
   /** Returned to the client once, never stored. */
   raw: string;
@@ -49,8 +57,8 @@ export class AuthTokensService {
   }
 
   // Fresh jti per token, so logout can denylist exactly this one.
-  signAccess(sub: string, role: Role, epoch = 0): Promise<string> {
-    return this.accessTokenSigner.sign({ sub, role, jti: uuidv7(), epoch });
+  signAccess({ userId, role, epoch = 0, sessionId }: AccessTokenSubject): Promise<string> {
+    return this.accessTokenSigner.sign({ sub: userId, role, jti: uuidv7(), sid: sessionId, epoch });
   }
 
   // Mints only: the caller owns the family id and the persistence.
@@ -63,17 +71,23 @@ export class AuthTokensService {
   async issuePair(user: User): Promise<AuthTokens | null> {
     // Login opens a fresh token family (= one session/device).
     const refresh = this.newRefreshToken();
+    const sessionId = await this.idGeneratorService.mintId();
     const stored = await this.refreshTokenRepo.create({
       userId: user.id,
       tokenHash: refresh.hash,
-      familyId: await this.idGeneratorService.mintId(),
+      familyId: sessionId,
       expiresAt: refresh.expiresAt,
       verifiedPasswordHash: user.passwordHash,
     });
     if (stored.status === 'credentials_changed') return null;
 
     return {
-      accessToken: await this.signAccess(user.id, stored.role, stored.tokenEpoch),
+      accessToken: await this.signAccess({
+        userId: user.id,
+        role: stored.role,
+        epoch: stored.tokenEpoch,
+        sessionId,
+      }),
       refreshToken: refresh.raw,
       expiresIn: this.accessTokenSigner.expiresIn,
     };

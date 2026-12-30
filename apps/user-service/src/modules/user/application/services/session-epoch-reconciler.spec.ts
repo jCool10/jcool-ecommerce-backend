@@ -1,7 +1,14 @@
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import { FakeSessionEpochPublisher } from '../../testing/session-epoch.double';
-import type { EpochChange, EpochChangeCursor, SessionEpochChangesPort } from '../ports';
+import { RecordingTokenDenylist } from '../../testing/token-denylist.double';
+import type {
+  EpochChange,
+  EpochChangeCursor,
+  RevokedSession,
+  RevokedSessionsPort,
+  SessionEpochChangesPort,
+} from '../ports';
 import { SessionEpochReconciler } from './session-epoch-reconciler';
 
 const NOW = new Date('2026-09-19T10:00:00.000Z');
@@ -30,16 +37,39 @@ class FakeUsers implements SessionEpochChangesPort {
   }
 }
 
+class FakeRevokedSessions implements RevokedSessionsPort {
+  readonly rows: RevokedSession[] = [];
+
+  revoked(sessionId: string, at: Date): void {
+    this.rows.push({ tokenId: `t-${sessionId}`, sessionId, revokedAt: at, position: at.toISOString() });
+  }
+
+  listRevoked(since: Date): Promise<RevokedSession[]> {
+    return Promise.resolve(this.rows.filter((row) => row.revokedAt >= since));
+  }
+}
+
 describe('SessionEpochReconciler', () => {
   let users: FakeUsers;
   let publisher: FakeSessionEpochPublisher;
+  let sessions: FakeRevokedSessions;
+  let denylist: RecordingTokenDenylist;
   let reconciler: SessionEpochReconciler;
 
   const reconcilerWithAccessTtl = (ttl: string): SessionEpochReconciler =>
-    new SessionEpochReconciler(users, publisher, fakePinoLogger(), fakeConfigService({ 'auth.jwtAccessTtl': ttl }));
+    new SessionEpochReconciler(
+      users,
+      publisher,
+      sessions,
+      denylist,
+      fakePinoLogger(),
+      fakeConfigService({ 'auth.jwtAccessTtl': ttl }),
+    );
 
   beforeEach(() => {
     users = new FakeUsers();
+    sessions = new FakeRevokedSessions();
+    denylist = new RecordingTokenDenylist();
     publisher = new FakeSessionEpochPublisher();
     reconciler = reconcilerWithAccessTtl('5m');
   });
@@ -93,5 +123,25 @@ describe('SessionEpochReconciler', () => {
     await reconciler.reconcileOnce(NOW);
 
     expect(publisher.published.has('u2')).toBe(false);
+  });
+
+  // Counted from the revoke, or every pass over the overlap would push the expiry out again.
+  it('blocks a revoked session until its last access token has expired, however late the pass', async () => {
+    sessions.revoked('fam1', ago(2 * MINUTE));
+
+    await reconciler.reconcileOnce(NOW);
+
+    expect(denylist.sessions).toEqual(new Map([['fam1', new Date(NOW.getTime() + 4 * MINUTE)]]));
+  });
+
+  it('retries a session it could not block, though the epochs of that pass went through', async () => {
+    sessions.revoked('fam1', ago(SECOND));
+    denylist.failSessions = true;
+    await reconciler.reconcileOnce(NOW);
+
+    denylist.failSessions = false;
+    await reconciler.reconcileOnce(new Date(NOW.getTime() + 2 * MINUTE));
+
+    expect([...denylist.sessions.keys()]).toEqual(['fam1']);
   });
 });

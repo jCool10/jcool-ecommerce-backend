@@ -77,7 +77,7 @@ Three rules, in the order an author tends to break them:
 
 1. The message is a static string — the group key an aggregator counts occurrences of. Interpolate a value into it and every occurrence becomes its own unique string; the spike an alert would key on disappears.
 2. A value goes in the fields object, not the message — `{ orderId }` is queryable, `` `order ${orderId} failed` `` is a substring search.
-3. A caught error goes in `err`, normalized through [`toError`](../packages/kernel/src/to-error.ts) — never `${error.message}`, which throws the stack away.
+3. A caught error goes in `err`, normalized through [`toError`](../packages/kernel/src/to-error.ts) — never `${error.message}`, which throws the stack away. The key matters too: a failed query's error carries the statement's parameters, an email or a password hash among them, and the logger strips them only from `err`.
 
 Enforced by `no-restricted-syntax` in each project's `eslint.config.mjs`.
 

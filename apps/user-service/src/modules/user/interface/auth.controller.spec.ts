@@ -2,7 +2,7 @@ import { ForbiddenException, NotFoundException, UnauthorizedException } from '@n
 import type { Response } from 'express';
 import { describe, expect, it } from 'vitest';
 import type { AuthenticatedUser } from '@jcool/platform/rbac';
-import type { AuthAuditRecord } from '../application/ports';
+import { type AuthAuditRecord, LoginTemporarilyBlockedError, PasswordHasherBusyError } from '../application/ports';
 import type {
   AuthTokens,
   EmailVerificationService,
@@ -33,11 +33,17 @@ const TOKENS: AuthTokens = { accessToken: 'access', refreshToken: 'refresh', exp
 const CURRENT: AuthenticatedUser = { userId: 'u1', role: 'CUSTOMER', jti: 'jti-1', exp: 9999999999 };
 const ANSWERED_ID = 'u9';
 const CSRF_TOKEN = 'csrf-token';
-const res = {} as Response;
+const res = { setHeader: () => res } as unknown as Response;
 
 const stub = <T>(methods: Partial<Record<keyof T, unknown>>): T => methods as unknown as T;
 
-function controllerWith(overrides: { login?: () => Promise<AuthTokens>; revokeSession?: () => Promise<boolean> } = {}) {
+interface Overrides {
+  login?: () => Promise<AuthTokens>;
+  revokeSession?: () => Promise<boolean>;
+  changePassword?: () => Promise<void>;
+}
+
+function controllerWith(overrides: Overrides = {}) {
   const audit = new RecordingAuthAudit();
   const cookies: string[] = [];
   const controller = new AuthController(
@@ -60,7 +66,7 @@ function controllerWith(overrides: { login?: () => Promise<AuthTokens>; revokeSe
     stub<ResendVerificationUseCase>({}),
     stub<PasswordResetService>({ reset: () => Promise.resolve({ userId: ANSWERED_ID }) }),
     stub<ForgotPasswordUseCase>({}),
-    stub<ChangePasswordUseCase>({ execute: () => Promise.resolve() }),
+    stub<ChangePasswordUseCase>({ execute: overrides.changePassword ?? (() => Promise.resolve()) }),
     stub<SessionService>({
       revokeSession: overrides.revokeSession ?? (() => Promise.resolve(true)),
       revokeAll: () => Promise.resolve(),
@@ -123,7 +129,7 @@ describe('AuthController audit trail', () => {
     const failures: Record<string, Error> = {
       invalid_credentials: new UnauthorizedException('Invalid credentials'),
       email_not_verified: new ForbiddenException('Email not verified'),
-      error: new Error('connection terminated'),
+      temporarily_blocked: new LoginTemporarilyBlockedError(30),
     };
 
     const outcomes = await Promise.all(
@@ -145,8 +151,52 @@ describe('AuthController audit trail', () => {
     expect(Object.fromEntries(outcomes)).toEqual({
       invalid_credentials: failedLogin('invalid_credentials'),
       email_not_verified: failedLogin('email_not_verified'),
-      error: failedLogin('error'),
+      temporarily_blocked: failedLogin('temporarily_blocked'),
     });
+  });
+
+  // An alert counts `login.failed`, and an outage of ours is not a surge of guesses.
+  it('audits no failed login when the password was never judged', async () => {
+    for (const failure of [new PasswordHasherBusyError(), new Error('connection terminated')]) {
+      const { controller, audit } = controllerWith({ login: () => Promise.reject(failure) });
+
+      await expect(controller.login({ email: EMAIL, password: 'pw' }, res, IP, UA)).rejects.toBe(failure);
+      expect(audit.records).toEqual([]);
+    }
+  });
+
+  it('tells a blocked login how long to wait', async () => {
+    const headers: Record<string, string> = {};
+    const response = stub<Response>({ setHeader: (name: string, value: string) => (headers[name] = value) });
+    const { controller } = controllerWith({ login: () => Promise.reject(new LoginTemporarilyBlockedError(30)) });
+
+    await expect(controller.login({ email: EMAIL, password: 'pw' }, response, IP, UA)).rejects.toThrow();
+
+    expect(headers).toEqual({ 'Retry-After': '30' });
+  });
+
+  it('audits a password change refused for its current password, and no other failure of it', async () => {
+    const attempt = async (failure: Error) => {
+      const { controller, audit, cookies } = controllerWith({ changePassword: () => Promise.reject(failure) });
+      const dto = { currentPassword: 'wrong-pw', newPassword: 'new-password' };
+      await expect(controller.changePasswordRequest(CURRENT, dto, res, IP, UA)).rejects.toBe(failure);
+      return { audit: audit.records, cookies };
+    };
+
+    expect(await attempt(new UnauthorizedException('Current password is incorrect'))).toEqual({
+      audit: [
+        {
+          event: 'password.change_failed',
+          outcome: 'failure',
+          userId: 'u1',
+          ip: IP,
+          userAgent: UA,
+          reason: 'invalid_credentials',
+        },
+      ],
+      cookies: [],
+    });
+    expect(await attempt(new PasswordHasherBusyError())).toEqual({ audit: [], cookies: [] });
   });
 
   it("404s revoking a session that is not the caller's, and audits nothing", async () => {

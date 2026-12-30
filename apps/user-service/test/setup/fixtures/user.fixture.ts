@@ -1,6 +1,8 @@
 import type { INestApplication } from '@nestjs/common';
+import type { Pool } from 'pg';
 import { normalizeEmail } from '@jcool/kernel';
 import type { Role } from '@jcool/platform/rbac';
+import { PG_POOL } from '../../../src/database';
 import {
   PASSWORD_HASHER,
   type PasswordHasherPort,
@@ -42,10 +44,10 @@ export async function createTestUser(app: INestApplication, options: TestUserOpt
     throw new Error(`Test user could not be created, email already taken: ${email}`);
   }
   if (options.emailVerified) {
-    await users.markEmailVerified(user.id);
+    await app.get<Pool>(PG_POOL).query('UPDATE users SET email_verified_at = now() WHERE id = $1', [user.id]);
     user = (await users.findById(user.id)) ?? user;
   }
-  const accessToken = await tokens.signAccess(user.id, user.role, user.tokenEpoch);
+  const accessToken = await tokens.signAccess({ userId: user.id, role: user.role, epoch: user.tokenEpoch });
 
   return { user, accessToken, password };
 }

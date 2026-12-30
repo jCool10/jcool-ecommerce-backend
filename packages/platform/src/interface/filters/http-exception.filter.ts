@@ -17,6 +17,7 @@ import {
   getRequestDurationMs,
 } from '../../observability';
 import { JSON_PARSE_ERROR, MALFORMED_BODY_REASON } from '../../observability/logging/json-parse-error';
+import { withoutQueryValues } from '../../observability/logging/query-error-scrubber';
 
 // Plain numbers so comparisons don't mix enum/number (no-unsafe-enum-comparison).
 const SERVER_ERROR_MIN: number = HttpStatus.INTERNAL_SERVER_ERROR;
@@ -141,7 +142,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       return { reason: MALFORMED_BODY_REASON };
     }
     const reason = withoutQueryString(message, url);
-    return cause === undefined ? { reason } : { reason, cause: toError(cause).message };
+    return cause === undefined ? { reason } : { reason, cause: withoutQueryValues(toError(cause).message) };
   }
 
   // Echo the correlation id (defensive — the CLS middleware already sets it on the way in).

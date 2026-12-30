@@ -52,7 +52,7 @@ describe('A login races a password change or reset (integration, real Postgres)'
   async function issueResetToken(): Promise<string> {
     const raw = randomBytes(32).toString('base64url');
     const tokens = app.get<PasswordResetTokenRepositoryPort>(PASSWORD_RESET_TOKEN_REPOSITORY);
-    await tokens.create({ userId, tokenHash: sha256Hex(raw), expiresAt: new Date(Date.now() + 3_600_000) });
+    await tokens.issue({ userId, tokenHash: sha256Hex(raw), expiresAt: new Date(Date.now() + 3_600_000) });
     return raw;
   }
 

@@ -26,6 +26,7 @@ import {
   resetPasswordFormPage,
   resetPasswordSuccessPage,
   sendHtmlPage,
+  verifyEmailFormPage,
   verifyEmailSuccessPage,
 } from './auth-link-pages';
 
@@ -49,15 +50,29 @@ export class AuthLinkPagesController {
     @Inject(AUTH_AUDIT) private readonly authAudit: AuthAuditPort,
   ) {}
 
+  // Like the reset form below: opening the link changes nothing, submitting its form does.
   @Public()
   @Get('verify-email')
   @Throttle(REFRESH_THROTTLE)
-  async verifyEmail(
-    @Query('token') token: unknown,
+  verifyEmailForm(@Query('token') token: unknown, @Res() res: Response): void {
+    if (typeof token !== 'string') {
+      sendHtmlPage(res, HttpStatus.BAD_REQUEST, linkInvalidPage());
+      return;
+    }
+    sendHtmlPage(res, HttpStatus.OK, verifyEmailFormPage(token));
+  }
+
+  // Needs no CSRF guard, for the reason on the reset form's route.
+  @Public()
+  @Post('verify-email/form')
+  @Throttle(REFRESH_THROTTLE)
+  async submitVerifyEmailForm(
+    @Body() body: { token?: unknown },
     @Res() res: Response,
     @Ip() ip: string,
     @Headers('user-agent') userAgent?: string,
   ): Promise<void> {
+    const token = body?.token;
     if (typeof token !== 'string') {
       sendHtmlPage(res, HttpStatus.BAD_REQUEST, linkInvalidPage());
       return;
@@ -115,7 +130,7 @@ export class AuthLinkPagesController {
     }
 
     try {
-      const { userId } = await this.passwordResetService.reset(token, password);
+      const { userId } = await this.passwordResetService.reset(token, password, ip);
       this.authAudit.record({ event: 'password.reset', outcome: 'success', userId, ip, userAgent });
       sendHtmlPage(res, HttpStatus.OK, resetPasswordSuccessPage());
     } catch (error) {

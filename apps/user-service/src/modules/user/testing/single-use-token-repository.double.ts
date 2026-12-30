@@ -1,45 +1,56 @@
 import type {
-  ConsumeEmailVerificationOutcome,
-  CreateEmailVerificationTokenInput,
   EmailVerificationTokenRepositoryPort,
+  IssuePasswordResetTokenInput,
   PasswordResetTokenRepositoryPort,
 } from '../application/ports';
 
-/** The two single-use token ports share most of their shape, so one fake serves both. */
-export class FakeSingleUseTokenRepository
-  implements EmailVerificationTokenRepositoryPort, PasswordResetTokenRepositoryPort
-{
-  readonly created: CreateEmailVerificationTokenInput[] = [];
-  /** Each supersede call, with how many tokens had been created when it ran. */
-  readonly superseded: Array<{ userId: string; keptHash: string; afterCreates: number }> = [];
-  consumeResult: ConsumeEmailVerificationOutcome = { status: 'invalid' };
-  consumedHash?: string;
+/** What the two single-use token ports share. */
+class FakeSingleUseTokenRepository {
+  readonly issued: IssuePasswordResetTokenInput[] = [];
   redeemableBy: string | null = null;
-  lookedUpHash?: string;
-  createError?: Error;
+  issueError?: Error;
 
-  create(input: CreateEmailVerificationTokenInput): Promise<void> {
-    if (this.createError) return Promise.reject(this.createError);
-    this.created.push(input);
-    return Promise.resolve();
+  protected async store(input: IssuePasswordResetTokenInput): Promise<void> {
+    if (this.issueError) return Promise.reject(this.issueError);
+    this.issued.push(input);
   }
 
-  consume(tokenHash: string): Promise<ConsumeEmailVerificationOutcome> {
-    this.consumedHash = tokenHash;
-    return Promise.resolve(this.consumeResult);
+  deleteSpentBefore(): Promise<number> {
+    return Promise.resolve(0);
+  }
+}
+
+export class FakeEmailVerificationTokenRepository
+  extends FakeSingleUseTokenRepository
+  implements EmailVerificationTokenRepositoryPort
+{
+  redeemedHash?: string;
+
+  issue(input: IssuePasswordResetTokenInput): Promise<void> {
+    return this.store(input);
+  }
+
+  redeem(tokenHash: string): Promise<string | null> {
+    this.redeemedHash = tokenHash;
+    return Promise.resolve(this.redeemableBy);
+  }
+}
+
+export class FakePasswordResetTokenRepository
+  extends FakeSingleUseTokenRepository
+  implements PasswordResetTokenRepositoryPort
+{
+  lookedUpHash?: string;
+  recentlyIssued = false;
+
+  async issue(input: IssuePasswordResetTokenInput): Promise<boolean> {
+    if (this.recentlyIssued) return false;
+    await this.store(input);
+    return true;
   }
 
   findRedeemable(tokenHash: string): Promise<string | null> {
     this.lookedUpHash = tokenHash;
     return Promise.resolve(this.redeemableBy);
-  }
-
-  invalidateOthersForUser(userId: string, keptHash: string): Promise<void> {
-    this.superseded.push({ userId, keptHash, afterCreates: this.created.length });
-    return Promise.resolve();
-  }
-
-  deleteSpentBefore(): Promise<number> {
-    return Promise.resolve(0);
   }
 }

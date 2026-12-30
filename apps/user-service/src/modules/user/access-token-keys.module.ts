@@ -25,6 +25,7 @@ import { Es256SigningKeys } from './infrastructure/es256-signing-keys';
           issuer: config.getOrThrow<string>('auth.issuer'),
           audience: config.getOrThrow<string>('auth.audience'),
           expiresIn: Math.floor(durationToMs(config.getOrThrow<string>('auth.jwtAccessTtl')) / 1000),
+          sessionClaim: config.getOrThrow<boolean>('auth.accessTokenSid'),
         }),
     },
     {

@@ -224,17 +224,19 @@ tests:
         alertname: HighLatencyBudgetBurnFast
         exp_alerts: []
 
-  # Checkout is served by the order-service now, so its errors count against the same budget as the
-  # api's: 1 failed order in 100 requests overall.
-  - name: the order-service's routes count in the same SLI as the api's
+  # The order-service serves checkout and the user-service serves /auth, so their errors count against
+  # the same budget as the api's: 2 failed requests in 100 overall. Losing either one reads 1 in 99.
+  - name: the order-service's and the user-service's routes count in the same SLI as the api's
     interval: 15s
     input_series:
       - series: 'http_requests_total{job="jcool-api", method="GET", route="/products", status_code="200"}'
-        values: '0+99x40'
+        values: '0+98x40'
       - series: 'http_requests_total{job="jcool-order", method="POST", route="/orders", status_code="500"}'
         values: '0+1x40'
+      - series: 'http_requests_total{job="jcool-user", method="POST", route="/auth/login", status_code="500"}'
+        values: '0+1x40'
     promql_expr_test:
-      - expr: (job:http_request_error_rate:ratio5m > bool 0.005) * (job:http_request_error_rate:ratio5m < bool 0.02)
+      - expr: (job:http_request_error_rate:ratio5m > bool 0.015) * (job:http_request_error_rate:ratio5m < bool 0.025)
         eval_time: 5m
         exp_samples:
           - labels: '{}'

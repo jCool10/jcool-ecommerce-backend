@@ -1,4 +1,5 @@
 import type { ErrorEvent, EventHint } from '@sentry/nestjs';
+import { withoutQueryValues, withoutQueryValuesInError } from '../logging/query-error-scrubber';
 import { isSensitiveKey } from '../logging/sensitive-keys';
 
 const REDACTED = '[Redacted]';
@@ -38,6 +39,15 @@ export function scrubPii(event: ErrorEvent, _hint: EventHint): ErrorEvent {
     }
   }
   scrubDeep(event.extra, 0);
+  if (event.message) event.message = withoutQueryValues(event.message);
+  // One per error in the cause chain.
+  for (const exception of event.exception?.values ?? []) {
+    if (exception.value) exception.value = withoutQueryValues(exception.value);
+  }
+  for (const breadcrumb of event.breadcrumbs ?? []) {
+    if (breadcrumb.message) breadcrumb.message = withoutQueryValues(breadcrumb.message);
+    if (breadcrumb.data) breadcrumb.data = withoutQueryValuesInError(breadcrumb.data);
+  }
   if (event.user && 'email' in event.user) {
     delete event.user.email;
   }

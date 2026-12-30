@@ -432,13 +432,15 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3000
-      # Reached directly, so the socket address is the client.
-      TRUST_PROXY: "false"
+      TRUST_PROXY: 1
       APP_PUBLIC_URL: http://localhost:${GATEWAY_HOST_PORT:-8080}
       DATABASE_URL: postgresql://users:${USER_POSTGRES_PASSWORD:-users}@user-postgres:5432/users
       REDIS_URL: redis://redis:6379
       SMTP_URL: smtp://mailpit:1025
       ID_SERVICE_URL: http://gateway:4000
+      # Set here because production refuses the ones .env.example ships. The token is the api's, above.
+      CSRF_SECRET: local-csrf-secret-not-a-secret-0000000000000000
+      INTERNAL_API_TOKEN: local-internal-api-token-not-a-secret-0000
       # The inventory-service's USER_SERVICE_TOKEN below; it may read session epochs only.
       INTERNAL_CALLER_TOKEN_INVENTORY_SERVICE: local-inventory-caller-token-not-a-secret-00
       # The order-service's USER_SERVICE_TOKEN below: session epochs and the order.paid mail's summary.

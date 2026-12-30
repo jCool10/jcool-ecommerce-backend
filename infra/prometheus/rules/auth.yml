@@ -1,0 +1,64 @@
+# Alerts for attacks on accounts, and for mail that never left. An attack answers 401 and 429 and a
+# failed mail answers 2xx, so the burn-rate rules see neither.
+groups:
+  - name: auth
+    rules:
+      # One is enough: a retired refresh token came back after its grace window, so two parties held it.
+      # The counter is born at its first event, already at 1; the `unless … offset` arm catches that
+      # one, as in DeadLetterQueued.
+      - alert: RefreshTokenReused
+        expr: |
+          sum(
+            (auth_events_total{event="token.reuse_detected"} unless auth_events_total{event="token.reuse_detected"} offset 10m)
+            or
+            increase(auth_events_total{event="token.reuse_detected"}[10m])
+          ) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'A retired refresh token was replayed'
+          description: 'Someone presented a refresh token that had already been rotated away. The user-service has revoked that session and every access token of the user, so the account is safe for now; the token was still copied from somewhere. RUNBOOK → The user-service → RefreshTokenReused.'
+
+      # A minimum rate, so a quiet shop never tickets over a few typos, and a ratio, so a sale's worth of
+      # real logins does not either. No successful login leaves the ratio at +Inf, which still fires.
+      - alert: LoginFailureSurge
+        expr: |
+          sum(rate(auth_events_total{event="login.failed"}[10m])) > 0.5
+          and
+          sum(rate(auth_events_total{event="login.failed"}[10m]))
+          /
+          (sum(rate(auth_events_total{event="login.succeeded"}[10m])) or vector(0)) > 1
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'More logins are failing than succeeding'
+          description: 'Over 0.5 logins a second have failed for 5 minutes, more than succeed: passwords are being guessed, or a client is broken. From the fifth failure on, each one closes its account for longer, so one account is protected; many accounts tried once each are not. RUNBOOK → The user-service → LoginFailureSurge.'
+
+      # Not a page: logins go on, still under the request throttle. Two clauses for the reason given at
+      # CircuitBreakerOpen in resilience.yml.
+      - alert: LoginBackoffBypassed
+        expr: |
+          max(circuit_breaker_state{breaker="login_backoff_redis"}) >= 1
+          and
+          max(max_over_time(circuit_breaker_state{breaker="login_backoff_redis"}[5m])) >= 2
+        for: 2m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'Failed logins are not being counted per account'
+          description: 'The user-service has not reached Redis for 2 minutes, so nothing slows down guesses at one account from many addresses. Logins still work and the per-address throttle still holds. Fix Redis; counting resumes by itself. RUNBOOK → Datastores → RedisDown.'
+
+      # Two in the window, since one failure may be one bad address; 1.5 because increase() extrapolates.
+      - alert: MailNotSent
+        expr: |
+          sum by (job, kind) (
+            (mail_send_failures_total unless mail_send_failures_total offset 15m)
+            or
+            increase(mail_send_failures_total[15m])
+          ) > 1.5
+        labels:
+          severity: ticket
+        annotations:
+          summary: '{{ $labels.job }} cannot send {{ $labels.kind }} mail'
+          description: 'Several {{ $labels.kind }} mails failed in 15 minutes and none will be retried. Without verification and reset mail nobody can recover an account; without order mail buyers are not told what happened to their money. RUNBOOK → The user-service → MailNotSent.'

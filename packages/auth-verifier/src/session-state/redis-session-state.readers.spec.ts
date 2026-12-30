@@ -1,7 +1,7 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 import type { RedisService } from '@jcool/platform/redis';
 import { fakeMetricsPort } from '@jcool/testing/fake-metrics-port';
-import { SESSION_EPOCH_KEY_PREFIX, TOKEN_DENYLIST_KEY_PREFIX } from '../revocation-keys';
+import { SESSION_DENYLIST_KEY_PREFIX, SESSION_EPOCH_KEY_PREFIX, TOKEN_DENYLIST_KEY_PREFIX } from '../revocation-keys';
 import { RedisSessionEpochReader, RedisTokenDenylistReader } from './redis-session-state.readers';
 
 const redisServiceWith = (client: object): RedisService => ({ getClient: () => client }) as unknown as RedisService;
@@ -45,6 +45,20 @@ describe('RedisSessionEpochReader', () => {
     expect(metrics.recordSessionEpochLookup).toHaveBeenCalledWith('miss');
   });
 
+  it('turns an unreachable Redis into a 503, without asking the user-service instead', async () => {
+    const outage = new Error('Connection is closed.');
+    const userService = { sessionEpoch: vi.fn() };
+    const redis = redisServiceWith({ get: () => Promise.reject(outage) });
+
+    const failure = await new RedisSessionEpochReader(redis, userService, fakeMetricsPort())
+      .current(USER_ID)
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ServiceUnavailableException);
+    expect((failure as Error).cause).toBe(outage);
+    expect(userService.sessionEpoch).not.toHaveBeenCalled();
+  });
+
   it('turns an unreachable user-service into a 503, never an accepted token', async () => {
     const fault = new Error('connect ECONNREFUSED');
     const reader = new RedisSessionEpochReader(
@@ -61,20 +75,28 @@ describe('RedisSessionEpochReader', () => {
 });
 
 describe('RedisTokenDenylistReader', () => {
-  it('denylists a jti whose key exists', async () => {
-    const exists = vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+  it('denylists a token whose own key or session key exists, in one lookup', async () => {
+    const exists = vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(0).mockResolvedValueOnce(2);
     const reader = new RedisTokenDenylistReader(redisServiceWith({ exists }));
 
     await expect(reader.isDenylisted('jti-1')).resolves.toBe(true);
     await expect(reader.isDenylisted('jti-2')).resolves.toBe(false);
-    expect(exists).toHaveBeenNthCalledWith(1, TOKEN_DENYLIST_KEY_PREFIX + 'jti-1');
+    await expect(reader.isDenylisted('jti-3', '42')).resolves.toBe(true);
+    expect(exists.mock.calls).toEqual([
+      [[TOKEN_DENYLIST_KEY_PREFIX + 'jti-1']],
+      [[TOKEN_DENYLIST_KEY_PREFIX + 'jti-2']],
+      [[TOKEN_DENYLIST_KEY_PREFIX + 'jti-3', SESSION_DENYLIST_KEY_PREFIX + '42']],
+    ]);
   });
 
   // Answering false here would accept every revoked token for as long as Redis is down.
-  it('rejects with the Redis failure rather than answering not denylisted', async () => {
+  it('answers 503 rather than not denylisted when Redis fails', async () => {
     const outage = new Error('Connection is closed.');
     const reader = new RedisTokenDenylistReader(redisServiceWith({ exists: () => Promise.reject(outage) }));
 
-    await expect(reader.isDenylisted('jti-1')).rejects.toBe(outage);
+    const failure = await reader.isDenylisted('jti-1').catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ServiceUnavailableException);
+    expect((failure as Error).cause).toBe(outage);
   });
 });

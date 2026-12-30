@@ -3,7 +3,7 @@ import type Redis from 'ioredis';
 import { decodeJwt } from 'jose';
 import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { SESSION_EPOCH_KEY_PREFIX, TOKEN_DENYLIST_KEY_PREFIX } from '@jcool/auth-verifier';
+import { SESSION_DENYLIST_KEY_PREFIX, SESSION_EPOCH_KEY_PREFIX, TOKEN_DENYLIST_KEY_PREFIX } from '@jcool/auth-verifier';
 import { RedisService } from '@jcool/platform/redis';
 import { authHeader } from '../setup/bearer.helper';
 import { createTestPrincipal, mintTestUserId } from '../setup/fixtures/principal.fixture';
@@ -53,6 +53,16 @@ describe('Session revocation read from Redis (integration, real Redis)', () => {
     await redis.set(TOKEN_DENYLIST_KEY_PREFIX + decodeJwt(accessToken).jti, '1', 'EX', 60);
 
     expect((await cart(accessToken)).status).toBe(401);
+  });
+
+  it('refuses every token of a revoked session, and none of another', async () => {
+    const { user } = await createTestPrincipal(app);
+    const [ended, kept] = [mintTestUserId(), mintTestUserId()];
+
+    await redis.set(SESSION_DENYLIST_KEY_PREFIX + ended, '1', 'EX', 60);
+
+    expect((await cart(await stub.sign(user, 0, ended))).status).toBe(401);
+    expect((await cart(await stub.sign(user, 0, kept))).status).toBe(200);
   });
 
   it('asks the user-service when the epoch is missing, and leaves the key to it', async () => {

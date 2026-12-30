@@ -28,6 +28,14 @@ describe('RedisTokenDenylist', () => {
     expect(client.sets).toEqual([['auth:denylist:jti-1', '1', 'PX', 60_000]]);
   });
 
+  it('keeps a revoked session under the key every verifier checks', async () => {
+    const client = new FakeRedisClient();
+
+    await denylistOver(client).denylistSession('42', new Date(NOW.getTime() + 360_000));
+
+    expect(client.sets).toEqual([['auth:denylist:sid:42', '1', 'PX', 360_000]]);
+  });
+
   // Redis refuses a zero or negative PX, and that error would fail the logout.
   it('writes nothing for a token that has already expired', async () => {
     const client = new FakeRedisClient();

@@ -140,6 +140,13 @@ Conventions used below:
     - [Rebuilding the service from scratch](#rebuilding-the-service-from-scratch)
     - [Rotate the ES256 signing key](#rotate-the-es256-signing-key)
     - [Rotate `INTERNAL_API_TOKEN`](#rotate-internal_api_token)
+    - [Deploy the session claim](#deploy-the-session-claim)
+    - [Auth alerts](#auth-alerts)
+      - [UserScrapeDown](#userscrapedown)
+      - [RefreshTokenReused](#refreshtokenreused)
+      - [LoginFailureSurge](#loginfailuresurge)
+      - [LoginBackoffBypassed](#loginbackoffbypassed)
+      - [MailNotSent](#mailnotsent)
   - [The api depends on the user-service](#the-api-depends-on-the-user-service)
   - [The inventory-service](#the-inventory-service)
     - [Seed stock](#seed-stock)
@@ -769,7 +776,7 @@ The rule files are baked into the image too, so a change anywhere under `infra/p
 
 Three constraints this stack depends on:
 
-- **The SLIs select the public jobs.** The SLO recording rules in `infra/prometheus/rules/slo-burn-rate.yml` aggregate without `by (job)`, so each selects `job=~"jcool-api|jcool-order"`, the two services behind the storefront's routes, and leaves out `/internal/*` routes; a job added later stays out of the SLIs only if every new rule keeps that selector. `jcool-inventory` and `jcool-payment` are the other app jobs. The Grafana RED panels use the same selector. The `loki` job is safe only because its `metric_relabel_configs` keep nothing but the `loki_*` series `rules/loki.yml` reads.
+- **The SLIs select the public jobs.** The SLO recording rules in `infra/prometheus/rules/slo-burn-rate.yml` aggregate without `by (job)`, so each selects `job=~"jcool-api|jcool-order|jcool-user"`, the three services behind the storefront's routes, and leaves out `/internal/*` routes; a job added later stays out of the SLIs only if every new rule keeps that selector. `jcool-inventory` and `jcool-payment` are the other app jobs. The Grafana RED panels use the same selector. The `loki` job is safe only because its `metric_relabel_configs` keep nothing but the `loki_*` series `rules/loki.yml` reads.
 - **Prometheus binds `[::]`** (`infra/prometheus/railway-entrypoint.sh`). Railway's private network is IPv6-only, and on the default `0.0.0.0` Grafana cannot reach it.
 - **Grafana is the only public surface**, and the only one with a login. Prometheus has no domain. Grafana has no volume either: datasources and dashboards are provisioned from the image on every start, so a redeploy loses only ad-hoc UI edits.
 
@@ -803,6 +810,12 @@ sum by (service) (count_over_time({env="production", level=~"error|critical"}[5m
 ```
 
 Labels are `service`, `env`, `level` and `hostname` (one per replica, new on each deploy). `level` is pino-loki's name, not pino's: `debug`, `info`, `warning`, `error`, `critical` — `level="warn"` matches nothing. Anything unbounded (`requestId`, `traceId`, `userId`) is a field in the JSON line, filtered with `| json`, never a label: every label value starts a new stream.
+
+Lines written before the logger cut the parameters out of failed queries can hold emails and password hashes. This finds them; the delete API is off, so they go when the retention ends, and a hash found there means that user's password should be reset:
+
+```logql
+{env="production"} |= "Failed query" |= "params:"
+```
 
 **Retention** is 30 days (`limits_config.retention_period` in `infra/loki/config.yaml`). The compactor is the only thing that deletes, since Railway Buckets have no lifecycle rules. The lines carry email and IP (the auth audit trail), so do not raise it without deciding that is acceptable. The delete API is disabled, because with auth off anything on the private network could call it.
 
@@ -1907,7 +1920,7 @@ Nothing moves checkout back into the api. The contract step dropped the api's or
 
 ### Redeploy Prometheus
 
-Prometheus is deployed by hand and bakes its rules and scrape config into its image, so CD never runs it ([Deploy the monitoring stack](#deploy-the-monitoring-stack)). After a merge that touches `infra/prometheus/`, redeploy it from the latest `main`. When the merge also adds a scrape target, `railway config apply` that declares the target variable comes first: the image refuses to start without `API_TARGET`, `ORDER_TARGET`, `INVENTORY_TARGET`, `PAYMENT_TARGET`, `LOKI_TARGET`, `POSTGRES_EXPORTER_TARGET`, `REDIS_EXPORTER_TARGET`, `PG_TARGETS` and `REDIS_TARGETS`.
+Prometheus is deployed by hand and bakes its rules and scrape config into its image, so CD never runs it ([Deploy the monitoring stack](#deploy-the-monitoring-stack)). After a merge that touches `infra/prometheus/`, redeploy it from the latest `main`. When the merge also adds a scrape target, `railway config apply` that declares the target variable comes first: the image refuses to start without `API_TARGET`, `ORDER_TARGET`, `INVENTORY_TARGET`, `PAYMENT_TARGET`, `USER_TARGET`, `LOKI_TARGET`, `POSTGRES_EXPORTER_TARGET`, `REDIS_EXPORTER_TARGET`, `PG_TARGETS` and `REDIS_TARGETS`.
 
 ```bash
 railway up --ci --service prometheus
@@ -1918,9 +1931,9 @@ Then check in its container (`railway ssh --service prometheus`) that the rules 
 
 ```sh
 # container (prometheus)
-wget -qO- localhost:9090/api/v1/rules | grep -o '"file":"[^"]*"' | sort -u          # the eight files under rules/
+wget -qO- localhost:9090/api/v1/rules | grep -o '"file":"[^"]*"' | sort -u          # the nine files under rules/
 wget -qO- 'localhost:9090/api/v1/query?query=checkout_saga_engine_up'                # one series, job jcool-order, value 1
-wget -qO- 'localhost:9090/api/v1/query?query=up'                                     # jcool-api, jcool-order, jcool-inventory, jcool-payment and the datastore jobs all 1
+wget -qO- 'localhost:9090/api/v1/query?query=up'                                     # jcool-api, jcool-order, jcool-inventory, jcool-payment, jcool-user and the datastore jobs all 1
 ```
 
 ### Run the system test
@@ -2322,7 +2335,7 @@ no public domain of its own. CD deploys it right after the id-service, so its ca
 
 ### Redis durability
 
-The shared Redis holds two things nothing else can give back: the session state the user-service writes (`auth:epoch:{userId}`, `auth:denylist:{jti}`), and the jobs an outbox has handed over and forgotten. Every service but the id-service refuses to boot on a Redis that can silently lose what it needs there:
+The shared Redis holds two things nothing else can give back: the session state the user-service writes (`auth:epoch:{userId}`, `auth:denylist:*`), and the jobs an outbox has handed over and forgotten. Every service but the id-service refuses to boot on a Redis that can silently lose what it needs there:
 
 ```
 Redis would lose state it holds: maxmemory-policy is allkeys-lru, not noeviction; appendonly is off; appendfsync is everysec, not always. See RUNBOOK.md, "Redis durability".
@@ -2421,6 +2434,46 @@ A key that leaked is the exception: drop it at once. Every token it signed is th
 ### Rotate `INTERNAL_API_TOKEN`
 
 Move the current value to `INTERNAL_API_TOKEN_PREVIOUS`, set a new `INTERNAL_API_TOKEN`, and deploy. Both are accepted. The api reads the token as a reference, so it sends the new value only once it is redeployed too. A token the user-service refuses shows up as 503s on epoch misses, with the breaker still closed. Once every caller sends the new value, delete `INTERNAL_API_TOKEN_PREVIOUS` (see [Change Railway service config](#change-railway-service-config) for removing a variable). `INTERNAL_API_TOKEN` is the api's caller token on the user-service; every other caller has a token of its own ([Per-caller internal tokens](#per-caller-internal-tokens)).
+
+### Deploy the session claim
+
+Access tokens name their session in `sid`, and a verifier refuses a session the user-service has denylisted. CD deploys the user-service before the services that verify, and an older verifier ignores the claim, so for the length of that deploy a revoked session's access token still works there until it expires, as it did before. To avoid the gap, set `ACCESS_TOKEN_SID_ENABLED=false` on the user-service first and remove it once every service runs the new version. Turning it off later is the way back too: tokens without `sid` are always accepted.
+
+### Auth alerts
+
+The rules are in `infra/prometheus/rules/auth.yml` and `scrape-targets.yml`; read the firing ones as for [the saga's](#its-alerts). Every auth event is also a log line with its `event`, `outcome`, `reason`, email and IP:
+
+```logql
+{service="jcool-user-service"} | json | event=~"login.failed|token.reuse_detected"
+```
+
+#### UserScrapeDown
+
+Prometheus has not scraped the user-service (`job="jcool-user"`) for 5 minutes, so the alerts below are blind. If it is down rather than unreachable from Prometheus, nobody can log in, register or refresh, and everyone is signed out as their access token expires; the other services go on verifying the tokens that are left. Read the target as for [ApiScrapeDown](#apiscrapedown):
+
+- **Connection refused, or a timeout.** Check its deploy logs and `/health/ready` from inside it, as in [Rebuilding the service from scratch](#rebuilding-the-service-from-scratch). A crash at boot logs why: a missing variable, a `dev-only` secret in production, or `ARGON2_MAX_CONCURRENT` not below `UV_THREADPOOL_SIZE`. `USER_TARGET` on `prometheus` must name its private domain and port.
+- **404.** It has no `METRICS_TOKEN`, or another one than the api's: it references the api's in `.railway/railway.ts`, so a redeploy of it picks the current value up.
+- **Locally**, the target is down whenever the `user-service` profile is off.
+
+#### RefreshTokenReused
+
+A refresh token that had been rotated away came back after the grace window. One of a session that had already ended raises nothing. Two parties held it, and one of them may be a thief; the user-service has already revoked the session and bumped the user's epoch, so neither can go on. Find the user in the log line. One user once is most often a client that kept an old cookie. Several users, or one user again and again, means tokens are leaking: look at what those users share (a client version, a proxy, an extension), and have them change their passwords.
+
+#### LoginFailureSurge
+
+More logins have failed than succeeded for 5 minutes, at over one every two seconds. The `reason` in the log lines tells the cases apart:
+
+- **`temporarily_blocked` on few emails.** Those accounts are being guessed and the backoff is holding. Nothing to do; their owners get in from networks they have used, or by resetting the password.
+- **`invalid_credentials` on many emails, few times each.** Leaked passwords are being tried across accounts, which a count per account does not slow down. Block the addresses at the edge, or require a challenge there.
+- **`invalid_credentials` on many emails, right after a deploy.** Look for a client sending the wrong field, or a changed `ARGON2_*` that broke verification (`password hash verify errored` at error).
+
+#### LoginBackoffBypassed
+
+The user-service has had no answer from Redis within 250 ms for 2 minutes, so failed logins are not counted per account. Logins go on under the request throttle. It is [RedisDown](#redisdown) or [RedisMemoryHigh](#redismemoryhigh) if either fires too; alone, Redis answers the exporter but not this service, as in [RateLimitDegraded](#ratelimitdegraded). The breaker behind it needs 5 calls in 10 seconds to open and one login to close, so on a quiet service it can stay silent through an outage, or linger after one: log in once to clear it.
+
+#### MailNotSent
+
+At least two mails of one `kind` failed in 15 minutes. None is retried. The `job` is the sender: `jcool-user` for `email_verification` and `password_reset`, `jcool-order` for `order_paid` and `order_refunded`. Its log has the SMTP error; a refused login means `SMTP_URL` changed, a timeout means the provider is down. Once mail works again, users ask for verification and reset links themselves; the buyers of the missed order mails are in the order-service's log.
 
 ---
 
