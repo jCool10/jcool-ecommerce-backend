@@ -52,6 +52,42 @@ describe('Checkout admission (integration, real Postgres + Temporal)', () => {
     };
   }
 
+  it('lets a browser on the shop origin send the key every checkout must carry', async () => {
+    const preflight = await request(server())
+      .options('/orders')
+      .set('Origin', ORIGIN)
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'authorization,idempotency-key')
+      .expect(204);
+
+    expect(preflight.headers['access-control-allow-origin']).toBe(ORIGIN);
+    expect(preflight.headers['access-control-allow-headers'].toLowerCase().split(',')).toEqual(
+      expect.arrayContaining(['authorization', 'idempotency-key']),
+    );
+  });
+
+  it('counts a checkout refused for its cart under the 400 the buyer got', async () => {
+    const { accessToken } = await createTestPrincipal(app);
+    const labels = { method: 'POST', route: '/orders', status_code: '400' };
+    const before = (await scrapeMetrics(app)).value('http_requests_total', labels) ?? 0;
+
+    await request(server()).post('/orders').set(authHeader(accessToken)).set(idempotencyKeyHeader()).expect(400);
+
+    expect((await scrapeMetrics(app)).value('http_requests_total', labels)).toBe(before + 1);
+  });
+
+  it('counts a checkout that got no answer in time under its 503', async () => {
+    const { variantId } = await seedSellableSku(app, { onHand: 10 });
+    const { checkout } = await buyer(variantId);
+    const labels = { method: 'POST', route: '/orders', status_code: '503' };
+    const before = (await scrapeMetrics(app)).value('http_requests_total', labels) ?? 0;
+    inventoryService.hang('try', { times: 1 });
+
+    await checkout().expect(503);
+
+    expect((await scrapeMetrics(app)).value('http_requests_total', labels)).toBe(before + 1);
+  });
+
   it('refuses a checkout over the limit without a trace, still serves reads, and places it on the retry', async () => {
     const { variantId } = await seedSellableSku(app, { onHand: 10 });
     const first = await buyer(variantId);
@@ -67,6 +103,8 @@ describe('Checkout admission (integration, real Postgres + Temporal)', () => {
     expect(refused.status).toBe(503);
     expect(refused.headers['retry-after']).toBe('7');
     expect(refused.headers['access-control-allow-origin']).toBe(ORIGIN);
+    // Without it the storefront's script cannot read how long to wait.
+    expect(refused.headers['access-control-expose-headers']).toBe('Retry-After');
     expect((await db.select().from(schema.orders)).map(({ userId }) => userId)).toEqual([first.userId]);
     const scopes = (await db.select().from(schema.idempotencyKeys)).map(({ scope }) => scope);
     expect(scopes).not.toContain(`user:${late.userId}`);

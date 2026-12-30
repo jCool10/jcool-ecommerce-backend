@@ -19,6 +19,9 @@ export const SAGA_TIMINGS = {
   paymentCaptureTimeoutMs: 1000,
 } as const;
 
+/** Where the storefront's pages are served from: another origin than the gateway's. */
+export const SHOP_ORIGIN = 'https://shop.system-test.invalid';
+
 const JWT_ISSUER = 'https://auth.system-test.invalid';
 const JWT_AUDIENCE = 'jcool-system-test';
 const MAIL = { SMTP_URL: 'smtp://mailpit:1025', MAIL_FROM: 'no-reply@jcool.local' };
@@ -154,6 +157,7 @@ export function serviceEnv(s: StackSecrets) {
       TEMPORAL_NAMESPACE: 'jcool',
       TEMPORAL_TASK_QUEUE: 'checkout-saga',
       THROTTLE_ENABLED: 'false',
+      CORS_ORIGINS: SHOP_ORIGIN,
       CHECKOUT_PAYMENT_DEADLINE_SEC: String(SAGA_TIMINGS.paymentDeadlineSec),
       CHECKOUT_HOLD_SAFETY_SEC: '30',
       SAGA_AUTH_GRACE_SEC: String(SAGA_TIMINGS.authGraceSec),

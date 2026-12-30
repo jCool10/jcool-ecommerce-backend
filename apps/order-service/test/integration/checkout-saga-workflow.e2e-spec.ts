@@ -359,6 +359,17 @@ describe('CheckoutSaga workflow (dev server, stub activities)', () => {
       expect(compensationsOf(input.orderId)).toEqual([]);
     });
 
+    it('releases a hold taken for an order its first run had already rejected', async () => {
+      const input = script(sagaInput(), { applyTryResult: () => Promise.resolve('stale') });
+
+      await expect(reserve(input)).resolves.toBe('ABANDONED');
+
+      await expect(resultOf(input.orderId)).resolves.toBe('COMPENSATED');
+      expect(inputsOf(input.orderId, 'releaseStock')).toEqual([{ orderId: input.orderId, reason: 'ABANDONED' }]);
+      expect(namesOf(input.orderId)).not.toContain('applyOrderChange');
+      await exportHistory(input.orderId, 'held-after-rejection');
+    });
+
     it('counts the Try budget from the time the caller gives, not from the order stamp', async () => {
       const input = script(
         { ...sagaInput({ placedAgoMs: SETTINGS.tryTimeoutMs + 500 }), tryStartedAt: new Date().toISOString() },

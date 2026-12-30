@@ -27,6 +27,9 @@ describe('CheckoutSaga and RefundOrder replay', () => {
       // Recorded before early authorizations were kept: the run has to go on dropping its signal.
       'early-authorization-dropped.history.json',
       'expired.history.json',
+      // Recorded before such a hold was released: the run has to go on keeping it until the deadline.
+      'held-after-rejection-kept.history.json',
+      'held-after-rejection.history.json',
       'late-authorization.history.json',
       'refund-completed.history.json',
       'refund-failed.history.json',

@@ -35,7 +35,7 @@ const request = (path: string, method = 'GET') => ({ path, url: path, method }) 
 
 function build(maxInFlight: number) {
   const shed = { inc: vi.fn() };
-  const gauge = { inc: vi.fn(), dec: vi.fn() };
+  const gauge = { set: vi.fn() };
   const warn = vi.fn();
   const middleware = new LoadSheddingMiddleware(
     fakeConfigService({ 'resilience.loadShedding': { maxInFlight, retryAfterSec: 2 } }),
@@ -66,7 +66,7 @@ describe('LoadSheddingMiddleware', () => {
     expect(shed.inc).toHaveBeenCalledWith({ method: 'POST' });
   });
 
-  it('frees a slot when an admitted response closes, finished or aborted', () => {
+  it('frees the slot of a request no handler took when its response closes', () => {
     const { pass, gauge } = build(1);
     const first = pass();
     expect(pass().next).not.toHaveBeenCalled();
@@ -77,8 +77,7 @@ describe('LoadSheddingMiddleware', () => {
 
     expect(pass().next).toHaveBeenCalledTimes(1);
     expect(pass().next).not.toHaveBeenCalled();
-    expect(gauge.inc).toHaveBeenCalledTimes(2);
-    expect(gauge.dec).toHaveBeenCalledTimes(1);
+    expect(gauge.set.mock.calls).toEqual([[1], [0], [1]]);
   });
 
   it('never sheds or counts health and metrics probes', () => {
@@ -89,7 +88,7 @@ describe('LoadSheddingMiddleware', () => {
       expect(pass(path).next).toHaveBeenCalledTimes(1);
     }
     expect(pass('/healthz').next).not.toHaveBeenCalled();
-    expect(gauge.inc).toHaveBeenCalledTimes(1);
+    expect(gauge.set.mock.calls).toEqual([[1]]);
   });
 
   it('passes everything through when the limit is 0', () => {
@@ -98,7 +97,7 @@ describe('LoadSheddingMiddleware', () => {
       expect(pass().next).toHaveBeenCalledTimes(1);
     }
     expect(shed.inc).not.toHaveBeenCalled();
-    expect(gauge.inc).not.toHaveBeenCalled();
+    expect(gauge.set).not.toHaveBeenCalled();
   });
 
   it('logs a burst of refusals once, not once per request', () => {

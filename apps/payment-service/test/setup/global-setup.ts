@@ -11,7 +11,7 @@ import {
 } from './worker-resources';
 
 const POSTGRES_IMAGE = 'postgres:16-alpine';
-const REDIS_IMAGE = 'redis:7-alpine';
+export const REDIS_IMAGE = 'redis:7-alpine';
 const MAX_CONNECTIONS = 300;
 
 declare module 'vitest' {
@@ -36,7 +36,10 @@ export default async function setup({
     new PostgreSqlContainer(POSTGRES_IMAGE)
       .withCommand(['postgres', '-c', `max_connections=${MAX_CONNECTIONS}`])
       .start(),
-    new RedisContainer(REDIS_IMAGE).start(),
+    // The service refuses to boot on a Redis that could lose an event it has taken.
+    new RedisContainer(REDIS_IMAGE)
+      .withCommand(['redis-server', '--appendonly', 'yes', '--appendfsync', 'always'])
+      .start(),
   ]);
 
   if (pgResult.status === 'rejected' || redisResult.status === 'rejected') {

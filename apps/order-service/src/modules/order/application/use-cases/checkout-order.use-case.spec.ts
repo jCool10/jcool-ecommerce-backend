@@ -206,6 +206,17 @@ describe('CheckoutOrderUseCase', () => {
     expect(spies.createReserving).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['emptied', { lines: [] }],
+    ['left with a variant that is gone', { views: [] }],
+  ])('returns the order the key already placed, though the cart was since %s', async (_case, cart) => {
+    const { useCase, spies } = build({ placedUnderKey: savedOrder(OrderStatus.PENDING, 'order-earlier'), ...cart });
+
+    await expect(useCase.execute('u1')).resolves.toMatchObject({ id: 'order-earlier' });
+    expect(spies.getLines).not.toHaveBeenCalled();
+    expect(spies.createReserving).not.toHaveBeenCalled();
+  });
+
   it('takes a cart worth exactly the minimum', async () => {
     const { useCase } = build({
       lines: [{ skuId: SKU, quantity: 1 }],
@@ -426,7 +437,7 @@ describe('CheckoutOrderUseCase', () => {
 
       await useCase.execute('u1');
 
-      for (const spy of [spies.admit, spies.cancel, spies.findByIdempotencyKey, spies.countInFlight, spies.mint]) {
+      for (const spy of [spies.admit, spies.cancel, spies.countInFlight, spies.mint]) {
         expect(spy).not.toHaveBeenCalled();
       }
     });

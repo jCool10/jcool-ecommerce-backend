@@ -44,7 +44,7 @@ No global prefix; routes are served at the root. The always-current contract is 
 | `PATCH` | `/cart/items/:skuId` | Set an absolute quantity (`404` if not in the cart, or there is no cart) |
 | `DELETE` | `/cart/items/:skuId` · `/cart` | Remove one line (idempotent) · clear; neither creates a cart |
 
-The cart is scratch space, not a transaction: prices are never snapshotted, and stock is validated only when an order is placed. An item whose product was archived after it was added stays in the cart, flagged `isActive: false`. The 100-line cap matches the most lines the inventory-service accepts in one hold, so a full cart can still check out.
+The cart is scratch space, not a transaction: prices are never snapshotted, and stock is validated only when an order is placed. Placing an order does not empty it, since the order-service only reads it: the client clears it with `DELETE /cart` once it has its order. An item whose product was archived after it was added stays in the cart, flagged `isActive: false`. The 100-line cap matches the most lines the inventory-service accepts in one hold, so a full cart can still check out.
 
 ### Media, health and metrics
 

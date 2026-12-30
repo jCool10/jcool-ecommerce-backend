@@ -657,7 +657,7 @@ export class CheckoutStack {
         .withNetwork(this.network)
         .withNetworkAliases('redis')
         // The services refuse a Redis that can lose session epochs or queued jobs.
-        .withCommand(['redis-server', '--appendonly', 'yes'])
+        .withCommand(['redis-server', '--appendonly', 'yes', '--appendfsync', 'always'])
         .withExposedPorts(6379)
         .withWaitStrategy(Wait.forLogMessage(/Ready to accept connections/))
         .start()

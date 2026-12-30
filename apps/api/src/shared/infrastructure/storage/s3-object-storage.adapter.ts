@@ -18,6 +18,8 @@ export interface S3ObjectStorageOptions {
   presignTtlSec: number;
   /** Set → stable public URLs (an R2 public domain or CDN); unset → a presigned GET per read. */
   publicBaseUrl?: string;
+  /** Per attempt; the SDK makes up to three. */
+  requestTimeoutMs?: number;
   /** Test seam: an already-built client, so a suite can point at a container. */
   client?: S3Client;
 }
@@ -44,6 +46,12 @@ export class S3ObjectStorageAdapter implements ObjectStoragePort {
         // validates it (R2) rejects for any real upload.
         requestChecksumCalculation: 'WHEN_REQUIRED',
         responseChecksumValidation: 'WHEN_REQUIRED',
+        // The SDK waits for ever by default, and only warns at requestTimeout unless told to throw.
+        requestHandler: {
+          connectionTimeout: 2_000,
+          requestTimeout: options.requestTimeoutMs ?? 5_000,
+          throwOnRequestTimeout: true,
+        },
       });
     this.bucket = options.bucket;
     this.presignTtlSec = options.presignTtlSec;

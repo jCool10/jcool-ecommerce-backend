@@ -253,6 +253,63 @@ tests:
         alertname: CacheStampedeLockTimeout
         exp_alerts: []
 
+  # The order-service's two limits each refuse 0.2/s, under the threshold alone and over it together.
+  # The api sheds on its own, fires on its own, and clears once it stops.
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_shed_total{job="jcool-order", instance="a", method="GET"}'
+        values: '0+3x100'
+      - series: 'checkout_admission_refused_total{job="jcool-order", instance="a"}'
+        values: '0+3x100'
+      - series: 'http_requests_shed_total{job="jcool-api", instance="b", method="GET"}'
+        values: '0+15x60 900x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SustainedLoadShedding
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: SustainedLoadShedding
+        exp_alerts:
+          - exp_labels:
+              job: jcool-order
+              severity: page
+            exp_annotations:
+              summary: 'jcool-order is refusing requests it has no room for'
+              description: 'jcool-order has answered 503 with Retry-After to more than 0.3 requests a second for 5 minutes. The SLO alerts do not see these. It is short of CPU, or something made its requests slower. RUNBOOK → Overload: the api answers 503, or requests wait at the gateway; for checkouts alone, RUNBOOK → Checkouts pile up in the order-service.'
+          - exp_labels:
+              job: jcool-api
+              severity: page
+            exp_annotations:
+              summary: 'jcool-api is refusing requests it has no room for'
+              description: 'jcool-api has answered 503 with Retry-After to more than 0.3 requests a second for 5 minutes. The SLO alerts do not see these. It is short of CPU, or something made its requests slower. RUNBOOK → Overload: the api answers 503, or requests wait at the gateway; for checkouts alone, RUNBOOK → Checkouts pile up in the order-service.'
+      - eval_time: 24m
+        alertname: SustainedLoadShedding
+        exp_alerts:
+          - exp_labels:
+              job: jcool-order
+              severity: page
+            exp_annotations:
+              summary: 'jcool-order is refusing requests it has no room for'
+              description: 'jcool-order has answered 503 with Retry-After to more than 0.3 requests a second for 5 minutes. The SLO alerts do not see these. It is short of CPU, or something made its requests slower. RUNBOOK → Overload: the api answers 503, or requests wait at the gateway; for checkouts alone, RUNBOOK → Checkouts pile up in the order-service.'
+
+  # A minute of refusals, however many, is the limit doing its job; so is a checkout limit alone at 0.2/s.
+  - interval: 15s
+    input_series:
+      - series: 'http_requests_shed_total{job="jcool-api", instance="b", method="GET"}'
+        values: '0+3000x4 12000x60'
+      - series: 'checkout_admission_refused_total{job="jcool-order", instance="a"}'
+        values: '0+3x64'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SustainedLoadShedding
+        exp_alerts: []
+      - eval_time: 5m30s
+        alertname: SustainedLoadShedding
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SustainedLoadShedding
+        exp_alerts: []
+
   # Sustained 429s on one route and tier: 2/s, well over the one-per-second a well-behaved client
   # would ever produce.
   - interval: 15s

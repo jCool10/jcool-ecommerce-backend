@@ -56,7 +56,7 @@ describe('Boot checks (integration)', () => {
     const volatile = await new RedisContainer(REDIS_IMAGE).start();
     try {
       await expect(createTestApp({ REDIS_URL: volatile.getConnectionUrl() })).rejects.toThrow(
-        /Redis cannot hold auth state: appendonly is off/,
+        /Redis would lose state it holds: appendonly is off/,
       );
     } finally {
       await volatile.stop();

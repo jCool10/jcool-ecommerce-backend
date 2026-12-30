@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { bigint, index, integer, pgEnum, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import { routableIdCheck, snowflakeId } from '@jcool/platform/database';
 
@@ -75,6 +76,10 @@ export const orders = pgTable(
     // No predicate: a partial index naming a value added to the enum in the same migration fails
     // (unsafe use of a new enum value), and the saga's reaper scans RESERVING and PENDING alike.
     index('idx_orders_status_placed_at').on(t.status, t.placedAt),
+    // The reconciler's window of settled saga orders, read every minute; the predicate is its filter.
+    index('idx_orders_saga_finalized_at')
+      .on(t.finalizedAt)
+      .where(sql`${t.finalizedAt} IS NOT NULL AND ${t.paymentDeadlineAt} IS NOT NULL`),
   ],
 );
 

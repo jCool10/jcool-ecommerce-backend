@@ -20,12 +20,13 @@ export function configureApp(app: NestExpressApplication): void {
   const swaggerEnabled = config.get<boolean>('app.swaggerEnabled');
   app.use(helmet({ contentSecurityPolicy: swaggerEnabled ? swaggerContentSecurityPolicy : undefined }));
 
-  // The browser-facing /orders routes moved here unchanged, CORS included: the api's policy, verbatim.
   const corsOrigins = config.get<string[]>('app.corsOrigins') ?? [];
   app.enableCors({
     origin: corsOrigins.length > 0 ? corsOrigins : false,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    // `POST /orders` requires the key, so a browser that may not send it cannot check out.
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
+    exposedHeaders: ['Retry-After'],
   });
 
   // Ahead of every Nest middleware: a refused checkout must leave no order, key or saga behind.

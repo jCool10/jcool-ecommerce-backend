@@ -5,6 +5,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { PinoLogger } from 'nestjs-pino';
 import type { Counter } from 'prom-client';
 import { createLogSampler } from '@jcool/platform/observability';
+import { InFlightSlots } from '@jcool/platform/resilience';
 import type { CheckoutSagaConfig } from '../../../config/checkout-saga.config';
 
 const LOG_CONTEXT = 'CheckoutAdmission';
@@ -26,7 +27,7 @@ export const CHECKOUT_ADMISSION_METRIC_PROVIDER = makeCounterProvider({
  */
 @Injectable()
 export class CheckoutAdmissionMiddleware {
-  private inFlight = 0;
+  private readonly slots: InFlightSlots;
   private readonly maxInFlight: number;
   private readonly retryAfter: string;
   private readonly shouldLog = createLogSampler(LOG_SAMPLE_WINDOW_MS);
@@ -38,6 +39,7 @@ export class CheckoutAdmissionMiddleware {
   ) {
     const { maxInFlight, retryAfterSec } = config.getOrThrow<CheckoutSagaConfig>('checkoutSaga');
     this.maxInFlight = maxInFlight;
+    this.slots = new InFlightSlots(maxInFlight);
     this.retryAfter = String(retryAfterSec);
     logger.setContext(LOG_CONTEXT);
   }
@@ -47,22 +49,20 @@ export class CheckoutAdmissionMiddleware {
       next();
       return;
     }
-    if (this.inFlight >= this.maxInFlight) {
+    if (!this.slots.tryTake(res)) {
       this.refuse(req, res);
       return;
     }
-    this.inFlight += 1;
-    // 'close' fires once whether the response finished or the client went away first.
-    res.once('close', () => {
-      this.inFlight -= 1;
-    });
     next();
   };
 
   private refuse(req: Request, res: Response): void {
     this.refused.inc();
     if (this.shouldLog('refused')) {
-      this.logger.warn({ inFlight: this.inFlight, maxInFlight: this.maxInFlight }, 'refusing checkouts over the limit');
+      this.logger.warn(
+        { inFlight: this.slots.inUse, maxInFlight: this.maxInFlight },
+        'refusing checkouts over the limit',
+      );
     }
     res.setHeader('Retry-After', this.retryAfter);
     res.status(503).json({

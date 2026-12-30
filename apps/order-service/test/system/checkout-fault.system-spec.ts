@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { metricSum } from './checkout-observers';
-import { ORDER_PAID_CONSUMER_ATTEMPTS, SAGA_TIMINGS } from './checkout-stack-env';
+import { ORDER_PAID_CONSUMER_ATTEMPTS, SAGA_TIMINGS, SHOP_ORIGIN } from './checkout-stack-env';
 import { expectCheckoutInvariants } from './checkout-invariants';
 import { checkoutScenarios, ORDER_MAIL_SUBJECT } from './checkout-scenarios';
 import { type Buyer, CheckoutStack, expectStatus, type HttpResult, SYSTEM_REPLICAS, waitFor } from './checkout-stack';
@@ -96,6 +96,20 @@ describe('checkout across every service, under real faults', () => {
       'order mail',
     );
     await expectCheckoutInvariants(stack, [{ orderId, status: 'PAID' }]);
+  });
+
+  it('lets the storefront check out from its own origin, through the gateway', async () => {
+    const preflight = await stack.public('OPTIONS', '/orders', {
+      headers: {
+        origin: SHOP_ORIGIN,
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'authorization,idempotency-key',
+      },
+    });
+
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-origin')).toBe(SHOP_ORIGIN);
+    expect(preflight.headers.get('access-control-allow-headers')?.toLowerCase()).toContain('idempotency-key');
   });
 
   // --- stock ------------------------------------------------------------------------------------

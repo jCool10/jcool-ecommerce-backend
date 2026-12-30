@@ -53,6 +53,9 @@ import {
 // the Try retries until it lands, so a command only ever finishes by succeeding.
 
 const KEEP_EARLY_AUTHORIZATION = 'keep-early-authorization';
+const RELEASE_HOLD_OF_REJECTED_ORDER = 'release-hold-of-rejected-order';
+
+type TryWriteResult = Awaited<ReturnType<CheckoutSagaActivityFunctions['applyTryResult']>>;
 
 const SETTLED_STEPS: ReadonlySet<CheckoutStep> = new Set([CheckoutStep.COMPLETED, CheckoutStep.COMPENSATED]);
 
@@ -153,11 +156,18 @@ export async function CheckoutSaga(input: CheckoutSagaInput): Promise<CheckoutSt
         : { orderId, outcome: tried, reason: finalizeReasonOf(compensationReasonForTry(tried)) },
     );
     if (written === 'stale') log.warn('saga Try result found the order elsewhere', { orderId, outcome: tried });
-    // A retried workflow task may be past the Try's budget while its first run already placed the
-    // order: releasing the stock then would leave a payable order with nothing held for it.
-    const outcome = written === 'held' ? 'HELD' : tried;
+    const outcome = reconcileTry(tried, written);
     apply(onTryResult(state, outcome));
     return outcome;
+  };
+
+  // A retried workflow task runs the Try again, and may get another answer than the one its first run
+  // wrote to the order. The order wins, or its stock would be released under a payable order, or held
+  // until the deadline for a rejected one.
+  const reconcileTry = (tried: ReserveOutcome, written: TryWriteResult): ReserveOutcome => {
+    if (written === 'held') return 'HELD';
+    if (tried === 'HELD' && written === 'stale' && patched(RELEASE_HOLD_OF_REJECTED_ORDER)) return 'ABANDONED';
+    return tried;
   };
 
   const attemptTry = async (): Promise<ReserveOutcome> => {

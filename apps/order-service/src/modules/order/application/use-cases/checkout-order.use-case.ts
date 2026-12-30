@@ -83,8 +83,9 @@ export class CheckoutOrderUseCase {
       throw new InternalServerErrorException('Missing idempotency context for checkout');
     }
 
-    // A retry must reach the order it already placed: the gate could refuse it over that order's own unit.
-    const earlier = this.gate.active ? await this.orderRepo.findByIdempotencyKey(userId, idempotency.key) : null;
+    // A retry must reach the order it already placed, whatever became of the cart and its prices since;
+    // and the gate could refuse it over that order's own unit.
+    const earlier = await this.orderRepo.findByIdempotencyKey(userId, idempotency.key);
     if (earlier) {
       return this.settle({ created: false, order: earlier }, idempotency);
     }
@@ -93,9 +94,6 @@ export class CheckoutOrderUseCase {
     const now = new Date();
     const draft = Order.create(userId, currency, items).reserve(now, new Date(now.getTime() + this.paymentDeadlineMs));
     if (draft.totalAmountMinor < this.minTotalMinor) {
-      // The cart or its prices may have changed since the first try, whose order still stands.
-      const placed = await this.orderRepo.findByIdempotencyKey(userId, idempotency.key);
-      if (placed) return this.settle({ created: false, order: placed }, idempotency);
       throw new UnprocessableEntityException({
         code: 'ORDER_TOTAL_TOO_LOW',
         minTotalMinor: this.minTotalMinor,
