@@ -58,7 +58,7 @@ Besides the platform variables (`NODE_ENV`, `PORT`, `DATABASE_URL`, `DB_*`, `RED
 
 | Variable | Default | |
 | --- | --- | --- |
-| `DB_POOL_MAX` | `16` | Must cover `QUEUE_WORKER_CONCURRENCY` + `SAGA_ACTIVITY_CONCURRENCY` + `SAGA_LOCAL_ACTIVITY_CONCURRENCY` + 5. |
+| `DB_POOL_MAX` | `32` | Must cover `QUEUE_WORKER_CONCURRENCY` + `SAGA_ACTIVITY_CONCURRENCY` + `SAGA_LOCAL_ACTIVITY_CONCURRENCY` + 5, which is 30 at the defaults; a lower value fails the boot. Per replica, so count them all against `max_connections` ([RUNBOOK](../../RUNBOOK.md#cross-service-settings)). |
 | `TRUST_PROXY` | required in production | The per-IP throttle would otherwise key every buyer on the gateway. |
 | `ID_SERVICE_URL`, `ID_SERVICE_TIMEOUT_MS` | required, `2000` | The gateway's internal listener, never a replica. |
 | `AUTH_JWKS_URL`, `JWT_ISSUER`, `JWT_AUDIENCE` | required | What the user-service signs. |

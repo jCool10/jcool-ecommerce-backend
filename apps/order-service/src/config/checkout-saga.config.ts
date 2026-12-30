@@ -13,8 +13,8 @@ export const CHECKOUT_SAGA_DEFAULTS = {
   CHECKOUT_RESERVING_ORPHAN_SEC: 60,
   SAGA_AUTH_GRACE_SEC: 180,
   SAGA_ACTIVITY_TIMEOUT_MS: 60_000,
-  SAGA_ACTIVITY_CONCURRENCY: 2,
-  SAGA_LOCAL_ACTIVITY_CONCURRENCY: 2,
+  SAGA_ACTIVITY_CONCURRENCY: 10,
+  SAGA_LOCAL_ACTIVITY_CONCURRENCY: 10,
   SAGA_RETRY_BASE_MS: 1000,
   SAGA_RETRY_CAP_MS: 300_000,
   TEMPORAL_WORKER_SHUTDOWN_GRACE_MS: 4000,
@@ -30,8 +30,8 @@ export const CHECKOUT_SAGA_DEFAULTS = {
 } as const;
 
 // Above the platform's 10: the saga worker's two activity pools draw on the same pool as HTTP and the
-// order-events worker (5 + 2 + 2 + 5 spare = 14).
-export const ORDER_DB_POOL_MAX_DEFAULT = 16;
+// order-events worker (5 + 10 + 10 + 5 spare = 30).
+export const ORDER_DB_POOL_MAX_DEFAULT = 32;
 
 const int = (key: keyof typeof CHECKOUT_SAGA_DEFAULTS): number =>
   parseIntOr(process.env[key], CHECKOUT_SAGA_DEFAULTS[key]);

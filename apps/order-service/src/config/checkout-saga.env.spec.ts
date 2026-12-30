@@ -262,13 +262,13 @@ describe('checkout saga env', () => {
 
     // One queue worker here, order-events, at QUEUE_WORKER_CONCURRENCY.
     it('keeps five pool connections spare beyond the queue worker and both saga pools', () => {
-      expectValid({ ...BASE_ENV, DB_POOL_MAX: '14' });
+      expectValid({ ...BASE_ENV, DB_POOL_MAX: '30' });
       expectInvalid(
-        { ...BASE_ENV, DB_POOL_MAX: '13' },
-        /QUEUE_WORKER_CONCURRENCY \(5\) \+ SAGA_ACTIVITY_CONCURRENCY \(2\) \+ SAGA_LOCAL_ACTIVITY_CONCURRENCY \(2\) \+ 5 must not exceed DB_POOL_MAX \(13\)/,
+        { ...BASE_ENV, DB_POOL_MAX: '29' },
+        /QUEUE_WORKER_CONCURRENCY \(5\) \+ SAGA_ACTIVITY_CONCURRENCY \(10\) \+ SAGA_LOCAL_ACTIVITY_CONCURRENCY \(10\) \+ 5 must not exceed DB_POOL_MAX \(29\)/,
       );
-      expectValid({ ...BASE_ENV, SAGA_ACTIVITY_CONCURRENCY: '4' });
-      expectInvalid({ ...BASE_ENV, SAGA_ACTIVITY_CONCURRENCY: '5' }, /DB_POOL_MAX \(16\)/);
+      expectValid({ ...BASE_ENV, SAGA_ACTIVITY_CONCURRENCY: '12' });
+      expectInvalid({ ...BASE_ENV, SAGA_ACTIVITY_CONCURRENCY: '13' }, /DB_POOL_MAX \(32\)/);
     });
   });
 });

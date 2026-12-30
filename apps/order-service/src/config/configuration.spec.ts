@@ -96,8 +96,8 @@ describe('configuration: checkout saga', () => {
     'CHECKOUT_INVARIANT_NOT_BEFORE',
   ]);
 
-  it('sizes the pool for the saga worker at 16 by default, and lets DB_POOL_MAX win', () => {
-    expect(configuration().database.poolMax).toBe(16);
+  it('sizes the pool for the saga worker at 32 by default, and lets DB_POOL_MAX win', () => {
+    expect(configuration().database.poolMax).toBe(32);
 
     process.env.DB_POOL_MAX = '7';
     expect(configuration().database.poolMax).toBe(7);
@@ -112,8 +112,8 @@ describe('configuration: checkout saga', () => {
       tryTimeoutMs: 3000,
       reserveWaitMs: 6000,
       retryAfterSec: 5,
-      activityConcurrency: 2,
-      localActivityConcurrency: 2,
+      activityConcurrency: 10,
+      localActivityConcurrency: 10,
       temporal: { address: 'localhost:7233', namespace: 'jcool', taskQueue: 'checkout-saga', workerEnabled: true },
       overdueGraceSec: 300,
       refund: { waitMs: 10_000, pendingPollBaseMs: 60_000, pendingPollMaxMs: 3_600_000 },

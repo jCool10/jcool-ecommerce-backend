@@ -18,6 +18,9 @@ export const E2E_BASE_ENV: Record<string, string> = {
   PAYMENT_SERVICE_TOKEN: 'e2e-payment-service-token-not-a-secret-00',
   // The 12-16 contender races hold a pool client each while they queue on the stub's answer.
   DB_POOL_MAX: '16',
+  // Few enough for a test to fill every slot with two orders.
+  SAGA_ACTIVITY_CONCURRENCY: '2',
+  SAGA_LOCAL_ACTIVITY_CONCURRENCY: '2',
   // Background drivers stay off; a suite that needs one turns it on or drives the use case.
   OUTBOX_RELAY_ENABLED: 'false',
   QUEUE_WORKER_ENABLED: 'false',
