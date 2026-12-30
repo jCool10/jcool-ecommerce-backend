@@ -5,7 +5,7 @@ import type { CatalogSkuSeed, SeededSku } from '@jcool/internal-contracts/testin
 import { DRIZZLE, type DrizzleDB } from '../../src/shared/infrastructure/database/drizzle.tokens';
 import * as schema from '../../src/shared/infrastructure/database/schema';
 import { authHeader } from './bearer.helper';
-import { createTestProduct } from './fixtures/catalog.fixture';
+import { archiveTestCategory, createTestProduct } from './fixtures/catalog.fixture';
 import { createTestPrincipal } from './fixtures/principal.fixture';
 
 /**
@@ -39,6 +39,9 @@ export async function seedCatalogSku(app: INestApplication, seed: CatalogSkuSeed
       .update(schema.productVariants)
       .set({ archivedAt: new Date() })
       .where(eq(schema.productVariants.id, product.variantId));
+  }
+  if (seed.categoryArchived) {
+    await archiveTestCategory(app, product.categoryId);
   }
   return { skuId: product.variantId, productName: product.name };
 }

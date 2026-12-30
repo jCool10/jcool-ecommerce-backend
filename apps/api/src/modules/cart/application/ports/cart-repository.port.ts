@@ -15,8 +15,11 @@ export interface CartRepositoryPort {
   /**
    * Accumulates onto an existing line — one row per SKU. Lossy at the ceiling: the stored line
    * quantity is clamped to MAX_LINE_QUANTITY, so an add can persist less than it asked for.
+   *
+   * False, with nothing written, when it would open a line past MAX_CART_LINES. Adds to one cart are
+   * serialized, so concurrent ones cannot pass the cap together.
    */
-  addItem(cartId: string, skuId: string, quantity: number): Promise<void>;
+  addItem(cartId: string, skuId: string, quantity: number): Promise<boolean>;
 
   /** False when the SKU is not in the cart. */
   setItemQuantity(cartId: string, skuId: string, quantity: number): Promise<boolean>;

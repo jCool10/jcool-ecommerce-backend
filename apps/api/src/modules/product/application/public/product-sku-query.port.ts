@@ -9,7 +9,7 @@ export interface SkuView {
   /** Integer smallest-unit amount for `currency`; null when the SKU has no price. */
   unitPriceMinor: number | null;
   currency: string;
-  /** True only when the product is ACTIVE and the variant is not archived. */
+  /** True only when the product is ACTIVE and neither the variant nor its category is archived. */
   isActive: boolean;
 }
 

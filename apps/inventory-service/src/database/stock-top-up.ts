@@ -126,10 +126,7 @@ export async function runSeedStock({
     return 1;
   }
   if (variantIds.length === 0 && !bestEffort) {
-    log.error(
-      `stock seed failed: ${catalogUrl} lists no variants. Its list cache can answer an empty page for up to ` +
-        'CATALOG_CACHE_TTL_SEC + CACHE_STALE_WINDOW_SEC after products are added; run it again after that.',
-    );
+    log.error(`stock seed failed: ${catalogUrl} lists no variants`);
     return 1;
   }
 

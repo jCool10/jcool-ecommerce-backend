@@ -17,7 +17,7 @@ import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from
 import { testId } from '../setup/id-service-stub';
 
 const BUDGET_MS = 1_000;
-const BATCH = { batchSize: 50 };
+const BATCH = { batchSize: 50, budgetMs: 10_000 };
 
 describe('Lapsed participant hold sweep (integration, real Postgres)', () => {
   let app: INestApplication;
@@ -52,6 +52,28 @@ describe('Lapsed participant hold sweep (integration, real Postgres)', () => {
 
     expect((await readReservationOrder(app, order))?.status).toBe('RELEASED');
     expect((await getStockView(app, sku))?.reserved).toBe(0);
+  });
+
+  it('works through more lapsed holds than one batch takes, past one it cannot lock', async () => {
+    const sku = testId();
+    await seedStock(app, sku, 20);
+    const orders: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const order = await heldOrder(sku);
+      // Oldest first, so the locked one heads every batch.
+      await lapseHoldHeader(app, order, 60 - i);
+      orders.push(order);
+    }
+    const unlock = await holdRowLock(pool, 'SELECT 1 FROM reservation_orders WHERE order_id = $1 FOR UPDATE', [
+      orders[0],
+    ]);
+
+    try {
+      expect(await sweep.execute({ ...BATCH, batchSize: 1 })).toEqual({ scanned: 5, released: 4, raced: 1, errors: 0 });
+    } finally {
+      await unlock();
+    }
+    expect((await getStockView(app, sku))?.reserved).toBe(2);
   });
 
   it('leaves a hold that is still within its hold_until', async () => {

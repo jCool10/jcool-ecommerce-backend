@@ -278,8 +278,11 @@ async function seedPerfUserCart(db: Db, mint: ScriptsMint, userId: string, cartL
     .select({ id: productVariants.id })
     .from(productVariants)
     .innerJoin(products, eq(productVariants.productId, products.id))
+    .innerJoin(categories, eq(products.categoryId, categories.id))
     .innerJoin(prices, eq(prices.variantId, productVariants.id))
-    .where(sql`${products.status} = 'ACTIVE' and ${productVariants.sku} like ${`${SKU_PREFIX}%`}`)
+    .where(
+      sql`${products.status} = 'ACTIVE' and ${categories.archivedAt} is null and ${productVariants.sku} like ${`${SKU_PREFIX}%`}`,
+    )
     .orderBy(productVariants.sku)
     .limit(cartLines);
   if (lineSkus.length < cartLines) {

@@ -1,9 +1,6 @@
 import type { Product } from '../../domain/catalog/entities';
+import { SALE_CURRENCY } from '../../domain/catalog/sale-currency';
 import type { ProductSearchState, SearchDocumentWrite, SearchableProduct } from './ports';
-
-// Sole pricing currency today; a variant priced only in another currency reads as unpriced here, the
-// same VND-scoped read the SKU view uses, so search and product detail agree on the price shown.
-const DEFAULT_CURRENCY = 'VND';
 
 /**
  * Pure — no SDK, no I/O — which is why it sits in application: both the reindex command
@@ -12,7 +9,7 @@ const DEFAULT_CURRENCY = 'VND';
 export function toSearchableProduct(product: Product): SearchableProduct {
   const amountsMinor = product.variants
     .flatMap((variant) => variant.prices)
-    .filter((price) => price.currency === DEFAULT_CURRENCY)
+    .filter((price) => price.currency === SALE_CURRENCY)
     .map((price) => price.amountMinor);
   const minPriceMinor = amountsMinor.length > 0 ? Math.min(...amountsMinor) : null;
 
@@ -26,7 +23,7 @@ export function toSearchableProduct(product: Product): SearchableProduct {
     status: product.status,
     skus: product.variants.map((variant) => variant.sku),
     minPriceMinor,
-    currency: minPriceMinor === null ? null : DEFAULT_CURRENCY,
+    currency: minPriceMinor === null ? null : SALE_CURRENCY,
     createdAtEpoch: product.createdAt.getTime(),
   };
 }

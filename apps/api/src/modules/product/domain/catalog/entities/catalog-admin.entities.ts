@@ -31,6 +31,11 @@ export interface Sku {
   createdAt: Date;
 }
 
+/** `skus` holds every SKU of the product, archived ones included. */
+export interface AdminProductWithSkus extends AdminProduct {
+  skus: Sku[];
+}
+
 /** `assetId` belongs to Media; this row is only the link and its order. */
 export interface ProductImage {
   id: string;

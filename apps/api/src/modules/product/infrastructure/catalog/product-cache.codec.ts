@@ -1,4 +1,5 @@
 import { Money } from '@jcool/kernel';
+import type { CategoryView } from '../../application/catalog/ports';
 import { Product, PRODUCT_STATUSES, type ProductStatus, type ProductVariant } from '../../domain/catalog/entities';
 
 /**
@@ -122,6 +123,19 @@ export function fromProductSnapshot(snapshot: unknown): Product {
     createdAt,
     asArray(raw.imageAssetIds, 'imageAssetIds').map((entry) => asString(entry, 'imageAssetIds[]')),
   );
+}
+
+// Written as it is: every field already survives JSON.
+export function fromCategoryListSnapshot(snapshot: unknown): CategoryView[] {
+  return asArray(snapshot, 'category list').map((entry) => {
+    const raw = asRecord(entry, 'category');
+    return {
+      id: asString(raw.id, 'category.id'),
+      name: asString(raw.name, 'category.name'),
+      slug: asString(raw.slug, 'category.slug'),
+      parentId: raw.parentId === null ? null : asString(raw.parentId, 'category.parentId'),
+    };
+  });
 }
 
 export function fromProductListSnapshot(snapshot: unknown): { items: Product[]; total: number } {

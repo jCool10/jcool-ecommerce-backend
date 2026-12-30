@@ -6,7 +6,12 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { DrizzleDB } from '../../src/shared/infrastructure/database/drizzle.tokens';
 import * as schema from '../../src/shared/infrastructure/database/schema';
 import { authHeader } from '../setup/bearer.helper';
-import { createTestCategory, createTestProduct, type TestProduct } from '../setup/fixtures/catalog.fixture';
+import {
+  archiveTestCategory,
+  createTestCategory,
+  createTestProduct,
+  type TestProduct,
+} from '../setup/fixtures/catalog.fixture';
 import { createTestAdminPrincipal, type TestPrincipal } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
 import { testId } from '../setup/id-service-stub';
@@ -129,7 +134,7 @@ describe('Catalog search outbox emission (integration, real Postgres)', () => {
       product = await createTestProduct(app);
     });
 
-    it('appends one event on the parent product for each SKU create, update and archive', async () => {
+    it('appends one event on the parent product for each SKU create, update, archive and unarchive', async () => {
       const created = await send('post', `/admin/products/${product.productId}/skus`, {
         sku: `OUTBOX-${uniq()}`,
         name: 'Outbox variant',
@@ -142,6 +147,9 @@ describe('Catalog search outbox emission (integration, real Postgres)', () => {
 
       await send('delete', `/admin/skus/${skuId}`).expect(200);
       expect(await trail(product.productId)).toEqual({ events: 3, version: 3 });
+
+      await send('post', `/admin/skus/${skuId}/unarchive`).expect(200);
+      expect(await trail(product.productId)).toEqual({ events: 4, version: 4 });
 
       expect(await eventsFor(skuId)).toEqual([]);
     });
@@ -175,17 +183,18 @@ describe('Catalog search outbox emission (integration, real Postgres)', () => {
       expect(await eventsFor(product.variantId)).toEqual([]);
     });
 
-    // The SKU code change locks the variant FOR UPDATE and the new-currency price insert key-shares
-    // it, so either write taking the product lock after its child row deadlocks against the other.
+    // The SKU code change locks the variant FOR UPDATE and the first price's insert key-shares it, so
+    // either write taking the product lock after its child row deadlocks against the other.
     // One race hits that interleaving about half the time, hence the rounds.
     it('commits concurrent product, SKU and price writes on one product with one event each', async () => {
       for (let round = 0; round < RACE_ROUNDS; round += 1) {
         const target = round === 0 ? product : await createTestProduct(app);
+        await db.delete(schema.prices).where(eq(schema.prices.variantId, target.variantId));
 
         const responses = await Promise.all([
           send('patch', `/admin/products/${target.productId}`, { name: `Racing rename ${round}` }),
           send('patch', `/admin/skus/${target.variantId}`, { sku: `RACE-CODE-${uniq()}` }),
-          send('put', `/admin/skus/${target.variantId}/price`, { amountMinor: 310, currency: 'USD' }),
+          send('put', `/admin/skus/${target.variantId}/price`, { amountMinor: 310_000 }),
           send('post', `/admin/products/${target.productId}/skus`, { sku: `RACE-${uniq()}`, name: 'Racing variant' }),
         ]);
 
@@ -210,6 +219,14 @@ describe('Catalog search outbox emission (integration, real Postgres)', () => {
 
       expect(await eventsFor(categoryId)).toEqual([CATEGORY_RENAMED, CATEGORY_RENAMED]);
       expect(await trail(product.productId)).toEqual({ events: 0, version: 0 });
+    });
+
+    it('has its products written to search again when it is unarchived', async () => {
+      await archiveTestCategory(app, categoryId);
+
+      await send('post', `/admin/categories/${categoryId}/unarchive`).expect(200);
+
+      expect(await eventsFor(categoryId)).toEqual([CATEGORY_RENAMED]);
     });
 
     it('appends nothing when an update resends the current name and slug', async () => {

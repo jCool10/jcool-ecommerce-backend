@@ -4,8 +4,8 @@ import { IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class
 import { SLUG_MESSAGE, SLUG_PATTERN } from './create-category.dto';
 import { NoNullByte } from './no-null-byte.decorator';
 
-// Every field here is part of the read cache's key fingerprint, so an unbounded field is an
-// unbounded number of cache keys as well as an unbounded query.
+// Anyone can send these, so every field is bounded: most of what they can ask for reaches Postgres
+// rather than the read cache, which keeps only the first pages.
 export class ListProductsQueryDto {
   @ApiPropertyOptional({
     minimum: 1,
@@ -17,8 +17,8 @@ export class ListProductsQueryDto {
   @IsInt()
   @Min(1)
   // Deep pages are the expensive kind: OFFSET makes Postgres walk and discard every skipped
-  // row, and each distinct page mints its own cache key. 10k pages × the 100-item cap is far
-  // past any real catalog, so the ceiling costs no reachable data.
+  // row. 10k pages × the 100-item cap is far past any real catalog, so the ceiling costs no
+  // reachable data.
   @Max(10_000)
   page = 1;
 

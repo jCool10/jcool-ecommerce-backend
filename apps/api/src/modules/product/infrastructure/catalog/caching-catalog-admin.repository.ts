@@ -2,12 +2,14 @@ import { Injectable } from '@nestjs/common';
 import { GenerationTracker } from '@shared/cache';
 import type { AdminProduct, Category, Price, ProductImage, Sku } from '../../domain/catalog/entities';
 import type {
+  AdminProductPage,
   ArchiveCategoryResult,
   AttachImageData,
   CatalogAdminRepositoryPort,
   CreateCategoryData,
   CreateProductData,
   CreateSkuData,
+  ListAdminProductsCriteria,
   SetPriceData,
   UpdateCategoryData,
   UpdateProductData,
@@ -50,6 +52,15 @@ export class CachingCatalogAdminRepository implements CatalogAdminRepositoryPort
     return result;
   }
 
+  unarchiveCategory(id: string): Promise<Category | null> {
+    return this.invalidatingWrite(() => this.source.unarchiveCategory(id));
+  }
+
+  // Uncached: an admin looks here for what they have just written.
+  listProducts(criteria: ListAdminProductsCriteria): Promise<AdminProductPage> {
+    return this.source.listProducts(criteria);
+  }
+
   findProductById(id: string): Promise<AdminProduct | null> {
     return this.source.findProductById(id);
   }
@@ -80,6 +91,10 @@ export class CachingCatalogAdminRepository implements CatalogAdminRepositoryPort
 
   archiveSku(id: string): Promise<Sku | null> {
     return this.invalidatingWrite(() => this.source.archiveSku(id));
+  }
+
+  unarchiveSku(id: string): Promise<Sku | null> {
+    return this.invalidatingWrite(() => this.source.unarchiveSku(id));
   }
 
   listImages(productId: string): Promise<ProductImage[]> {

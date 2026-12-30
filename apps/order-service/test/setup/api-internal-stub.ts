@@ -63,8 +63,16 @@ export class ApiInternalStub {
     return { ...seeded };
   }
 
-  seedCatalogSku({ priceMinor, productStatus = 'ACTIVE', variantArchived = false }: CatalogSkuSeed): StubSku {
-    return this.seedSku({ unitPriceMinor: priceMinor, isActive: productStatus === 'ACTIVE' && !variantArchived });
+  seedCatalogSku({
+    priceMinor,
+    productStatus = 'ACTIVE',
+    variantArchived = false,
+    categoryArchived = false,
+  }: CatalogSkuSeed): StubSku {
+    return this.seedSku({
+      unitPriceMinor: priceMinor,
+      isActive: productStatus === 'ACTIVE' && !variantArchived && !categoryArchived,
+    });
   }
 
   updateSku(skuId: string, patch: Partial<Omit<StubSku, 'skuId'>>): void {

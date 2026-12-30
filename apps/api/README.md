@@ -22,14 +22,21 @@ No global prefix; routes are served at the root. The always-current contract is 
 | `GET` | `/products/search` | Public | Relevance search over the Elasticsearch index; eventual, about 1–2 s behind a write |
 | `GET` | `/products/:idOrSlug` | Public | Detail by id or slug (`404` if unknown or not `ACTIVE`) |
 | `GET` | `/products/:idOrSlug/availability` | Public | Stock level of each SKU on sale, at most about 2 s old (`404` as above) |
+| `GET` | `/categories` | Public | Every category not archived, with its `parentId`; `null` at the top level and under an archived parent |
 | `POST` · `PATCH` `DELETE` | `/admin/categories` · `/admin/categories/:id` | `ADMIN` | Create · update, **archive** |
+| `POST` | `/admin/categories/:id/unarchive` · `/admin/skus/:id/unarchive` | `ADMIN` | Undo an archive (`200`) |
+| `GET` | `/admin/products` | `ADMIN` | Every product, newest first, with its SKUs, archived ones included; optional `status`, `pageSize`, `cursor` |
 | `POST` · `PATCH` `DELETE` | `/admin/products` · `/admin/products/:id` | `ADMIN` | Create · update, **archive** |
 | `POST` · `PATCH` `DELETE` | `/admin/products/:productId/skus` · `/admin/skus/:id` | `ADMIN` | Create a SKU under a product · update, **archive** |
-| `PUT` | `/admin/skus/:skuId/price` | `ADMIN` | Set SKU price (idempotent upsert) |
+| `PUT` | `/admin/skus/:skuId/price` | `ADMIN` | Set SKU price in VND, above zero (idempotent upsert) |
 | `GET` `POST` `PATCH` | `/admin/products/:productId/images` | `ADMIN` | List, attach a `READY` asset, reorder |
 | `DELETE` | `/admin/products/:productId/images/:imageId` | `ADMIN` | Detach (`204`) |
 
-`DELETE` on categories, products and SKUs is a **soft delete**: `200` with the archived entity, the row stays and disappears from the public `ACTIVE` projection. Archiving a category that still holds active products is `409`. Admin reads exist only for a product's images; catalog entities are read through the public paths.
+`DELETE` on categories, products and SKUs is a **soft delete**: `200` with the archived entity, the row stays and disappears from the public `ACTIVE` projection. A product comes back with `PATCH { "status": "ACTIVE" }`, a category or SKU with its `unarchive` route. Archiving a category that still holds a product not itself archived is `409`, and so is activating a product under an archived one; a SKU whose category is archived anyway is off sale, in the cart and at checkout. A category's `parentId` has to name a live category (`404`) that is not itself or one below it (`409`).
+
+A `PATCH` leaves out what it does not change. `null` clears a `description` and moves a category to the top level; for any other field it is `400`.
+
+`GET /admin/products` answers `{ items, nextCursor }`: pass `nextCursor` back as `cursor` until it is `null`. It reads Postgres, never the cache, so a product shows as soon as it is written.
 
 `/products/:idOrSlug/availability` answers `IN_STOCK`, `LOW_STOCK`, `OUT_OF_STOCK` or `UNKNOWN` per SKU and `asOf`, when the levels were read, never a quantity. The levels come from the inventory-service through a one-second cache; when it cannot be asked they read `UNKNOWN` with `200`, and the product page is unaffected. A level is a hint for the page: only the hold a checkout takes decides whether an item can be bought.
 
@@ -54,7 +61,7 @@ The cart is scratch space, not a transaction: prices are never snapshotted, and 
 | `GET` | `/health/live` · `/health/ready` | Public | Liveness · readiness (`503` if Postgres or Redis is unreachable, if Redis has not passed its [durability check](../../RUNBOOK.md#redis-durability), **or** while draining after `SIGTERM`). Never rate-limited; callers within one second share one check of the dependencies |
 | `GET` | `/metrics` | `METRICS_TOKEN` | Prometheus text format |
 
-A rejected `complete` leaves the asset `PENDING` on purpose — the sweep already reclaims exactly that, and a second cleanup path is a second thing to get wrong. A v4 presigned signature pins `Content-Type` (the bucket refuses any other with `403` before a byte is stored) but cannot express a size *ceiling*, so `MEDIA_MAX_BYTES` is checked by `HEAD` at `complete`.
+A rejected `complete` leaves the asset `PENDING` on purpose — the sweep already reclaims exactly that, and a second cleanup path is a second thing to get wrong. A v4 presigned signature pins `Content-Type` (the bucket refuses any other with `403` before a byte is stored) and `If-None-Match: *` (the bucket answers `412` once the key holds an object, so the URL cannot swap a confirmed image) but cannot express a size *ceiling*, so `MEDIA_MAX_BYTES` is checked by `HEAD` at `complete`.
 
 `GET /debug/boom` also exists, to prove the error pipeline end to end; it is `404` outside development and test.
 

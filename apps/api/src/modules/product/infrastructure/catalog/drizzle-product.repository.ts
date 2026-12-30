@@ -1,10 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, count, desc, eq, gt, ilike, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { isRoutableId } from '@jcool/id-codec';
 import { DRIZZLE, type DrizzleDB, type DrizzleTx } from '@shared/infrastructure/database';
 import { categories, prices, productImages, productVariants, products } from './schema/catalog.schema';
 import type { Product, ProductStatus } from '../../domain/catalog/entities';
+import { SALE_CURRENCY } from '../../domain/catalog/sale-currency';
 import type {
+  CategoryView,
   FindManyActiveCriteria,
   FindManyActiveResult,
   ProductRepositoryPort,
@@ -14,10 +17,9 @@ import type {
 import type { SkuView } from '../../application/public/product-sku-query.port';
 import { assembleProducts } from './product-row.mapper';
 
-// Must match the schema default (prices.currency) and the admin write default: the SKU view reads
-// the price in this currency only, so a divergence silently makes every SKU read as unpriced rather
-// than erroring. Acceptable while VND is the sole currency.
-const DEFAULT_CURRENCY = 'VND';
+const salePriceOfVariant = and(eq(prices.variantId, productVariants.id), eq(prices.currency, SALE_CURRENCY));
+
+const parentCategories = alias(categories, 'parent_categories');
 
 // Must stay structurally identical to ProductFlatRow; the projection is untyped, so a drift here
 // only surfaces in the mapper.
@@ -47,6 +49,7 @@ const skuViewColumns = {
   productName: products.name,
   productStatus: products.status,
   variantArchivedAt: productVariants.archivedAt,
+  categoryArchivedAt: categories.archivedAt,
   amountMinor: prices.amountMinor,
   currency: prices.currency,
 };
@@ -56,6 +59,7 @@ interface SkuViewRow {
   productName: string;
   productStatus: ProductStatus;
   variantArchivedAt: Date | null;
+  categoryArchivedAt: Date | null;
   amountMinor: number | null;
   currency: string | null;
 }
@@ -65,8 +69,8 @@ function toSkuView(row: SkuViewRow): SkuView {
     skuId: row.skuId,
     productName: row.productName,
     unitPriceMinor: row.amountMinor ?? null,
-    currency: row.currency ?? DEFAULT_CURRENCY,
-    isActive: row.productStatus === 'ACTIVE' && row.variantArchivedAt === null,
+    currency: row.currency ?? SALE_CURRENCY,
+    isActive: row.productStatus === 'ACTIVE' && row.variantArchivedAt === null && row.categoryArchivedAt === null,
   };
 }
 
@@ -231,9 +235,9 @@ export class DrizzleProductRepository implements ProductRepositoryPort, ProductS
       .innerJoin(categories, eq(products.categoryId, categories.id))
       // Archived variants are excluded in the JOIN, not the WHERE, so the product still lists.
       .leftJoin(productVariants, and(eq(productVariants.productId, products.id), isNull(productVariants.archivedAt)))
-      .leftJoin(prices, eq(prices.variantId, productVariants.id))
+      .leftJoin(prices, salePriceOfVariant)
       .where(and(inArray(products.id, ids), eq(products.status, 'ACTIVE'), isNull(categories.archivedAt)))
-      .orderBy(asc(products.id), productVariants.createdAt, productVariants.id, prices.currency);
+      .orderBy(asc(products.id), productVariants.createdAt, productVariants.id);
 
     const images = await loadImageAssetIds(tx, ids);
     return new Map(assembleProducts(rows, images).map((product) => [product.id, product]));
@@ -248,7 +252,7 @@ export class DrizzleProductRepository implements ProductRepositoryPort, ProductS
       .from(products)
       .innerJoin(categories, eq(products.categoryId, categories.id))
       .leftJoin(productVariants, and(eq(productVariants.productId, products.id), isNull(productVariants.archivedAt)))
-      .leftJoin(prices, eq(prices.variantId, productVariants.id))
+      .leftJoin(prices, salePriceOfVariant)
       .where(
         and(
           eq(products.status, 'ACTIVE'),
@@ -262,7 +266,6 @@ export class DrizzleProductRepository implements ProductRepositoryPort, ProductS
         ...(byId ? [sql`case when ${products.id} = ${idOrSlug} then 0 else 1 end`] : []),
         productVariants.createdAt,
         productVariants.id,
-        prices.currency,
       );
 
     // Which product won is only known after assembly (id-precedence above), and the images query
@@ -274,15 +277,28 @@ export class DrizzleProductRepository implements ProductRepositoryPort, ProductS
     return assembleProducts(rows, await loadImageAssetIds(this.db, [product.id]))[0] ?? null;
   }
 
-  // Neither this read nor `findManySkuViews` filters on ACTIVE: a SKU whose product was archived
-  // after it was added still resolves, flagged isActive=false — the cart shows it, Order
+  async findActiveCategories(): Promise<CategoryView[]> {
+    return this.db
+      .select({ id: categories.id, name: categories.name, slug: categories.slug, parentId: parentCategories.id })
+      .from(categories)
+      .leftJoin(
+        parentCategories,
+        and(eq(parentCategories.id, categories.parentId), isNull(parentCategories.archivedAt)),
+      )
+      .where(isNull(categories.archivedAt))
+      .orderBy(asc(categories.name), asc(categories.id));
+  }
+
+  // Neither this read nor `findManySkuViews` filters on what is on sale: a SKU whose product was
+  // archived after it was added still resolves, flagged isActive=false — the cart shows it, Order
   // re-validates at checkout.
   async findSkuView(skuId: string): Promise<SkuView | null> {
     const [row] = await this.db
       .select(skuViewColumns)
       .from(productVariants)
       .innerJoin(products, eq(productVariants.productId, products.id))
-      .leftJoin(prices, and(eq(prices.variantId, productVariants.id), eq(prices.currency, DEFAULT_CURRENCY)))
+      .innerJoin(categories, eq(products.categoryId, categories.id))
+      .leftJoin(prices, salePriceOfVariant)
       .where(eq(productVariants.id, skuId))
       .limit(1);
 
@@ -299,7 +315,8 @@ export class DrizzleProductRepository implements ProductRepositoryPort, ProductS
       .select(skuViewColumns)
       .from(productVariants)
       .innerJoin(products, eq(productVariants.productId, products.id))
-      .leftJoin(prices, and(eq(prices.variantId, productVariants.id), eq(prices.currency, DEFAULT_CURRENCY)))
+      .innerJoin(categories, eq(products.categoryId, categories.id))
+      .leftJoin(prices, salePriceOfVariant)
       .where(inArray(productVariants.id, skuIds));
 
     return rows.map(toSkuView);

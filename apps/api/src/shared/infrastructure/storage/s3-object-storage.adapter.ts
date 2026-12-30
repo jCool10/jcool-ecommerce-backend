@@ -59,18 +59,22 @@ export class S3ObjectStorageAdapter implements ObjectStoragePort {
   }
 
   async presignPut(key: string, contentType: string): Promise<PresignedUpload> {
-    // Signing `Content-Type` is the only constraint a presigned PUT actually enforces. Size is not
-    // enforceable this way — a v4 signature pins Content-Length to one exact value, never to a
-    // ceiling — so the size limit lives at `complete` instead.
+    // `If-None-Match: *` makes the store refuse a key that already holds an object, so the URL cannot
+    // swap an image once it was confirmed, however long it stays valid. Size is not enforceable by a
+    // signature — v4 pins Content-Length to one exact value, never to a ceiling — so the size limit
+    // lives at `complete` instead.
     const url = await getSignedUrl(
       this.client,
-      new PutObjectCommand({ Bucket: this.bucket, Key: key, ContentType: contentType }),
-      // `signableHeaders` is what makes the guarantee real: without it the presigner hoists
-      // content-type into the query string, where the client can send whatever it likes and the
-      // signature still verifies.
-      { expiresIn: this.presignTtlSec, signableHeaders: new Set(['content-type']) },
+      new PutObjectCommand({ Bucket: this.bucket, Key: key, ContentType: contentType, IfNoneMatch: '*' }),
+      // `signableHeaders` is what makes both real: a header left out of it ends up in the query
+      // string, where the store ignores it and the client can send whatever it likes.
+      { expiresIn: this.presignTtlSec, signableHeaders: new Set(['content-type', 'if-none-match']) },
     );
-    return { url, headers: { 'Content-Type': contentType }, expiresInSec: this.presignTtlSec };
+    return {
+      url,
+      headers: { 'Content-Type': contentType, 'If-None-Match': '*' },
+      expiresInSec: this.presignTtlSec,
+    };
   }
 
   async head(key: string): Promise<StoredObjectHead | null> {

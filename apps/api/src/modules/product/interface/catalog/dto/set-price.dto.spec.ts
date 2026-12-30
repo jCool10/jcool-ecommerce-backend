@@ -14,4 +14,13 @@ describe('SetPriceDto', () => {
       ['amountMinor'],
     ]);
   });
+
+  it('refuses an amount of zero and any currency but VND', () => {
+    expect(failedProperties({ amountMinor: 0 })).toEqual(['amountMinor']);
+    expect(['VND', 'USD', 'vnd'].map((currency) => failedProperties({ amountMinor: 1, currency }))).toEqual([
+      [],
+      ['currency'],
+      ['currency'],
+    ]);
+  });
 });

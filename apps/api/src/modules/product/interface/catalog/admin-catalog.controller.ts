@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Patch, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
@@ -18,12 +18,14 @@ import {
   AdminCategoryResponseDto,
   AdminPriceResponseDto,
   AdminProductImageResponseDto,
+  AdminProductPageResponseDto,
   AdminProductResponseDto,
   AdminSkuResponseDto,
   AttachProductImageDto,
   CreateCategoryDto,
   CreateProductDto,
   CreateSkuDto,
+  ListAdminProductsQueryDto,
   ReorderProductImagesDto,
   SetPriceDto,
   UpdateCategoryDto,
@@ -44,6 +46,7 @@ export class AdminCatalogController {
 
   @Post('categories')
   @ApiCreatedResponse({ type: AdminCategoryResponseDto })
+  @ApiNotFoundResponse({ description: 'Parent category not found' })
   @ApiConflictResponse({ description: 'Slug already exists' })
   async createCategory(@Body() dto: CreateCategoryDto): Promise<AdminCategoryResponseDto> {
     return AdminCategoryResponseDto.fromEntity(await this.catalogAdminService.createCategory(dto));
@@ -51,8 +54,8 @@ export class AdminCatalogController {
 
   @Patch('categories/:id')
   @ApiOkResponse({ type: AdminCategoryResponseDto })
-  @ApiNotFoundResponse({ description: 'Category not found' })
-  @ApiConflictResponse({ description: 'Slug already exists' })
+  @ApiNotFoundResponse({ description: 'Category or its new parent not found' })
+  @ApiConflictResponse({ description: 'Slug already exists, or the move would put the category under itself' })
   async updateCategory(
     @Param('id', ParseSnowflakeIdPipe) id: string,
     @Body() dto: UpdateCategoryDto,
@@ -69,6 +72,20 @@ export class AdminCatalogController {
     return AdminCategoryResponseDto.fromEntity(await this.catalogAdminService.archiveCategory(id));
   }
 
+  @Post('categories/:id/unarchive')
+  @HttpCode(HttpStatus.OK)
+  @ApiOkResponse({ type: AdminCategoryResponseDto, description: 'Category back in the catalog; idempotent' })
+  @ApiNotFoundResponse({ description: 'Category not found' })
+  async unarchiveCategory(@Param('id', ParseSnowflakeIdPipe) id: string): Promise<AdminCategoryResponseDto> {
+    return AdminCategoryResponseDto.fromEntity(await this.catalogAdminService.unarchiveCategory(id));
+  }
+
+  @Get('products')
+  @ApiOkResponse({ type: AdminProductPageResponseDto, description: 'Products in every status, newest first' })
+  async listProducts(@Query() query: ListAdminProductsQueryDto): Promise<AdminProductPageResponseDto> {
+    return AdminProductPageResponseDto.fromPage(await this.catalogAdminService.listProducts(query));
+  }
+
   @Post('products')
   @ApiCreatedResponse({ type: AdminProductResponseDto })
   @ApiNotFoundResponse({ description: 'Category not found' })
@@ -80,7 +97,7 @@ export class AdminCatalogController {
   @Patch('products/:id')
   @ApiOkResponse({ type: AdminProductResponseDto })
   @ApiNotFoundResponse({ description: 'Product or referenced category not found' })
-  @ApiConflictResponse({ description: 'Slug already exists' })
+  @ApiConflictResponse({ description: 'Slug already exists, or activating a product whose category is archived' })
   async updateProduct(
     @Param('id', ParseSnowflakeIdPipe) id: string,
     @Body() dto: UpdateProductDto,
@@ -124,6 +141,14 @@ export class AdminCatalogController {
   @ApiNotFoundResponse({ description: 'SKU not found' })
   async deleteSku(@Param('id', ParseSnowflakeIdPipe) id: string): Promise<AdminSkuResponseDto> {
     return AdminSkuResponseDto.fromEntity(await this.catalogAdminService.archiveSku(id));
+  }
+
+  @Post('skus/:id/unarchive')
+  @HttpCode(HttpStatus.OK)
+  @ApiOkResponse({ type: AdminSkuResponseDto, description: 'SKU back in the catalog; idempotent' })
+  @ApiNotFoundResponse({ description: 'SKU not found' })
+  async unarchiveSku(@Param('id', ParseSnowflakeIdPipe) id: string): Promise<AdminSkuResponseDto> {
+    return AdminSkuResponseDto.fromEntity(await this.catalogAdminService.unarchiveSku(id));
   }
 
   @Get('products/:productId/images')

@@ -19,12 +19,12 @@ export class CreateProductDto {
   @Matches(SLUG_PATTERN, { message: SLUG_MESSAGE })
   slug!: string;
 
-  @ApiPropertyOptional({ maxLength: 2000 })
+  @ApiPropertyOptional({ type: String, nullable: true, maxLength: 2000 })
   @IsOptional()
   @IsString()
   @MaxLength(2000)
   @NoNullByte()
-  description?: string;
+  description?: string | null;
 
   @ApiProperty({ example: '137465797020397179', description: 'Category id — must exist and be active' })
   @IsSnowflakeId()

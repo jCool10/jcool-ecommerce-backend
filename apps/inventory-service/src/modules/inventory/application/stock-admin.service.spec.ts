@@ -31,9 +31,9 @@ describe('StockAdminService', () => {
   it('sets on-hand as an audited admin write', async () => {
     const { service, setOnHand, info } = build();
 
-    await expect(service.setOnHand('variant-1', 40)).resolves.toEqual(LEVEL);
+    await expect(service.setOnHand('variant-1', 40, 12)).resolves.toEqual(LEVEL);
 
-    expect(setOnHand).toHaveBeenCalledWith('variant-1', 40);
+    expect(setOnHand).toHaveBeenCalledWith('variant-1', 40, 12);
     expect(info).toHaveBeenCalledWith({ variantId: 'variant-1', quantityOnHand: 40 }, 'stock level set by admin');
   });
 

@@ -15,7 +15,7 @@ Owns stock and the checkout's TCC holds, from its own Postgres (`inventory-postg
 | `POST /internal/v1/stock/gate/admit` | Body `{ orderId, userId, lines, userLimit, holdMs }`, `holdMs` 1000 to 120000. `200 { decision, soldOut }`: `ADMITTED` keeps a place for the order until its Try or for `holdMs`, `SOLD_OUT` names the variants short, `USER_LIMIT` means the user already holds places for `userLimit` orders, `UNAVAILABLE` means the gate is off or has no Redis. Asking again for the same order replaces its place. An optional `audit: true` has a `SOLD_OUT` checked against Postgres after the answer. |
 | `POST /internal/v1/stock/gate/cancel` | Body `{ orderId }`. `204`: the order's place, if it has one, is given back. |
 | `GET /admin/inventory/:variantId` | `{ variantId, quantityOnHand, quantityReserved, available }`, `404` with no level. |
-| `PUT /admin/inventory/:variantId` | Body `{ quantityOnHand }`, 0 to 1,000,000,000. Creates or restates the level; `409` below what is reserved. |
+| `PUT /admin/inventory/:variantId` | Body `{ quantityOnHand, expectedOnHand? }`, the first 0 to 1,000,000,000. Creates or overwrites the level; `409` below what is reserved. With `expectedOnHand` it only replaces a level that still reads that, and answers `409` otherwise, so a sale since the admin's last read is not undone. For everyday changes use `adjust`. |
 | `POST /admin/inventory/:variantId/adjust` | Body `{ delta }`, non-zero and within 1,000,000,000 either way. `404` for a level never set, `409` when it would oversell, go below zero or pass 1,000,000,000. |
 | `GET /health/live`, `GET /health/ready`, `GET /metrics` | As in the api. |
 
@@ -29,7 +29,7 @@ The three CHECKs on `stock_levels` (`on_hand >= 0`, `reserved >= 0`, `reserved <
 
 `/metrics` labels the reserve by strategy: `inventory_reserve_statements_total` counts each stock `UPDATE` by outcome (`won`, `cas_lost`, `shortfall`, `held`), `inventory_reserve_duration_seconds` times the reserve call and `inventory_try_transaction_seconds` the whole Try transaction, which is how long it can hold a stock row. A statement that timed out on a lock counts nowhere in the first; the Try's `error` outcome in `tcc_branch_total` does.
 
-A sweep releases `HELD` headers whose `hold_until` passed, every `INVENTORY_HOLD_SWEEP_INTERVAL_MS`. It only gives stock back; whether the order is over stays the order-service's call.
+A sweep releases `HELD` headers whose `hold_until` passed, every `INVENTORY_HOLD_SWEEP_INTERVAL_MS`. It takes `INVENTORY_HOLD_SWEEP_BATCH_SIZE` at a time, oldest first, until none is left or half the interval is spent, and steps over one it could not release until the next run. It only gives stock back; whether the order is over stays the order-service's call.
 
 ### The stock gate
 
@@ -62,19 +62,20 @@ Besides the platform variables (`NODE_ENV`, `PORT`, `DATABASE_URL`, `DB_*`, `RED
 | `STOCK_GATE_ENABLED` | `false` | Off, nothing is written to Redis and every admission answers `UNAVAILABLE`. Turn it on before the order-service's `STOCK_GATE_MODE`. |
 | `STOCK_GATE_RECONCILE_MS` | `30000` | 1000 to 60000. |
 | `CATALOG_PUBLIC_URL` | required | Public catalog the stock seed lists variants from. |
+| `SEED_DEMO_STOCK` | `false` | Read by the pre-deploy step alone: `true` runs the seed after the migrations. |
 | `INVENTORY_LOCK_STRATEGY` | `pessimistic` | Or `optimistic` or `conditional`. |
 | `INVENTORY_OPTIMISTIC_MAX_RETRIES` | `3` | 0 to 10. |
 | `INVENTORY_TRY_LOCK_TIMEOUT_MS` | `2000` | 100 to 30000. Keep it below the order-service's `CHECKOUT_TRY_TIMEOUT_MS`. |
 | `INVENTORY_HOLD_SWEEP_ENABLED` | `true` | |
 | `INVENTORY_HOLD_SWEEP_INTERVAL_MS` | `60000` | |
-| `INVENTORY_HOLD_SWEEP_BATCH_SIZE` | `50` | 1 to 500. |
+| `INVENTORY_HOLD_SWEEP_BATCH_SIZE` | `50` | 1 to 500, per query; a run takes as many batches as fit in half the interval. |
 
 ## Scripts
 
 | Script | |
 | --- | --- |
 | `db:migrate` | Applies `src/database/migrations`. |
-| `db:seed` | Gives every variant the public catalog lists a level of 1,000,000,000 if it has none; never touches an existing level. Fails on a catalog that cannot be listed or lists nothing. Railway's pre-deploy (`dist/database/pre-deploy-cli.js`) migrates and then runs it best effort, which skips the seed instead. |
+| `db:seed` | Gives every variant the public catalog lists a level of 1,000,000,000 if it has none; never touches an existing level. Fails on a catalog that cannot be listed or lists nothing. Railway's pre-deploy (`dist/database/pre-deploy-cli.js`) migrates and, with `SEED_DEMO_STOCK=true`, then runs it best effort, which skips the seed instead. |
 
 ## Local
 

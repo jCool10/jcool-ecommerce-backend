@@ -11,6 +11,7 @@ export interface CatalogSkuSeed {
   priceMinor: number | null;
   productStatus?: 'ACTIVE' | 'DRAFT' | 'ARCHIVED';
   variantArchived?: boolean;
+  categoryArchived?: boolean;
 }
 
 export interface SeededSku {
@@ -92,6 +93,13 @@ export const API_READ_CONTRACT_CASES: ApiReadContractCase[] = [
   {
     name: 'an archived variant reads inactive and keeps its price',
     skus: { sku: priced(50_000, { variantArchived: true }) },
+    op: 'views',
+    read: ['sku'],
+    expect: { sku: { unitPriceMinor: 50_000, isActive: false } },
+  },
+  {
+    name: 'a product of an archived category reads inactive and keeps its price',
+    skus: { sku: priced(50_000, { categoryArchived: true }) },
     op: 'views',
     read: ['sku'],
     expect: { sku: { unitPriceMinor: 50_000, isActive: false } },

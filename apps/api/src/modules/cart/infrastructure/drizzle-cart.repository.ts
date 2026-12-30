@@ -1,10 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, count, eq, ne, sql } from 'drizzle-orm';
 import { DRIZZLE, type DrizzleDB } from '@shared/infrastructure/database';
 import { ID_GENERATOR, type IdGeneratorPort, mintOne } from '@shared/identity/id-generator.port';
 import { CartItem } from '../domain/cart-item.entity';
 import type { CartRepositoryPort } from '../application/ports/cart-repository.port';
-import { MAX_LINE_QUANTITY } from '../cart.constants';
+import { MAX_CART_LINES, MAX_LINE_QUANTITY } from '../cart.constants';
 import { cartItems, carts } from './schema/cart.schema';
 
 // Accumulate-on-add is a single upsert on the (cartId, skuId) unique index — race-safe without a
@@ -52,19 +52,33 @@ export class DrizzleCartRepository implements CartRepositoryPort {
     return rows.map((row) => CartItem.of(row.skuId, row.quantity));
   }
 
-  async addItem(cartId: string, skuId: string, quantity: number): Promise<void> {
-    await this.db
-      .insert(cartItems)
-      .values({ id: await mintOne(this.idGenerator), cartId, skuId, quantity })
-      // $onUpdate doesn't fire on a conflict SET, so bump updated_at by hand. LEAST applies the
-      // MAX_LINE_QUANTITY ceiling inside the same statement, so the cap stays race-safe.
-      .onConflictDoUpdate({
-        target: [cartItems.cartId, cartItems.skuId],
-        set: {
-          quantity: sql`LEAST(${cartItems.quantity} + ${quantity}, ${MAX_LINE_QUANTITY})`,
-          updatedAt: new Date(),
-        },
-      });
+  async addItem(cartId: string, skuId: string, quantity: number): Promise<boolean> {
+    // Minted before the transaction opens, so no lock is held across the call.
+    const id = await mintOne(this.idGenerator);
+    return this.db.transaction(async (tx) => {
+      await tx.select({ id: carts.id }).from(carts).where(eq(carts.id, cartId)).for('no key update');
+      const [{ others }] = await tx
+        .select({ others: count() })
+        .from(cartItems)
+        .where(and(eq(cartItems.cartId, cartId), ne(cartItems.skuId, skuId)));
+      // With as many other lines as a full cart holds, this SKU has none of its own to add to.
+      if (others >= MAX_CART_LINES) {
+        return false;
+      }
+      await tx
+        .insert(cartItems)
+        .values({ id, cartId, skuId, quantity })
+        // $onUpdate doesn't fire on a conflict SET, so bump updated_at by hand. LEAST applies the
+        // MAX_LINE_QUANTITY ceiling inside the same statement, so the cap stays race-safe.
+        .onConflictDoUpdate({
+          target: [cartItems.cartId, cartItems.skuId],
+          set: {
+            quantity: sql`LEAST(${cartItems.quantity} + ${quantity}, ${MAX_LINE_QUANTITY})`,
+            updatedAt: new Date(),
+          },
+        });
+      return true;
+    });
   }
 
   async setItemQuantity(cartId: string, skuId: string, quantity: number): Promise<boolean> {

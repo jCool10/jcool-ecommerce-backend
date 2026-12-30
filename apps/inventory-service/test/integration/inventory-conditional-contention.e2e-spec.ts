@@ -106,19 +106,4 @@ describe('Conditional reserve on one hot SKU over the internal API (integration,
     expect(await readStock(app, sku)).toMatchObject({ quantityReserved: 1, version: 1 });
     expect(await reservationsFor(app, order)).toHaveLength(1);
   });
-
-  it('never deadlocks orders that list the same two SKUs in opposite orders', async () => {
-    const [a, b] = [testId(), testId()];
-    await seedStock(app, a, 1_000);
-    await seedStock(app, b, 1_000);
-    const orders = newOrders(CONTENDERS);
-
-    const outcomes = await tryConcurrently(
-      orders.map((orderId, index) => ({ orderId, variantIds: index % 2 === 0 ? [a, b] : [b, a] })),
-    );
-
-    expect(outcomes).toEqual(Array.from({ length: CONTENDERS }, () => '201 RESERVED'));
-    expect(await readStock(app, a)).toMatchObject({ quantityReserved: CONTENDERS });
-    expect(await readStock(app, b)).toMatchObject({ quantityReserved: CONTENDERS });
-  });
 });

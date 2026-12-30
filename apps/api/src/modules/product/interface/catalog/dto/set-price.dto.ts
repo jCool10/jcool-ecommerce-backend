@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsInt, IsOptional, IsString, Length, Matches, Max, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
+import { SALE_CURRENCY } from '../../../domain/catalog/sale-currency';
 
 // `prices.amount_minor` is int4: capping at the column's own ceiling turns an out-of-range price
 // into a 400 with a field message instead of a Postgres 22003 masked as a 500.
@@ -8,19 +9,17 @@ const MAX_AMOUNT_MINOR = 2_147_483_647;
 export class SetPriceDto {
   @ApiProperty({
     example: 2490000,
-    minimum: 0,
+    minimum: 1,
     maximum: MAX_AMOUNT_MINOR,
-    description: 'Amount in minor units (integer)',
+    description: 'Amount in minor units (integer, above zero)',
   })
   @IsInt()
-  @Min(0)
+  @Min(1)
   @Max(MAX_AMOUNT_MINOR)
   amountMinor!: number;
 
-  @ApiPropertyOptional({ example: 'VND', default: 'VND', description: 'ISO-4217 code (3 uppercase letters)' })
+  @ApiPropertyOptional({ enum: [SALE_CURRENCY], default: SALE_CURRENCY, description: 'The only currency on sale' })
   @IsOptional()
-  @IsString()
-  @Length(3, 3)
-  @Matches(/^[A-Z]{3}$/, { message: 'currency must be a 3-letter uppercase ISO-4217 code' })
+  @IsIn([SALE_CURRENCY])
   currency?: string;
 }

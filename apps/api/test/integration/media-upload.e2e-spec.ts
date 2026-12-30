@@ -94,9 +94,27 @@ describe('Media upload handshake (integration, real MinIO + Postgres + Redis)', 
   it('lets the bucket refuse a content type other than the one signed for', async () => {
     const ticket = await ticketFor('image/png');
 
-    const res = await put(ticket, 'x', { 'Content-Type': 'text/html' });
+    const res = await put(ticket, 'x', { ...ticket.headers, 'Content-Type': 'text/html' });
 
     expect(res.status).toBe(403);
+    expect(await storage.listKeys()).toEqual([]);
+  });
+
+  it('lets a URL write its object once, so a confirmed image cannot be swapped', async () => {
+    const ticket = await ticketFor();
+    expect((await put(ticket, 'first')).status).toBe(200);
+    await confirm(ticket.assetId).expect(204);
+
+    expect((await put(ticket, 'a swapped image')).status).toBe(412);
+
+    expect(await storage.read(`media/${ticket.assetId}.png`)).toBe('first');
+  });
+
+  it('refuses an upload that leaves out the write-once header', async () => {
+    const ticket = await ticketFor();
+    const { 'If-None-Match': _dropped, ...headers } = ticket.headers;
+
+    expect((await put(ticket, 'x', headers)).ok).toBe(false);
     expect(await storage.listKeys()).toEqual([]);
   });
 

@@ -39,6 +39,15 @@ describe('S3ObjectStorageAdapter', () => {
     );
   });
 
+  it('signs the content type and the write-once header, and tells the client to send both', async () => {
+    const { url, headers } = await build().presignPut('products/abc.webp', 'image/webp');
+    const { searchParams } = new URL(url);
+
+    expect(searchParams.get('X-Amz-SignedHeaders')).toBe('content-type;host;if-none-match');
+    expect([...searchParams.keys()].map((key) => key.toLowerCase())).not.toContain('if-none-match');
+    expect(headers).toEqual({ 'Content-Type': 'image/webp', 'If-None-Match': '*' });
+  });
+
   it('gives up on a store that takes the connection and never answers', async () => {
     const silent = createServer(() => undefined);
     await new Promise<void>((listening) => silent.listen(0, '127.0.0.1', listening));

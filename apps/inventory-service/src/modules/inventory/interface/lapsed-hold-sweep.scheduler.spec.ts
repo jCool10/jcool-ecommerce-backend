@@ -58,7 +58,7 @@ describe('LapsedHoldSweepScheduler', () => {
     scheduler.onModuleDestroy();
 
     expect(registry.addInterval).toHaveBeenCalledWith('inventory-lapsed-hold-sweep', expect.anything());
-    expect(execute).toHaveBeenCalledWith({ batchSize: 50 });
+    expect(execute).toHaveBeenCalledWith({ batchSize: 50, budgetMs: 30_000 });
     expect(registry.deleteInterval).toHaveBeenCalledWith('inventory-lapsed-hold-sweep');
   });
 

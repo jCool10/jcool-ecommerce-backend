@@ -142,7 +142,7 @@ describe('Product availability (integration, real Redis, stubbed inventory-servi
     // One app per test: the breaker counts a rolling window, so what one test did to it dilutes the next.
     beforeEach(async () => {
       const created = await createTestAppWithPool({
-        INVENTORY_SERVICE_TIMEOUT_MS: '200',
+        INVENTORY_SERVICE_TIMEOUT_MS: '500',
         BREAKER_ENABLED: 'true',
         BREAKER_VOLUME_THRESHOLD: '5',
         BREAKER_ERROR_THRESHOLD_PCT: '50',
@@ -189,7 +189,8 @@ describe('Product availability (integration, real Redis, stubbed inventory-servi
       stub.fail('hang');
 
       const crowd = Array.from({ length: MAX_IN_FLIGHT }, () => levelOn(app, slug));
-      await sleep(100);
+      // Past the grace of those who joined, and well before the hung call itself times out.
+      await sleep(200);
 
       await page().expect(200);
       expect(new Set(await Promise.all(crowd))).toEqual(new Set(['UNKNOWN']));

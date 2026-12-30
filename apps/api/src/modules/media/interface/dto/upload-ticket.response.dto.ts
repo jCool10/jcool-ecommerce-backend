@@ -9,8 +9,10 @@ export class UploadTicketResponseDto {
   uploadUrl!: string;
 
   @ApiProperty({
-    description: 'Send these headers verbatim — they are covered by the signature, so any other value is refused.',
-    example: { 'Content-Type': 'image/webp' },
+    description:
+      'Send these headers verbatim — they are covered by the signature, so any other value is refused. ' +
+      'The URL writes once: a 412 from it means the bytes are already there, so confirm the upload.',
+    example: { 'Content-Type': 'image/webp', 'If-None-Match': '*' },
   })
   headers!: Record<string, string>;
 

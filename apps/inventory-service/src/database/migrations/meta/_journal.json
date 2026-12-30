@@ -8,6 +8,13 @@
       "when": 1793030393305,
       "tag": "0000_inventory_baseline",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798644981560,
+      "tag": "0001_drop_unused_reservation_indexes",
+      "breakpoints": true
     }
   ]
 }

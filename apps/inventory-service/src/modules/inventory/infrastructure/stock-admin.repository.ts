@@ -13,7 +13,7 @@ const NO_OVERSELL = 'ck_stock_no_oversell';
 const ON_HAND_NONNEG = 'ck_stock_on_hand_nonneg';
 
 /**
- * Both writes are single statements — never read-modify-write — because they race the reservation
+ * Every write is a single statement — never read-modify-write — because it races the reservation
  * CAS in stock.repository.ts, which raises `quantity_reserved` under no lock these statements take
  * part in.
  *
@@ -36,7 +36,10 @@ export class StockAdminRepository implements StockAdminPort {
     return row ? toView(row) : null;
   }
 
-  async setOnHand(variantId: string, quantity: number): Promise<StockView> {
+  async setOnHand(variantId: string, quantity: number, expectedOnHand?: number): Promise<StockView> {
+    if (expectedOnHand !== undefined) {
+      return this.replaceOnHand(variantId, quantity, expectedOnHand);
+    }
     // Wasted when the row already exists; minting only on a miss would need a second round trip.
     const id = await mintOne(this.idGenerator);
     const [row] = await this.guardChecks(() =>
@@ -55,6 +58,20 @@ export class StockAdminRepository implements StockAdminPort {
         })
         .returning({ onHand: stockLevels.quantityOnHand, reserved: stockLevels.quantityReserved }),
     );
+    return toView(row);
+  }
+
+  private async replaceOnHand(variantId: string, quantity: number, expectedOnHand: number): Promise<StockView> {
+    const [row] = await this.guardChecks(() =>
+      this.db
+        .update(stockLevels)
+        .set({ quantityOnHand: quantity, version: sql`${stockLevels.version} + 1` })
+        .where(and(eq(stockLevels.variantId, variantId), eq(stockLevels.quantityOnHand, expectedOnHand)))
+        .returning({ onHand: stockLevels.quantityOnHand, reserved: stockLevels.quantityReserved }),
+    );
+    if (!row) {
+      throw new ConflictException(`Quantity on hand is not ${expectedOnHand}; read the level again`);
+    }
     return toView(row);
   }
 

@@ -4,6 +4,7 @@ import { GenerationTracker, SwrCacheService, type CacheCodec, type TtlPolicy } f
 import { METRICS, type MetricsPort } from '@jcool/metrics-port';
 import type { Product } from '../../domain/catalog/entities';
 import type {
+  CategoryView,
   FindManyActiveCriteria,
   FindManyActiveResult,
   ProductRepositoryPort,
@@ -11,6 +12,8 @@ import type {
 import type { SkuView } from '../../application/public/product-sku-query.port';
 import {
   CATALOG_CACHE_VERSION_KEY,
+  CATEGORY_LIST_READ_KEY,
+  categoryListKey,
   productDetailKey,
   productDetailReadKey,
   productListKey,
@@ -18,6 +21,7 @@ import {
 } from './catalog-cache.keys';
 import { DrizzleProductRepository } from './drizzle-product.repository';
 import {
+  fromCategoryListSnapshot,
   fromProductListSnapshot,
   fromProductSnapshot,
   toProductListSnapshot,
@@ -35,7 +39,23 @@ const LIST_CODEC: CacheCodec<FindManyActiveResult> = {
   encode: toProductListSnapshot,
   decode: fromProductListSnapshot,
   weigh: (page) => page.items.length,
+  // A made-up `categorySlug` matches nothing, and any number of them can be made up.
+  isWorthStoring: (page) => page.total > 0,
 };
+
+const CATEGORIES_CODEC: CacheCodec<CategoryView[]> = {
+  encode: (categories) => categories,
+  decode: fromCategoryListSnapshot,
+  weigh: (categories) => Math.max(1, categories.length),
+};
+
+const LAST_CACHED_PAGE = 5;
+
+// Redis is shared and never evicts, so what an anonymous reader can make it store has to be bounded:
+// free text and deep pages are answered from Postgres.
+function isCacheable({ page, q }: FindManyActiveCriteria): boolean {
+  return !q && page <= LAST_CACHED_PAGE;
+}
 
 /**
  * Postgres stays the source of truth: any cache failure — an unreachable Redis, a snapshot that no
@@ -60,6 +80,12 @@ export class CachingProductRepository implements ProductRepositoryPort {
   }
 
   async findManyActive(criteria: FindManyActiveCriteria): Promise<FindManyActiveResult> {
+    if (!isCacheable(criteria)) {
+      return this.swrCacheService.readThroughShared(productListReadKey(criteria), () =>
+        this.source.findManyActive(criteria),
+      );
+    }
+
     const version = await this.generations.current(CATALOG_CACHE_VERSION_KEY);
     if (version === null) {
       this.metrics.recordCacheOperation('catalog', 'error');
@@ -77,6 +103,21 @@ export class CachingProductRepository implements ProductRepositoryPort {
         label: 'catalog.product_list',
       },
     );
+  }
+
+  async findActiveCategories(): Promise<CategoryView[]> {
+    const read = () => this.source.findActiveCategories();
+    const version = await this.generations.current(CATALOG_CACHE_VERSION_KEY);
+    if (version === null) {
+      this.metrics.recordCacheOperation('catalog', 'error');
+      return this.swrCacheService.readThroughShared(CATEGORY_LIST_READ_KEY, read);
+    }
+
+    return this.swrCacheService.readThroughSwr(categoryListKey(version), read, {
+      policy: this.policy,
+      codec: CATEGORIES_CODEC,
+      label: 'catalog.category_list',
+    });
   }
 
   async findActiveByIdOrSlug(idOrSlug: string): Promise<Product | null> {

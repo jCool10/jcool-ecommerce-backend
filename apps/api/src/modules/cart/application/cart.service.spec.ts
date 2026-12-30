@@ -4,7 +4,6 @@ import { fakeMetricsPort } from '@jcool/testing/fake-metrics-port';
 import { CartItem } from '../domain/cart-item.entity';
 import type { CartRepositoryPort } from './ports/cart-repository.port';
 import type { CartSkuView } from './ports/catalog-query.port';
-import { MAX_CART_LINES } from '../cart.constants';
 import { CartService } from './cart.service';
 
 const SKU = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -104,12 +103,12 @@ describe('CartService.view', () => {
   });
 });
 
-function writable(opts: { cartId?: string | null; items?: CartItem[]; sku?: CartSkuView | null }) {
+function writable(opts: { cartId?: string | null; sku?: CartSkuView | null }) {
   const repo = {
     ensureCartId: vi.fn().mockResolvedValue('cart-1'),
     findCartId: vi.fn().mockResolvedValue(opts.cartId === undefined ? 'cart-1' : opts.cartId),
-    findItems: vi.fn().mockResolvedValue(opts.items ?? []),
-    addItem: vi.fn(),
+    findItems: vi.fn().mockResolvedValue([]),
+    addItem: vi.fn().mockResolvedValue(true),
     setItemQuantity: vi.fn().mockResolvedValue(true),
     removeItem: vi.fn(),
     clear: vi.fn(),
@@ -129,14 +128,12 @@ describe('CartService.addItem', () => {
     expect(repo.addItem).not.toHaveBeenCalled();
   });
 
-  it('refuses a new line past the cap but still accumulates onto an existing one', async () => {
-    const full = Array.from({ length: MAX_CART_LINES }, (_, i) => CartItem.of(`sku-${i}`, 1));
-    const { service, repo } = writable({ items: full });
+  it('answers a cart with no room for another line with 422', async () => {
+    const { service, repo } = writable({});
+    repo.addItem.mockResolvedValueOnce(false);
 
     await expect(service.addItem('u1', SKU, 1)).rejects.toBeInstanceOf(UnprocessableEntityException);
-    expect(repo.addItem).not.toHaveBeenCalled();
-
-    await expect(service.addItem('u1', 'sku-3', 1).then(() => 'ok')).resolves.toBe('ok');
+    await expect(service.addItem('u1', SKU, 1).then(() => 'ok')).resolves.toBe('ok');
   });
 });
 

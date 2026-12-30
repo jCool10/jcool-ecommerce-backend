@@ -338,9 +338,9 @@ It boots no Nest context at all — it needs only Postgres and the bucket, and i
 
 ### CORS, content sniffing and downloads are bucket configuration, not app code
 
-The app signs `Content-Type` on upload and stores only what the allowlist permits, so nothing else can be written _through_ it. What it does **not** control is anything the browser does directly against the bucket. Three settings belong on the bucket or the CDN in front of it, and the first one is not optional:
+The app signs `Content-Type` and `If-None-Match: *` on upload and stores only what the allowlist permits, so nothing else can be written _through_ it. What it does **not** control is anything the browser does directly against the bucket. Three settings belong on the bucket or the CDN in front of it, and the first one is not optional:
 
-- **CORS**, allowing `PUT` from the admin origin with `Content-Type` among the permitted request headers — that header is the whole of what the preflight has to clear, since the signature travels in the query string and no `Authorization` header is sent. Without it the design fails in exactly one environment: `curl` uploads fine, the browser's preflight is refused, and "the client writes straight to the bucket" is false in the only place it matters. Nothing in this repo provisions it — set it when the bucket is created.
+- **CORS**, allowing `PUT` from the admin origin with `Content-Type` and `If-None-Match` among the permitted request headers — those two are the whole of what the preflight has to clear, since the signature travels in the query string and no `Authorization` header is sent. Without them the design fails in exactly one environment: `curl` uploads fine, the browser's preflight is refused, and "the client writes straight to the bucket" is false in the only place it matters. Nothing in this repo provisions it — set it when the bucket is created, and add `If-None-Match` to an existing bucket's rule **before** deploying an api that signs it. That R2 enforces the signed `If-None-Match` as MinIO does in the tests has not been checked: on a real bucket, `PUT` twice to one upload URL and expect `412` from the second.
 - **`X-Content-Type-Options: nosniff`** — without it a browser may sniff past the stored `Content-Type`, and a file that was uploaded as an image but parses as markup can execute on the bucket's origin.
 - **`Content-Disposition: attachment`** (or a bucket domain isolated from the app's) — so a direct object URL downloads rather than renders in a context that shares an origin with anything.
 
@@ -2519,9 +2519,9 @@ The api's stock tables were retired at the cut-over and have since been dropped 
 
 ### Seed stock
 
-The pre-deploy command, `node dist/database/pre-deploy-cli.js`, migrates and then runs the seed best effort, in one process: Railway runs it without a shell, so an `&&` chain would never reach the seed. The seed lists every variant of the public catalog through the gateway (`CATALOG_PUBLIC_URL`, 100 per page), and gives each one with no level 1,000,000,000 on hand. A level that exists is never touched, so an operator's count wins. The deploy log has one line either way:
+The pre-deploy command, `node dist/database/pre-deploy-cli.js`, migrates and, only with `SEED_DEMO_STOCK=true` on the service, then runs the seed best effort, in one process: Railway runs it without a shell, so an `&&` chain would never reach the seed. The variable is off by default, because the seed invents stock nobody received; the deploy log then reads `stock seed off: SEED_DEMO_STOCK is not true`, and new variants stay out of stock until an admin sets a level. The seed lists every variant of the public catalog through the gateway (`CATALOG_PUBLIC_URL`, 100 per page), and gives each one with no level 1,000,000,000 on hand. A level that exists is never touched, so an operator's count wins. With the seed on, the deploy log has one line either way:
 
-- `stock seed listed=<n> inserted=<n> present=<n>`: done. `listed=0` on a catalog that has products is the list cache answering an empty page; run it again after `CATALOG_CACHE_TTL_SEC` + `CACHE_STALE_WINDOW_SEC`.
+- `stock seed listed=<n> inserted=<n> present=<n>`: done.
 - `stock seed skipped, nothing written: <why>`: a page did not answer or did not parse, so nothing was written at all. A large catalog can hit the gateway's throttle midway; the demo catalog is far below that.
 
 By hand, from inside the service (it has the variables):
@@ -2531,7 +2531,7 @@ By hand, from inside the service (it has the variables):
 node dist/database/seed-stock.js        # without --best-effort: exit 1 on a catalog it cannot list, or one that lists nothing
 ```
 
-A new variant gets no stock until the next seed: run it after adding products, or set the level through `PUT /admin/inventory/:variantId`.
+A new variant has no stock until someone gives it some: set the first level through `PUT /admin/inventory/:variantId`, or run the seed on a demo. After that, book what arrives or goes missing with `POST /admin/inventory/:variantId/adjust`. A `PUT` overwrites the level, so to correct one after a count send the `quantityOnHand` you read as `expectedOnHand`: a sale in between answers `409` instead of being undone.
 
 ### The stock gate
 

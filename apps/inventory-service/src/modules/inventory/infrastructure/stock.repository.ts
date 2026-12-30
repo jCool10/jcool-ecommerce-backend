@@ -389,12 +389,16 @@ export class StockRepository implements StockRepositoryPort {
     await tx.update(reservationOrders).set({ status }).where(eq(reservationOrders.orderId, orderId));
   }
 
-  async findLapsedHeaderIds({ limit }: { limit: number }): Promise<string[]> {
+  async findLapsedHeaderIds({ limit, excluding }: { limit: number; excluding: string[] }): Promise<string[]> {
     const rows = await this.db
       .select({ orderId: reservationOrders.orderId })
       .from(reservationOrders)
       .where(
-        and(eq(reservationOrders.status, ReservationOrderStatus.HELD), lt(reservationOrders.holdUntil, sql`now()`)),
+        and(
+          eq(reservationOrders.status, ReservationOrderStatus.HELD),
+          lt(reservationOrders.holdUntil, sql`now()`),
+          sql`${reservationOrders.orderId} <> ALL(${sql.param(excluding)}::bigint[])`,
+        ),
       )
       .orderBy(asc(reservationOrders.holdUntil))
       .limit(limit);

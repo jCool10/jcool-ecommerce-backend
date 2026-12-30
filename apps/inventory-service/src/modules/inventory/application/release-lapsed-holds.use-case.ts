@@ -15,7 +15,7 @@ export interface LapsedHoldSweepSummary {
   released: number;
   /** No longer a lapsed HELD header by the time it was locked, or locked by a command right now. */
   raced: number;
-  /** Threw; the next tick retries them. */
+  /** Threw; the next sweep retries them. */
   errors: number;
 }
 
@@ -26,7 +26,7 @@ export interface LapsedHoldSweepSummary {
  */
 @Injectable()
 export class ReleaseLapsedHoldsUseCase {
-  private readonly budgetMs: number;
+  private readonly txBudgetMs: number;
 
   constructor(
     @Inject(STOCK_REPOSITORY) private readonly stockRepo: StockRepositoryPort,
@@ -35,41 +35,59 @@ export class ReleaseLapsedHoldsUseCase {
     config: ConfigService,
     private readonly logger: PinoLogger,
   ) {
-    this.budgetMs = requireIntConfig(config, 'inventory.tryLockTimeoutMs', 1);
+    this.txBudgetMs = requireIntConfig(config, 'inventory.tryLockTimeoutMs', 1);
     logger.setContext(LOG_CONTEXT);
   }
 
-  async execute({ batchSize }: { batchSize: number }): Promise<LapsedHoldSweepSummary> {
-    const orderIds = await this.stockRepo.findLapsedHeaderIds({ limit: batchSize });
-    const summary: LapsedHoldSweepSummary = { scanned: orderIds.length, released: 0, raced: 0, errors: 0 };
+  /** Works through every lapsed hold, a batch at a time, starting no other order once `budgetMs` is spent. */
+  async execute({ batchSize, budgetMs }: { batchSize: number; budgetMs: number }): Promise<LapsedHoldSweepSummary> {
+    const stopAt = Date.now() + budgetMs;
+    const summary: LapsedHoldSweepSummary = { scanned: 0, released: 0, raced: 0, errors: 0 };
+    // Still HELD, so every later batch would start with them again.
+    const leftHeld: string[] = [];
 
-    for (const orderId of orderIds) {
-      try {
-        const released = await this.stockRepo.transaction(
-          async (tx) => {
-            if (!(await this.stockRepo.lockLapsedHeader(tx, orderId))) {
-              return null;
-            }
-            const { levels } = await this.stockRepo.releaseReservations(tx, orderId);
-            await this.stockRepo.setHeaderStatus(tx, orderId, ReservationOrderStatus.RELEASED);
-            return levels;
-          },
-          { deadline: Date.now() + this.budgetMs },
-        );
-        if (released) {
-          await this.gate.settle(released);
-          summary.released += 1;
-          this.metrics.recordTccBranch('inventory', 'lapse_release', 'applied');
-        } else {
-          summary.raced += 1;
+    for (;;) {
+      const orderIds = await this.stockRepo.findLapsedHeaderIds({ limit: batchSize, excluding: leftHeld });
+      for (const orderId of orderIds) {
+        if (Date.now() >= stopAt) {
+          return summary;
         }
-      } catch (error) {
-        summary.errors += 1;
-        this.metrics.recordTccBranch('inventory', 'lapse_release', 'error');
-        this.logger.warn({ orderId, err: toError(error) }, 'lapsed hold release failed for order');
+        summary.scanned += 1;
+        const outcome = await this.release(orderId);
+        summary[outcome] += 1;
+        if (outcome !== 'released') {
+          leftHeld.push(orderId);
+        }
+      }
+      if (orderIds.length < batchSize) {
+        return summary;
       }
     }
+  }
 
-    return summary;
+  private async release(orderId: string): Promise<'released' | 'raced' | 'errors'> {
+    try {
+      const levels = await this.stockRepo.transaction(
+        async (tx) => {
+          if (!(await this.stockRepo.lockLapsedHeader(tx, orderId))) {
+            return null;
+          }
+          const released = await this.stockRepo.releaseReservations(tx, orderId);
+          await this.stockRepo.setHeaderStatus(tx, orderId, ReservationOrderStatus.RELEASED);
+          return released.levels;
+        },
+        { deadline: Date.now() + this.txBudgetMs },
+      );
+      if (!levels) {
+        return 'raced';
+      }
+      await this.gate.settle(levels);
+      this.metrics.recordTccBranch('inventory', 'lapse_release', 'applied');
+      return 'released';
+    } catch (error) {
+      this.metrics.recordTccBranch('inventory', 'lapse_release', 'error');
+      this.logger.warn({ orderId, err: toError(error) }, 'lapsed hold release failed for order');
+      return 'errors';
+    }
   }
 }

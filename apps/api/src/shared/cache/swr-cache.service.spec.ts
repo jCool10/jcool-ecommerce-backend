@@ -10,7 +10,8 @@ import type { CacheService } from './cache.service';
 import { LocalCacheFactory } from './local-cache.factory';
 import { LocalCacheStore } from './local-cache.store';
 import type { SingleFlightLock } from './single-flight.lock';
-import { CacheRegionBusyError, SwrCacheService, type CacheRegion } from './swr-cache.service';
+import { CacheRegionBusyError } from './source-wait-limiter';
+import { SwrCacheService, type CacheRegion } from './swr-cache.service';
 import { makeEnvelope, type CacheEnvelope, type TtlPolicy } from './ttl-policy';
 
 // Short windows: the wait path polls for real, so a 500ms production budget would be 500ms of test.
@@ -409,6 +410,30 @@ describe('SwrCacheService', () => {
       finish('a');
       await expect(first).resolves.toBe('a');
       await expect(read('b', () => Promise.resolve('b'))).resolves.toBe('b');
+    });
+
+    it('keeps a reader that joined a slow lookup while there is room, and counts it as a miss', async () => {
+      region.maxWaiting = 2;
+      ctx.cache.read.mockResolvedValue({ status: 'miss' });
+      ctx.lock.acquire.mockResolvedValue({ status: 'acquired', token: 't' });
+      const rebuild = vi.fn(() => new Promise((resolve) => setTimeout(() => resolve('slow'), 130)));
+
+      await expect(Promise.all([read('a', rebuild), read('a', rebuild)])).resolves.toEqual(['slow', 'slow']);
+
+      expect(rebuild).toHaveBeenCalledTimes(1);
+      expect(opsOf(ctx.metrics, 'availability').filter((op) => op === 'miss')).toHaveLength(2);
+    });
+
+    it('fails every reader of a lookup that failed, and looks again for the next', async () => {
+      region.maxWaiting = 2;
+      ctx.cache.read.mockResolvedValue({ status: 'miss' });
+      ctx.lock.acquire.mockResolvedValue({ status: 'acquired', token: 't' });
+      const fails = () => Promise.reject(new Error('source down'));
+
+      const outcomes = await Promise.allSettled([read('a', fails), read('a', fails)]);
+
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
+      await expect(read('a', () => Promise.resolve('back'))).resolves.toBe('back');
     });
 
     it('still answers what is cached while its slots are taken', async () => {

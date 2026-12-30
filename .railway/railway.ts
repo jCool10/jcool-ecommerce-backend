@@ -320,7 +320,7 @@ export default defineRailway(() => {
     build: { builder: 'DOCKERFILE', dockerfilePath: 'apps/inventory-service/Dockerfile' },
     deploy: {
       numReplicas: 1,
-      // The seed only tops up variants with no row yet, and gives up quietly while the catalog is down.
+      // Migrates only. With SEED_DEMO_STOCK=true it also gives stock to variants that have no row yet.
       preDeployCommand: ['node dist/database/pre-deploy-cli.js'],
       healthcheckPath: '/health/ready',
       healthcheckTimeout: 60,

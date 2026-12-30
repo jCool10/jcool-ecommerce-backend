@@ -83,7 +83,7 @@ CLIs (the api's migrate, DLQ replay, search reindex and storage verify, and the 
 | user-service migrate | [`apps/user-service/src/database/migrate-cli.ts`](../apps/user-service/src/database/migrate-cli.ts) |
 | inventory-service migrate | [`apps/inventory-service/src/database/migrate-cli.ts`](../apps/inventory-service/src/database/migrate-cli.ts) |
 | inventory-service stock seed | [`apps/inventory-service/src/database/seed-stock.ts`](../apps/inventory-service/src/database/seed-stock.ts) |
-| inventory-service pre-deploy (migrate, then the seed best effort) | [`apps/inventory-service/src/database/pre-deploy-cli.ts`](../apps/inventory-service/src/database/pre-deploy-cli.ts) |
+| inventory-service pre-deploy (migrate, then the seed best effort with `SEED_DEMO_STOCK=true`) | [`apps/inventory-service/src/database/pre-deploy-cli.ts`](../apps/inventory-service/src/database/pre-deploy-cli.ts) |
 | payment-service migrate | [`apps/payment-service/src/database/migrate-cli.ts`](../apps/payment-service/src/database/migrate-cli.ts) |
 | order-service migrate | [`apps/order-service/src/database/migrate-cli.ts`](../apps/order-service/src/database/migrate-cli.ts) |
 

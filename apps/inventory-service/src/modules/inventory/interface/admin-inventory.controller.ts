@@ -42,14 +42,16 @@ export class AdminInventoryController {
   @Put(':variantId')
   @ApiParam({ name: 'variantId', example: '137465797020397179' })
   @ApiOkResponse({ type: StockLevelResponseDto })
-  @ApiConflictResponse({ description: 'The new level is below the quantity currently reserved' })
+  @ApiConflictResponse({
+    description: 'The new level is below the quantity currently reserved, or the level is not `expectedOnHand`',
+  })
   async setOnHand(
     @Param('variantId', ParseSnowflakeIdPipe) variantId: string,
     @Body() dto: SetStockDto,
   ): Promise<StockLevelResponseDto> {
     return StockLevelResponseDto.fromView(
       variantId,
-      await this.stockAdminService.setOnHand(variantId, dto.quantityOnHand),
+      await this.stockAdminService.setOnHand(variantId, dto.quantityOnHand, dto.expectedOnHand),
     );
   }
 

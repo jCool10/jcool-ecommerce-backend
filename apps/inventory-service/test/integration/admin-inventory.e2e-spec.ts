@@ -34,6 +34,9 @@ describe('Admin inventory (integration, real Postgres)', () => {
   const setStock = (variantId: string, quantityOnHand: number): request.Test =>
     request(server()).put(`/admin/inventory/${variantId}`).set(authHeader(adminToken)).send({ quantityOnHand });
 
+  const replaceStock = (variantId: string, body: { quantityOnHand: number; expectedOnHand: unknown }): request.Test =>
+    request(server()).put(`/admin/inventory/${variantId}`).set(authHeader(adminToken)).send(body);
+
   const adjustStock = (variantId: string, delta: number): request.Test =>
     request(server()).post(`/admin/inventory/${variantId}/adjust`).set(authHeader(adminToken)).send({ delta });
 
@@ -74,6 +77,41 @@ describe('Admin inventory (integration, real Postgres)', () => {
       await setStock(variantId, 3).expect(409);
 
       expect(await readStock(app, variantId)).toMatchObject({ quantityOnHand: 10, quantityReserved: 4 });
+    });
+
+    it('leaves a level alone when a sale moved it after the admin read it', async () => {
+      const variantId = testId();
+      const orderId = testId();
+      await seedStock(app, variantId, 10);
+      await internalPost(app, reservationRoutes.try(orderId))
+        .send({ lines: [{ variantId, quantity: 4 }], holdUntil: new Date(Date.now() + 3_600_000).toISOString() })
+        .expect(201);
+      const { quantityOnHand: seen } = (await getStock(variantId).expect(200)).body as { quantityOnHand: number };
+      await internalPost(app, reservationRoutes.command(orderId, 'commit')).expect(200);
+
+      await replaceStock(variantId, { quantityOnHand: seen + 5, expectedOnHand: seen }).expect(409);
+      expect(await readStock(app, variantId)).toMatchObject({ quantityOnHand: 6, quantityReserved: 0 });
+
+      await replaceStock(variantId, { quantityOnHand: 11, expectedOnHand: 6 }).expect(200);
+      expect(await readStock(app, variantId)).toMatchObject({ quantityOnHand: 11 });
+    });
+
+    it('creates no level for a SKU expected to have one', async () => {
+      const variantId = testId();
+
+      await replaceStock(variantId, { quantityOnHand: 5, expectedOnHand: 0 }).expect(409);
+
+      expect(await readStock(app, variantId)).toBeUndefined();
+    });
+
+    it('rejects an expected level that is null or not a whole number with 400', async () => {
+      const variantId = testId();
+      await seedStock(app, variantId, 5);
+
+      for (const expectedOnHand of [null, -1, 1.5, 2 ** 31]) {
+        await replaceStock(variantId, { quantityOnHand: 9, expectedOnHand }).expect(400);
+      }
+      expect(await readStock(app, variantId)).toMatchObject({ quantityOnHand: 5 });
     });
 
     it('rejects a negative, fractional or over-specified level with 400', async () => {

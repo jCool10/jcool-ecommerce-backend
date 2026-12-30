@@ -3,20 +3,20 @@ import { PinoLogger } from 'nestjs-pino';
 import { MediaAssetUnavailableError } from '@modules/media/application/public/media-facade.port';
 import { Slug } from '../../../domain/catalog/slug.vo';
 import type { AdminProduct, Category, Price, ProductImage, Sku } from '../../../domain/catalog/entities';
+import { SALE_CURRENCY } from '../../../domain/catalog/sale-currency';
 import {
+  type AdminProductPage,
   type AttachImageData,
   CATALOG_ADMIN_REPOSITORY,
   type CatalogAdminRepositoryPort,
   type CreateCategoryData,
   type CreateProductData,
   type CreateSkuData,
-  type SetPriceData,
+  type ListAdminProductsCriteria,
   type UpdateCategoryData,
   type UpdateProductData,
   type UpdateSkuData,
 } from '../ports';
-
-const DEFAULT_CURRENCY = 'VND';
 
 const LOG_CONTEXT = 'CatalogAdminService';
 
@@ -60,12 +60,20 @@ export class CatalogAdminService {
       throw new NotFoundException(`Category not found: ${id}`);
     }
     this.logger.info({ categoryId: id }, 'category archived');
-    // The archive's row lock serializes against the product writes that name this category (a
-    // create, and a categoryId move), so none of those can commit behind the count. A status-only
-    // PATCH names no category and takes no lock, so a product can still be activated under an
-    // archived category; the public read's `categories.archived_at IS NULL` filter is what keeps
-    // that product out of the results.
     return category;
+  }
+
+  async unarchiveCategory(id: string): Promise<Category> {
+    const restored = await this.catalogAdminRepo.unarchiveCategory(id);
+    if (!restored) {
+      throw new NotFoundException(`Category not found: ${id}`);
+    }
+    this.logger.info({ categoryId: id }, 'category unarchived');
+    return restored;
+  }
+
+  listProducts(criteria: ListAdminProductsCriteria): Promise<AdminProductPage> {
+    return this.catalogAdminRepo.listProducts(criteria);
   }
 
   async createProduct(data: CreateProductData): Promise<AdminProduct> {
@@ -122,6 +130,15 @@ export class CatalogAdminService {
     return archived;
   }
 
+  async unarchiveSku(id: string): Promise<Sku> {
+    const restored = await this.catalogAdminRepo.unarchiveSku(id);
+    if (!restored) {
+      throw new NotFoundException(`SKU not found: ${id}`);
+    }
+    this.logger.info({ skuId: id, productId: restored.productId }, 'sku unarchived');
+    return restored;
+  }
+
   /**
    * Images are not in the search document, so none of these changes it: a search hit renders from
    * the document's own fields, and adding an image to one would make every attach a reindex.
@@ -166,13 +183,12 @@ export class CatalogAdminService {
     return reordered;
   }
 
-  async setPrice(skuId: string, data: { amountMinor: number; currency?: string }): Promise<Price> {
+  async setPrice(skuId: string, { amountMinor }: { amountMinor: number }): Promise<Price> {
     const sku = await this.catalogAdminRepo.findSkuById(skuId);
     if (!sku) {
       throw new NotFoundException(`SKU not found: ${skuId}`);
     }
-    const payload: SetPriceData = { currency: data.currency ?? DEFAULT_CURRENCY, amountMinor: data.amountMinor };
-    const price = await this.catalogAdminRepo.setPrice(skuId, payload);
+    const price = await this.catalogAdminRepo.setPrice(skuId, { currency: SALE_CURRENCY, amountMinor });
     this.logger.info({ skuId, amountMinor: price.amountMinor, currency: price.currency }, 'price set');
     return price;
   }
@@ -184,8 +200,7 @@ export class CatalogAdminService {
   }
 
   // A cheap pre-check that answers 404 before any write is attempted; the adapter re-checks the
-  // category under a row lock, which is what holds the rule against a concurrent archive. Neither
-  // runs for a status-only PATCH, which names no category.
+  // category under a row lock, which is what holds the rule against a concurrent archive.
   private async assertCategoryUsable(categoryId: string): Promise<void> {
     const category = await this.catalogAdminRepo.findCategoryById(categoryId);
     if (!category || category.archivedAt !== null) {

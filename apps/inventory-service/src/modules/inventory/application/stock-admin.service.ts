@@ -29,8 +29,8 @@ export class StockAdminService {
     return level;
   }
 
-  async setOnHand(variantId: string, quantity: number): Promise<StockView> {
-    const level = await this.stockAdmin.setOnHand(variantId, quantity);
+  async setOnHand(variantId: string, quantity: number, expectedOnHand?: number): Promise<StockView> {
+    const level = await this.stockAdmin.setOnHand(variantId, quantity, expectedOnHand);
     this.logger.info({ variantId, quantityOnHand: quantity }, 'stock level set by admin');
     await this.gate.refresh([variantId]);
     return level;

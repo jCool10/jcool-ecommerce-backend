@@ -57,7 +57,11 @@ export class LapsedHoldSweepScheduler implements OnModuleInit, OnModuleDestroy {
     try {
       await runInJobContext(this.cls, INTERVAL_NAME, () =>
         withSpan('inventory.lapsed_hold_sweep', async () => {
-          const summary = await this.releaseLapsedHolds.execute({ batchSize: this.batchSize });
+          const summary = await this.releaseLapsedHolds.execute({
+            batchSize: this.batchSize,
+            // Half the period, so a backlog never runs into the next tick or keeps a connection all the time.
+            budgetMs: this.intervalMs / 2,
+          });
           if (summary.scanned > 0) {
             this.logger.info({ ...summary }, 'lapsed hold sweep completed');
           }

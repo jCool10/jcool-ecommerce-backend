@@ -19,8 +19,11 @@ export interface StockAdminPort {
    * Absolute on-hand, creating the row when the SKU has none. An upsert because a variant created
    * through the admin catalog API has no `stock_levels` row at all — only the seeders write one — so
    * an UPDATE would match zero rows and answer 200 having done nothing.
+   *
+   * With `expectedOnHand` it only replaces a level that still reads that, and conflicts on any other
+   * or on none.
    */
-  setOnHand(variantId: string, quantity: number): Promise<StockView>;
+  setOnHand(variantId: string, quantity: number, expectedOnHand?: number): Promise<StockView>;
 
   /** Relative change, applied in one statement. Null when the SKU has no stock row. */
   adjust(variantId: string, delta: number): Promise<StockView | null>;

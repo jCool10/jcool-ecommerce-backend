@@ -1,5 +1,5 @@
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, asc, count, eq, inArray, max, ne, sql, type SQL } from 'drizzle-orm';
+import { ConflictException, Inject, Injectable } from '@nestjs/common';
+import { and, asc, count, desc, eq, inArray, lt, max, ne, sql, type SQL } from 'drizzle-orm';
 import { DRIZZLE, type DrizzleDB, type DrizzleTx } from '@shared/infrastructure/database';
 import { ID_GENERATOR, type IdGeneratorPort, mintOne } from '@shared/identity/id-generator.port';
 import { OUTBOX_WRITER, type OutboxWriterPort } from '@jcool/messaging/outbox-port';
@@ -9,17 +9,20 @@ import { categories, prices, productImages, productVariants, products } from './
 import type { AdminProduct, Category, Price, ProductImage, Sku } from '../../domain/catalog/entities';
 import { toCategoryRenamedRecord, toProductChangedRecord } from '../../application/catalog/catalog-outbox.mapper';
 import type {
+  AdminProductPage,
   ArchiveCategoryResult,
   AttachImageData,
   CatalogAdminRepositoryPort,
   CreateCategoryData,
   CreateProductData,
   CreateSkuData,
+  ListAdminProductsCriteria,
   SetPriceData,
   UpdateCategoryData,
   UpdateProductData,
   UpdateSkuData,
 } from '../../application/catalog/ports';
+import { assertNoCycle, lockCategory, lockCategoryTree, lockLiveCategory } from './category-tree';
 
 // Catch the unique-constraint hit (the only race-safe check) rather than pre-SELECT;
 // drizzle wraps the driver error, so the pg `code` lives down the `.cause` chain.
@@ -71,15 +74,17 @@ export class DrizzleCatalogAdminRepository implements CatalogAdminRepositoryPort
 
   async createCategory(data: CreateCategoryData): Promise<Category> {
     const id = await this.mintId();
-    const [row] = await this.guardUnique(
-      () =>
-        this.db
-          .insert(categories)
-          .values({ id, name: data.name, slug: data.slug, parentId: data.parentId ?? null })
-          .returning(),
-      'Category slug already exists',
-    );
-    return toCategory(row);
+    const parentId = data.parentId ?? null;
+    return this.db.transaction(async (tx) => {
+      if (parentId !== null) {
+        await lockLiveCategory(tx, parentId);
+      }
+      const [row] = await this.guardUnique(
+        () => tx.insert(categories).values({ id, name: data.name, slug: data.slug, parentId }).returning(),
+        'Category slug already exists',
+      );
+      return toCategory(row);
+    });
   }
 
   async updateCategory(id: string, data: UpdateCategoryData): Promise<Category | null> {
@@ -90,7 +95,11 @@ export class DrizzleCatalogAdminRepository implements CatalogAdminRepositoryPort
     if (Object.keys(patch).length === 0) {
       return this.findCategoryById(id);
     }
+    const movedUnder = patch.parentId ?? null;
     return this.db.transaction(async (tx) => {
+      if (movedUnder !== null) {
+        await lockCategoryTree(tx);
+      }
       const [before] = await tx
         .select({ name: categories.name, slug: categories.slug })
         .from(categories)
@@ -98,6 +107,10 @@ export class DrizzleCatalogAdminRepository implements CatalogAdminRepositoryPort
         .for('update');
       if (!before) {
         return null;
+      }
+      if (movedUnder !== null) {
+        await lockLiveCategory(tx, movedUnder);
+        await assertNoCycle(tx, id, movedUnder);
       }
       const [row] = await this.guardUnique(
         () => tx.update(categories).set(patch).where(eq(categories.id, id)).returning(),
@@ -141,17 +154,33 @@ export class DrizzleCatalogAdminRepository implements CatalogAdminRepositoryPort
     });
   }
 
-  // FOR SHARE rather than a plain read: it conflicts with the archive's FOR UPDATE, so of two
-  // concurrent writers one always sees the other's committed state.
-  private async lockLiveCategory(tx: DrizzleTx, categoryId: string): Promise<void> {
-    const [row] = await tx
-      .select({ archivedAt: categories.archivedAt })
-      .from(categories)
-      .where(eq(categories.id, categoryId))
-      .for('share');
-    if (!row || row.archivedAt !== null) {
-      throw new NotFoundException(`Category not found: ${categoryId}`);
+  async unarchiveCategory(id: string): Promise<Category | null> {
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx.update(categories).set({ archivedAt: null }).where(eq(categories.id, id)).returning();
+      if (!row) {
+        return null;
+      }
+      // Search dropped any product that was still ACTIVE under it; the rename fan-out rewrites them all.
+      await this.outboxWriter.append(tx, toCategoryRenamedRecord(id));
+      return toCategory(row);
+    });
+  }
+
+  // Locks the category before the product, as every other write here does. The caller must still
+  // match the returned id in its own update, since a move can commit between the two.
+  private async lockCategoryToActivate(tx: DrizzleTx, productId: string): Promise<string | null> {
+    const [product] = await tx
+      .select({ categoryId: products.categoryId })
+      .from(products)
+      .where(eq(products.id, productId));
+    if (!product) {
+      return null;
     }
+    const category = await lockCategory(tx, product.categoryId);
+    if (!category || category.archivedAt !== null) {
+      throw new ConflictException('The category of this product is archived; unarchive it or move the product first');
+    }
+    return product.categoryId;
   }
 
   // Called before the SKU or price row is touched: a catalog write then locks at most one product,
@@ -181,6 +210,35 @@ export class DrizzleCatalogAdminRepository implements CatalogAdminRepositoryPort
     return row.id;
   }
 
+  // Ids are minted in time order, so walking them down is newest first and needs no second sort key.
+  async listProducts({ status, cursor, pageSize }: ListAdminProductsCriteria): Promise<AdminProductPage> {
+    const rows = await this.db
+      .select()
+      .from(products)
+      .where(and(status ? eq(products.status, status) : undefined, cursor ? lt(products.id, cursor) : undefined))
+      .orderBy(desc(products.id))
+      .limit(pageSize + 1);
+    const page = rows.slice(0, pageSize);
+    const skus = await this.findSkusByProduct(page.map((row) => row.id));
+    return {
+      items: page.map((row) => ({ ...toProduct(row), skus: skus.get(row.id) ?? [] })),
+      nextCursor: rows.length > pageSize ? page[page.length - 1].id : null,
+    };
+  }
+
+  private async findSkusByProduct(productIds: string[]): Promise<Map<string, Sku[]>> {
+    const byProduct = new Map<string, Sku[]>(productIds.map((id) => [id, []]));
+    if (productIds.length > 0) {
+      const rows = await this.db
+        .select()
+        .from(productVariants)
+        .where(inArray(productVariants.productId, productIds))
+        .orderBy(asc(productVariants.id));
+      for (const row of rows) byProduct.get(row.productId)?.push(toSku(row));
+    }
+    return byProduct;
+  }
+
   async findProductById(id: string): Promise<AdminProduct | null> {
     const [row] = await this.db.select().from(products).where(eq(products.id, id)).limit(1);
     return row ? toProduct(row) : null;
@@ -189,7 +247,7 @@ export class DrizzleCatalogAdminRepository implements CatalogAdminRepositoryPort
   async createProduct(data: CreateProductData): Promise<AdminProduct> {
     const id = await this.mintId();
     return this.db.transaction(async (tx) => {
-      await this.lockLiveCategory(tx, data.categoryId);
+      await lockLiveCategory(tx, data.categoryId);
       const [row] = await this.guardUnique(
         () =>
           tx
@@ -222,19 +280,28 @@ export class DrizzleCatalogAdminRepository implements CatalogAdminRepositoryPort
     }
     const movedTo = patch.categoryId;
     return this.db.transaction(async (tx) => {
+      let activatedUnder: string | null = null;
       if (movedTo !== undefined) {
-        await this.lockLiveCategory(tx, movedTo);
+        await lockLiveCategory(tx, movedTo);
+      } else if (patch.status === 'ACTIVE') {
+        activatedUnder = await this.lockCategoryToActivate(tx, id);
+        if (activatedUnder === null) {
+          return null;
+        }
       }
       const [row] = await this.guardUnique(
         () =>
           tx
             .update(products)
             .set({ ...patch, searchVersion: sql`${products.searchVersion} + 1` })
-            .where(eq(products.id, id))
+            .where(and(eq(products.id, id), activatedUnder ? eq(products.categoryId, activatedUnder) : undefined))
             .returning(),
         'Product slug already exists',
       );
       if (!row) {
+        if (activatedUnder !== null) {
+          throw new ConflictException('The product moved to another category meanwhile; send the request again');
+        }
         return null;
       }
       await this.outboxWriter.append(tx, toProductChangedRecord(row.id));
@@ -293,16 +360,20 @@ export class DrizzleCatalogAdminRepository implements CatalogAdminRepositoryPort
     });
   }
 
-  async archiveSku(id: string): Promise<Sku | null> {
+  archiveSku(id: string): Promise<Sku | null> {
+    return this.setSkuArchivedAt(id, sql`coalesce(${productVariants.archivedAt}, now())`);
+  }
+
+  unarchiveSku(id: string): Promise<Sku | null> {
+    return this.setSkuArchivedAt(id, null);
+  }
+
+  private setSkuArchivedAt(id: string, archivedAt: SQL | null): Promise<Sku | null> {
     return this.db.transaction(async (tx) => {
       if (!(await this.markSkuProductChanged(tx, id))) {
         return null;
       }
-      const [row] = await tx
-        .update(productVariants)
-        .set({ archivedAt: sql`coalesce(${productVariants.archivedAt}, now())` })
-        .where(eq(productVariants.id, id))
-        .returning();
+      const [row] = await tx.update(productVariants).set({ archivedAt }).where(eq(productVariants.id, id)).returning();
       return toSku(row);
     });
   }

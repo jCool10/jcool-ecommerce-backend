@@ -8,19 +8,21 @@ const MUTATIONS = [
   'createCategory',
   'updateCategory',
   'archiveCategoryIfEmpty',
+  'unarchiveCategory',
   'createProduct',
   'updateProduct',
   'archiveProduct',
   'createSku',
   'updateSku',
   'archiveSku',
+  'unarchiveSku',
   'attachImage',
   'detachImage',
   'reorderImages',
   'setPrice',
 ] as const;
 
-const PASSTHROUGH_READS = ['findCategoryById', 'findProductById', 'findSkuById', 'listImages'] as const;
+const PASSTHROUGH_READS = ['findCategoryById', 'listProducts', 'findProductById', 'findSkuById', 'listImages'] as const;
 
 type AsyncMock = Mock<(...args: unknown[]) => Promise<unknown>>;
 type AnyMethod = (...args: unknown[]) => Promise<unknown>;

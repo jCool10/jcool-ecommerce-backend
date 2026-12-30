@@ -18,6 +18,7 @@ import { ProductSearchSyncService } from './application/catalog/services/product
 import {
   GetProductAvailabilityUseCase,
   GetProductDetailUseCase,
+  ListCategoriesUseCase,
   ListProductsUseCase,
   SearchProductsUseCase,
 } from './application/catalog/use-cases';
@@ -41,6 +42,7 @@ import {
 } from './infrastructure/catalog';
 import { AdminCatalogController } from './interface/catalog/admin-catalog.controller';
 import { CatalogController } from './interface/catalog/catalog.controller';
+import { CategoryController } from './interface/catalog/category.controller';
 import { SkuViewsInternalController } from './interface/catalog/internal/sku-views.internal.controller';
 import { CategoryRenamedHandler } from './interface/catalog/queue/category-renamed.handler';
 import { ProductChangedHandler } from './interface/catalog/queue/product-changed.handler';
@@ -49,9 +51,10 @@ import { ProductChangedHandler } from './interface/catalog/queue/product-changed
 @Module({
   // MediaModule for `MEDIA_FACADE` only — image bytes and their lifecycle stay entirely over there.
   imports: [CacheModule, MediaModule, ResilienceModule],
-  controllers: [CatalogController, AdminCatalogController, SkuViewsInternalController],
+  controllers: [CatalogController, CategoryController, AdminCatalogController, SkuViewsInternalController],
   providers: [
     ListProductsUseCase,
+    ListCategoriesUseCase,
     GetProductDetailUseCase,
     GetProductAvailabilityUseCase,
     SearchProductsUseCase,

@@ -2,7 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import type { Pool } from 'pg';
 import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { MAX_LINE_QUANTITY } from '../../src/modules/cart/cart.constants';
+import { MAX_CART_LINES, MAX_LINE_QUANTITY } from '../../src/modules/cart/cart.constants';
 import { authHeader } from '../setup/bearer.helper';
 import { createTestProduct, repriceSku } from '../setup/fixtures/catalog.fixture';
 import { newPrincipalToken } from '../setup/fixtures/principal.fixture';
@@ -100,6 +100,30 @@ describe('Cart (integration, real Postgres + Redis)', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.items).toEqual([expect.objectContaining({ skuId: variantId, quantity: MAX_LINE_QUANTITY })]);
+    });
+
+    it('holds the line cap when different SKUs are added at once', async () => {
+      const token = await newPrincipalToken(app);
+      const add = (skuId: string) =>
+        request(server()).post('/cart/items').set(authHeader(token)).send({ skuId, quantity: 1 });
+      const first = await createTestProduct(app);
+      await add(first.variantId).expect(200);
+      await pool.query(
+        `insert into cart_items (id, cart_id, sku_id, quantity)
+         select unnest($1::bigint[]), (select id from carts), unnest($2::bigint[]), 1`,
+        [
+          Array.from({ length: MAX_CART_LINES - 2 }, () => testId()),
+          Array.from({ length: MAX_CART_LINES - 2 }, () => testId()),
+        ],
+      );
+      const rivals = await Promise.all(Array.from({ length: 8 }, () => createTestProduct(app)));
+
+      const statuses = await Promise.all(rivals.map(async ({ variantId }) => (await add(variantId)).status));
+
+      expect(statuses.sort()).toEqual([200, ...Array<number>(7).fill(422)]);
+      const { rows } = await pool.query('select count(*)::int as n from cart_items');
+      expect(rows[0].n).toBe(MAX_CART_LINES);
+      await add(first.variantId).expect(200);
     });
 
     it('rejects a zero, negative or over-cap quantity with 400', async () => {

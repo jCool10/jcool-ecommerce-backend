@@ -8,6 +8,7 @@ import { CacheService } from './cache.service';
 import { LocalCacheFactory } from './local-cache.factory';
 import type { LocalCacheStore } from './local-cache.store';
 import { SingleFlightLock } from './single-flight.lock';
+import { SourceWaitLimiter } from './source-wait-limiter';
 import { computeHardTtlMs, isEnvelope, isFresh, makeEnvelope, type CacheEnvelope, type TtlPolicy } from './ttl-policy';
 
 const POLL_INTERVAL_MS = 25;
@@ -26,22 +27,19 @@ export interface CacheCodec<T> {
   decode(raw: unknown): T;
   /** How many entries of the local cache's limit this value takes up. 1 when left out. */
   weigh?(value: NonNullable<T>): number;
+  /** False answers the value without storing it. Always stored when left out. */
+  isWorthStoring?(value: NonNullable<T>): boolean;
 }
 
 /** One cache's metric label and its share of this process's memory. */
 export interface CacheRegion {
   name: CacheName;
   local: LocalCacheStore<CacheEnvelope<unknown>>;
-  /** Most lookups that may wait on the source at once in this process; no limit when left out. */
+  /**
+   * Most keys this process may be looking up at the source at once, and most readers it lets wait on
+   * a slow one; no limit when left out. A lookup past it fails with `CacheRegionBusyError`.
+   */
   maxWaiting?: number;
-}
-
-/** A lookup the cache could not answer, refused because `maxWaiting` others are waiting already. */
-export class CacheRegionBusyError extends Error {
-  constructor(region: CacheName) {
-    super(`too many ${region} lookups are waiting on their source`);
-    this.name = 'CacheRegionBusyError';
-  }
 }
 
 export interface SwrReadOptions<T> {
@@ -79,7 +77,7 @@ export class SwrCacheService {
   readonly defaultPolicy: TtlPolicy;
   private readonly shouldLog = createLogSampler(LOG_SAMPLE_WINDOW_MS);
   private readonly localReads = new Map<string, Promise<unknown>>();
-  private readonly waiting = new Map<CacheName, number>();
+  private readonly waitLimiter = new SourceWaitLimiter();
   private readonly catalog: CacheRegion;
 
   constructor(
@@ -124,8 +122,10 @@ export class SwrCacheService {
     if (read.status === 'error') {
       // Redis is unreachable, so the lock would be too: skip the single-flight dance entirely.
       this.metrics.recordCacheOperation(region.name, 'error_fallthrough');
-      if (this.isBusy(region)) throw new CacheRegionBusyError(region.name);
-      return this.countWaiting(region, () => this.readThroughShared(key, rebuild));
+      const readThrough = () => this.readThroughShared(key, rebuild);
+      return region.maxWaiting === undefined
+        ? readThrough()
+        : this.waitLimiter.run(region.name, region.maxWaiting, key, readThrough);
     }
 
     const envelope = read.status === 'hit' ? this.toEnvelope<T>(key, read.value, resolved) : null;
@@ -139,23 +139,18 @@ export class SwrCacheService {
       return envelope.data;
     }
 
-    if (this.isBusy(region)) {
-      this.metrics.recordCacheOperation(region.name, 'miss');
-      throw new CacheRegionBusyError(region.name);
+    if (region.maxWaiting === undefined) {
+      return this.rebuildSingleFlight(key, rebuild, resolved);
     }
-    return this.countWaiting(region, () => this.rebuildSingleFlight(key, rebuild, resolved));
-  }
-
-  private isBusy({ name, maxWaiting }: CacheRegion): boolean {
-    return maxWaiting !== undefined && (this.waiting.get(name) ?? 0) >= maxWaiting;
-  }
-
-  private async countWaiting<T>({ name }: CacheRegion, read: () => Promise<T>): Promise<T> {
-    this.waiting.set(name, (this.waiting.get(name) ?? 0) + 1);
+    let ran = false;
     try {
-      return await read();
+      return await this.waitLimiter.run(region.name, region.maxWaiting, key, () => {
+        ran = true;
+        return this.rebuildSingleFlight(key, rebuild, resolved);
+      });
     } finally {
-      this.waiting.set(name, (this.waiting.get(name) ?? 0) - 1);
+      // The lookup that runs counts itself; one that joined it or was refused is a miss all the same.
+      if (!ran) this.metrics.recordCacheOperation(region.name, 'miss');
     }
   }
 
@@ -287,7 +282,7 @@ export class SwrCacheService {
       // An absent value is never stored. Negative caching is a per-domain call — a flood of unknown
       // ids would otherwise fill the keyspace with tombstones that evict live entries — so callers
       // that want it cache their own sentinel instead.
-      if (data == null) {
+      if (data == null || options.codec?.isWorthStoring?.(data) === false) {
         return data;
       }
 

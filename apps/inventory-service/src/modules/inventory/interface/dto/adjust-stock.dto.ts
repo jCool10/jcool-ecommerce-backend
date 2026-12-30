@@ -3,8 +3,9 @@ import { IsInt, Max, Min, NotEquals } from 'class-validator';
 import { MAX_STOCK_ON_HAND } from '../../domain/stock-limits';
 
 /**
- * Not idempotent by nature, which is exactly why it is a POST and `PUT` carries the absolute value:
- * a client that cannot tell whether its request landed should re-read and set, not re-add.
+ * The everyday way to change stock: it adds to whatever sales have left, where a `PUT` overwrites it.
+ * Not idempotent, which is why it is a POST: a client that cannot tell whether its request landed should
+ * re-read the level first, and correct it with a `PUT` that carries `expectedOnHand`.
  */
 export class AdjustStockDto {
   @ApiProperty({

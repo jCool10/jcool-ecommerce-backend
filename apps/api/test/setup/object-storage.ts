@@ -1,6 +1,7 @@
 import {
   CreateBucketCommand,
   DeleteObjectsCommand,
+  GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
@@ -22,6 +23,7 @@ export interface StartedObjectStorage {
   secretAccessKey: string;
   listKeys(prefix?: string): Promise<string[]>;
   exists(key: string): Promise<boolean>;
+  read(key: string): Promise<string>;
   /** Writes directly, bypassing the presigned URL, to arrange state a test needs. */
   put(key: string, body: string | Uint8Array, contentType: string): Promise<void>;
   /** One spec's bucket contents must not become another's orphans. */
@@ -74,6 +76,10 @@ export async function startObjectStorage(): Promise<StartedObjectStorage> {
         if (typeof error === 'object' && error !== null && 'name' in error && error.name === 'NotFound') return false;
         throw error;
       }
+    },
+    async read(key: string): Promise<string> {
+      const { Body } = await client.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
+      return (await Body?.transformToString()) ?? '';
     },
     async put(key: string, body: string | Uint8Array, contentType: string): Promise<void> {
       await client.send(new PutObjectCommand({ Bucket: BUCKET, Key: key, Body: body, ContentType: contentType }));

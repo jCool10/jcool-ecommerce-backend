@@ -182,6 +182,42 @@ describe('CachingStockAvailabilityAdapter', () => {
     await expect(ctx.adapter.levelsOf(['99'])).resolves.toMatchObject({ levels: new Map([['99', 'IN_STOCK']]) });
   });
 
+  it('answers a crowd on one product from a single call, however far past the limit', async () => {
+    ctx.fetchLevels.mockImplementation(async (ids) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return new Map(ids.map((id) => [id, 'IN_STOCK' as const]));
+    });
+
+    const crowd = Array.from({ length: 48 }, () => ctx.adapter.levelsOf(['1']));
+    await vi.advanceTimersByTimeAsync(20);
+    const levels = (await Promise.all(crowd)).map((reading) => reading.levels.get('1'));
+
+    expect(levels).toEqual(Array(48).fill('IN_STOCK'));
+    expect(ctx.fetchLevels).toHaveBeenCalledTimes(1);
+  });
+
+  it('still asks about another product while a crowd waits on one', async () => {
+    ctx.fetchLevels.mockImplementation((ids) =>
+      ids[0] === '1' ? new Promise(() => {}) : Promise.resolve(new Map(ids.map((id) => [id, 'IN_STOCK' as const]))),
+    );
+    for (let i = 0; i < MAX_IN_FLIGHT; i += 1) void ctx.adapter.levelsOf(['1']);
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(ctx.adapter.levelsOf(['2'])).resolves.toMatchObject({ levels: new Map([['2', 'IN_STOCK']]) });
+  });
+
+  it('gives half the request slots back when a crowd waits on a product that does not answer', async () => {
+    ctx.fetchLevels.mockReturnValue(new Promise(() => {}));
+    const answered: (string | undefined)[] = [];
+    for (let i = 0; i < MAX_IN_FLIGHT; i += 1) {
+      void ctx.adapter.levelsOf(['1']).then(({ levels }) => answered.push(levels.get('1')));
+    }
+
+    await vi.advanceTimersByTimeAsync(TIMEOUT_MS / 2);
+
+    expect(answered).toEqual(Array(MAX_IN_FLIGHT / 2).fill('UNKNOWN'));
+  });
+
   it('counts under its own cache name', async () => {
     await ctx.adapter.levelsOf(['1']);
     await ctx.adapter.levelsOf(['1']);

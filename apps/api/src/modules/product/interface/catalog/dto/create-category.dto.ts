@@ -21,8 +21,13 @@ export class CreateCategoryDto {
   @Matches(SLUG_PATTERN, { message: SLUG_MESSAGE })
   slug!: string;
 
-  @ApiPropertyOptional({ example: '137465797020397179', description: 'Parent category id for nesting' })
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: '137465797020397179',
+    description: 'Parent category id, which must exist and not be archived; null for the top level',
+  })
   @IsOptional()
   @IsSnowflakeId()
-  parentId?: string;
+  parentId?: string | null;
 }

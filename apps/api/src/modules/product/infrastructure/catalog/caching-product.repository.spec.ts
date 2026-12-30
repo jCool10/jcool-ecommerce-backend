@@ -59,6 +59,7 @@ function build() {
   const source = {
     findManyActive: vi.fn(),
     findActiveByIdOrSlug: vi.fn(),
+    findActiveCategories: vi.fn(),
     findSkuView: vi.fn(),
     findManySkuViews: vi.fn(),
   };
@@ -195,14 +196,53 @@ describe('CachingProductRepository', () => {
   // A field missing from the fingerprint would let a filtered page answer for an unfiltered one.
   it('keys each list criteria combination separately', async () => {
     const criteria = { page: 1, pageSize: 20 };
-    ctx.source.findManyActive.mockResolvedValue({ items: [], total: 0 });
+    ctx.source.findManyActive.mockResolvedValue({ items: [], total: 1 });
 
     await ctx.repo.findManyActive(criteria);
-    await ctx.repo.findManyActive({ ...criteria, q: 'phone' });
+    await ctx.repo.findManyActive({ ...criteria, pageSize: 10 });
     await ctx.repo.findManyActive({ ...criteria, categorySlug: 'audio' });
     await ctx.repo.findManyActive({ ...criteria, page: 2 });
 
     expect(new Set(ctx.writtenKeys()).size).toBe(4);
+  });
+
+  // What the caller types freely would otherwise decide how many entries a Redis that never evicts holds.
+  it('stores no page for free text, past the first few, or of a category with nothing in it', async () => {
+    const criteria = { page: 1, pageSize: 20 };
+    const found = { items: [buildProduct()], total: 200 };
+    ctx.source.findManyActive.mockImplementation(({ categorySlug }: { categorySlug?: string }) =>
+      Promise.resolve(categorySlug === 'made-up' ? { items: [], total: 0 } : found),
+    );
+
+    await expect(ctx.repo.findManyActive({ ...criteria, q: 'phone' })).resolves.toBe(found);
+    await expect(ctx.repo.findManyActive({ ...criteria, page: 6 })).resolves.toBe(found);
+    await expect(ctx.repo.findManyActive({ ...criteria, categorySlug: 'made-up' })).resolves.toEqual({
+      items: [],
+      total: 0,
+    });
+    expect(ctx.writtenKeys()).toEqual([]);
+
+    await ctx.repo.findManyActive({ ...criteria, page: 5 });
+    expect(ctx.writtenKeys()).toHaveLength(1);
+  });
+
+  it('caches the category list and refills one that no longer decodes', async () => {
+    const categories = [
+      { id: 'c-1', name: 'Audio', slug: 'audio', parentId: null },
+      { id: 'c-2', name: 'Headphones', slug: 'headphones', parentId: 'c-1' },
+    ];
+    ctx.source.findActiveCategories.mockResolvedValue(categories);
+
+    await expect(ctx.repo.findActiveCategories()).resolves.toEqual(categories);
+    expect(ctx.writtenKeys()).toEqual(['catalog:v4:g1:categories']);
+
+    ctx.cache.read.mockResolvedValue(fresh(categories));
+    await expect(ctx.repo.findActiveCategories()).resolves.toEqual(categories);
+    expect(ctx.source.findActiveCategories).toHaveBeenCalledTimes(1);
+
+    ctx.cache.read.mockResolvedValue(fresh([{ id: 'c-1', name: 'Audio' }]));
+    await expect(ctx.repo.findActiveCategories()).resolves.toEqual(categories);
+    expect(ctx.source.findActiveCategories).toHaveBeenCalledTimes(2);
   });
 
   // Cart prices a line off these reads and Order snapshots the price it charges from them.

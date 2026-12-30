@@ -64,14 +64,9 @@ export const reservations = pgTable(
     routableIdCheck('ck_reservations_id_routable', t.id),
     routableIdCheck('ck_reservations_order_id_routable', t.orderId),
     routableIdCheck('ck_reservations_variant_id_routable', t.variantId),
-    index('idx_reservations_variant_status').on(t.variantId, t.status),
-    // One hold per (order, SKU); its left-most prefix also serves WHERE order_id = ?.
+    // One hold per (order, SKU); its left-most prefix also serves WHERE order_id = ?, which is how every
+    // query reads this table.
     uniqueIndex('uq_reservations_order_variant').on(t.orderId, t.variantId),
-    // Partial: the sweep's queue is only ever HELD rows, so the index stays proportional to holds in
-    // flight rather than to every reservation ever written — and it supplies the oldest-first sort.
-    index('idx_reservations_held_expires_at')
-      .on(t.expiresAt)
-      .where(sql`${t.status} = 'HELD'`),
   ],
 );
 
@@ -88,6 +83,8 @@ export const reservationOrders = pgTable(
   },
   (t) => [
     routableIdCheck('ck_reservation_orders_order_id_routable', t.orderId),
+    // Partial: the sweep's queue is only ever HELD rows, so the index stays proportional to holds in
+    // flight rather than to every order ever written — and it supplies the oldest-first sort.
     index('idx_reservation_orders_held_hold_until')
       .on(t.holdUntil)
       .where(sql`${t.status} = 'HELD'`),

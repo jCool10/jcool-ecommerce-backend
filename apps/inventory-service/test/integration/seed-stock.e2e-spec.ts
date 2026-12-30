@@ -111,12 +111,11 @@ describe('Stock seed (integration, real Postgres)', () => {
     expect(await levels()).toEqual([]);
   });
 
-  // The api's list cache can answer an empty first page for a while after products are added.
   it('fails a strict run on a catalog that lists no variants', async () => {
     const { code, log } = await seed();
 
     expect(code).toBe(1);
-    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('CATALOG_CACHE_TTL_SEC'));
+    expect(log.error).toHaveBeenCalledWith(expect.stringMatching(/lists no variants$/));
   });
 
   it('writes nothing on a rerun over the same catalog, and only the new variant once one is added', async () => {

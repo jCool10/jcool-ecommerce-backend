@@ -50,11 +50,9 @@ export class CartService {
       throw new NotFoundException(`SKU not found: ${skuId}`);
     }
     const cartId = await this.cartRepo.ensureCartId(userId);
-    const lines = await this.cartRepo.findItems(cartId);
-    if (lines.length >= MAX_CART_LINES && !lines.some((line) => line.skuId === skuId)) {
+    if (!(await this.cartRepo.addItem(cartId, skuId, quantity))) {
       throw new UnprocessableEntityException(`A cart holds at most ${MAX_CART_LINES} different items`);
     }
-    await this.cartRepo.addItem(cartId, skuId, quantity);
     this.metrics.recordCartOperation('add');
     return this.buildView(cartId);
   }

@@ -12,6 +12,7 @@ import type { StockGateService } from './stock-gate.service';
 
 const NOW = new Date('2026-10-20T10:00:00.000Z');
 const BUDGET_MS = 2_000;
+const SWEEP = { batchSize: 50, budgetMs: 30_000 };
 
 function build(repo: Partial<StockRepositoryPort>) {
   const transaction = vi.fn((work: (tx: DrizzleTx) => Promise<unknown>, _options?: StockTransactionOptions) =>
@@ -40,10 +41,10 @@ describe('ReleaseLapsedHoldsUseCase', () => {
     const findLapsedHeaderIds = vi.fn().mockResolvedValue(['1', '2']);
     const { useCase, metrics, settle } = build({ findLapsedHeaderIds, releaseReservations, setHeaderStatus });
 
-    const summary = await useCase.execute({ batchSize: 50 });
+    const summary = await useCase.execute(SWEEP);
 
     expect(summary).toEqual({ scanned: 2, released: 2, raced: 0, errors: 0 });
-    expect(findLapsedHeaderIds).toHaveBeenCalledWith({ limit: 50 });
+    expect(findLapsedHeaderIds).toHaveBeenCalledWith({ limit: 50, excluding: [] });
     expect(releaseReservations.mock.calls).toEqual([
       [FAKE_TX, '1'],
       [FAKE_TX, '2'],
@@ -65,7 +66,7 @@ describe('ReleaseLapsedHoldsUseCase', () => {
       releaseReservations,
     });
 
-    expect(await useCase.execute({ batchSize: 50 })).toEqual({ scanned: 1, released: 0, raced: 1, errors: 0 });
+    expect(await useCase.execute(SWEEP)).toEqual({ scanned: 1, released: 0, raced: 1, errors: 0 });
     expect(releaseReservations).not.toHaveBeenCalled();
   });
 
@@ -80,7 +81,7 @@ describe('ReleaseLapsedHoldsUseCase', () => {
       releaseReservations,
     });
 
-    expect(await useCase.execute({ batchSize: 50 })).toEqual({ scanned: 3, released: 1, raced: 0, errors: 2 });
+    expect(await useCase.execute(SWEEP)).toEqual({ scanned: 3, released: 1, raced: 0, errors: 2 });
     expect(metrics.recordTccBranch).toHaveBeenCalledWith('inventory', 'lapse_release', 'error');
     expect(warn).toHaveBeenCalledTimes(2);
   });
@@ -88,15 +89,49 @@ describe('ReleaseLapsedHoldsUseCase', () => {
   it('gives every order its own transaction under a deadline of now + budget', async () => {
     const { useCase, transaction } = build({ findLapsedHeaderIds: () => Promise.resolve(['1', '2']) });
 
-    await useCase.execute({ batchSize: 50 });
+    await useCase.execute(SWEEP);
 
     expect(transaction).toHaveBeenCalledTimes(2);
     expect(transaction).toHaveBeenCalledWith(expect.any(Function), { deadline: NOW.getTime() + BUDGET_MS });
   });
 
+  it('takes batches until one comes back short, and tries no order twice', async () => {
+    const batches = [['1', '2'], ['3', '4'], ['5']];
+    const asked: string[][] = [];
+    const { useCase } = build({
+      findLapsedHeaderIds: ({ excluding }) => {
+        asked.push([...excluding]);
+        return Promise.resolve(batches.shift() ?? []);
+      },
+      lockLapsedHeader: (_tx, orderId) => Promise.resolve(orderId !== '2'),
+      releaseReservations: (_tx, orderId) =>
+        orderId === '3'
+          ? Promise.reject(new Error('deadlock detected'))
+          : Promise.resolve({ applied: true, alreadyResolved: false, count: 1, levels: [] }),
+    });
+
+    expect(await useCase.execute({ ...SWEEP, batchSize: 2 })).toEqual({ scanned: 5, released: 3, raced: 1, errors: 1 });
+    expect(asked).toEqual([[], ['2'], ['2', '3']]);
+  });
+
+  it('starts no other order once its time is spent', async () => {
+    const findLapsedHeaderIds = vi.fn().mockResolvedValue(['1', '2', '3']);
+    const { useCase, transaction } = build({
+      findLapsedHeaderIds,
+      lockLapsedHeader: () => {
+        vi.setSystemTime(Date.now() + 20_000);
+        return Promise.resolve(true);
+      },
+    });
+
+    expect((await useCase.execute({ batchSize: 3, budgetMs: 30_000 })).released).toBe(2);
+    expect(transaction).toHaveBeenCalledTimes(2);
+    expect(findLapsedHeaderIds).toHaveBeenCalledTimes(1);
+  });
+
   it('surfaces a failure to read the candidates instead of reporting a clean tick', async () => {
     const { useCase } = build({ findLapsedHeaderIds: () => Promise.reject(new Error('connection terminated')) });
 
-    await expect(useCase.execute({ batchSize: 50 })).rejects.toThrow('connection terminated');
+    await expect(useCase.execute(SWEEP)).rejects.toThrow('connection terminated');
   });
 });

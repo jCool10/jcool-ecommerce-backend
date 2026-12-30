@@ -49,6 +49,8 @@ function makeRepo(): MockRepo {
     createCategory: vi.fn(),
     updateCategory: vi.fn(),
     archiveCategoryIfEmpty: vi.fn(),
+    unarchiveCategory: vi.fn(),
+    listProducts: vi.fn(),
     findProductById: vi.fn(),
     createProduct: vi.fn(),
     updateProduct: vi.fn(),
@@ -57,6 +59,7 @@ function makeRepo(): MockRepo {
     createSku: vi.fn(),
     updateSku: vi.fn(),
     archiveSku: vi.fn(),
+    unarchiveSku: vi.fn(),
     listImages: vi.fn(),
     attachImage: vi.fn(),
     detachImage: vi.fn(),
@@ -96,9 +99,11 @@ describe('CatalogAdminService', () => {
       repo.updateProduct,
       repo.archiveProduct,
       repo.updateCategory,
+      repo.unarchiveCategory,
       repo.findProductById,
       repo.updateSku,
       repo.archiveSku,
+      repo.unarchiveSku,
       repo.detachImage,
       repo.findSkuById,
     ]) {
@@ -111,6 +116,8 @@ describe('CatalogAdminService', () => {
       ['createSku', () => service.createSku('missing', { sku: 'X', name: 'X' })],
       ['updateSku', () => service.updateSku('missing', { name: 'x' })],
       ['archiveSku', () => service.archiveSku('missing')],
+      ['unarchiveSku', () => service.unarchiveSku('missing')],
+      ['unarchiveCategory', () => service.unarchiveCategory('missing')],
       ['detachProductImage', () => service.detachProductImage('prod1', 'missing')],
       ['setPrice', () => service.setPrice('missing', { amountMinor: 1000 })],
     ];
@@ -152,7 +159,7 @@ describe('CatalogAdminService', () => {
     await expect(rejection).rejects.toMatchObject({ cause: original });
   });
 
-  it('prices in VND when the currency is omitted and keeps an explicit one', async () => {
+  it('prices in VND', async () => {
     const { service, repo } = build();
     repo.findSkuById.mockResolvedValue(sku());
     repo.setPrice.mockImplementation((variantId: string, data: SetPriceData) =>
@@ -163,9 +170,6 @@ describe('CatalogAdminService', () => {
       variantId: 'sku1',
       currency: 'VND',
       amountMinor: 1000,
-    });
-    await expect(service.setPrice('sku1', { amountMinor: 500, currency: 'USD' })).resolves.toMatchObject({
-      currency: 'USD',
     });
   });
 });

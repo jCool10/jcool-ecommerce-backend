@@ -114,7 +114,7 @@ export interface StockRepositoryPort {
   setHeaderStatus(tx: DrizzleTx, orderId: string, status: ReservationOrderStatus): Promise<void>;
 
   /** HELD headers past `hold_until`, oldest first. Unlocked read; the caller re-checks under the lock. */
-  findLapsedHeaderIds(query: { limit: number }): Promise<string[]>;
+  findLapsedHeaderIds(query: { limit: number; excluding: string[] }): Promise<string[]>;
 
   /** Outside any transaction and lock-free. Orders without a header are simply absent from the map. */
   findHeaderStatuses(orderIds: string[]): Promise<Map<string, ReservationOrderStatus>>;

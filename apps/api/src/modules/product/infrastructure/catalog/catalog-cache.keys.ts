@@ -27,8 +27,14 @@ export function productListKey(version: string, criteria: FindManyActiveCriteria
   return `${NAMESPACE}:${version}:list:${listDigestOf(criteria)}`;
 }
 
-// Name a source read, never a Redis entry: with the generation unreadable there is no key to cache
-// under, only an in-flight read for concurrent callers in this process to share.
+export function categoryListKey(version: string): string {
+  return `${NAMESPACE}:${version}:categories`;
+}
+
+export const CATEGORY_LIST_READ_KEY = `${NAMESPACE}:unversioned:categories`;
+
+// Name a source read, never a Redis entry: for a page that is not cached, or with the generation
+// unreadable, there is only an in-flight read for concurrent callers in this process to share.
 export function productDetailReadKey(idOrSlug: string): string {
   return `${NAMESPACE}:unversioned:product:${digestOf(idOrSlug)}`;
 }

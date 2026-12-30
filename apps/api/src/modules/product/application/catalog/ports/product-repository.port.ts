@@ -16,14 +16,26 @@ export interface FindManyActiveResult {
   total: number;
 }
 
+export interface CategoryView {
+  id: string;
+  name: string;
+  slug: string;
+  /** Null at the top level and under an archived parent, so it always names a category in the list. */
+  parentId: string | null;
+}
+
 export interface ProductRepositoryPort {
   findManyActive(criteria: FindManyActiveCriteria): Promise<FindManyActiveResult>;
 
   findActiveByIdOrSlug(idOrSlug: string): Promise<Product | null>;
 
+  /** Every category that is not archived, by name. */
+  findActiveCategories(): Promise<CategoryView[]>;
+
   /**
    * Returns the variant regardless of product status, so a consumer (Cart) can still show an item
-   * whose product was archived after it was added; `isActive` reflects the current status.
+   * whose product was archived after it was added; `isActive` is false once the product, the variant
+   * or the category is off sale.
    */
   findSkuView(skuId: string): Promise<SkuView | null>;
 

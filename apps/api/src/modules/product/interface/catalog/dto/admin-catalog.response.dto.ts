@@ -1,4 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
+import type { AdminProductPage } from '../../../application/catalog/ports';
 import {
   PRODUCT_STATUSES,
   type AdminProduct,
@@ -102,6 +103,29 @@ export class AdminSkuResponseDto {
     dto.archivedAt = sku.archivedAt ? sku.archivedAt.toISOString() : null;
     dto.createdAt = sku.createdAt.toISOString();
     return dto;
+  }
+}
+
+export class AdminProductListItemDto extends AdminProductResponseDto {
+  @ApiProperty({ type: [AdminSkuResponseDto], description: 'Every SKU of the product, archived ones included' })
+  skus!: AdminSkuResponseDto[];
+}
+
+export class AdminProductPageResponseDto {
+  @ApiProperty({ type: [AdminProductListItemDto], description: 'Newest first' })
+  items!: AdminProductListItemDto[];
+
+  @ApiProperty({ type: String, nullable: true, description: 'Send back as `cursor`; null on the last page' })
+  nextCursor!: string | null;
+
+  static fromPage({ items, nextCursor }: AdminProductPage): AdminProductPageResponseDto {
+    return {
+      items: items.map((product) => ({
+        ...AdminProductResponseDto.fromEntity(product),
+        skus: product.skus.map((sku) => AdminSkuResponseDto.fromEntity(sku)),
+      })),
+      nextCursor,
+    };
   }
 }
 

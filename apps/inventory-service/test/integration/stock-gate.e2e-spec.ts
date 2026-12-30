@@ -110,7 +110,7 @@ describe('Stock gate over the internal API (integration)', () => {
     await participant.tryReserve({ orderId: lapsed, lines: line(2), holdUntil: holdUntil() });
     expect(await decide(variantId)).toBe('SOLD_OUT');
     await lapseHoldHeader(app, lapsed);
-    await app.get(ReleaseLapsedHoldsUseCase).execute({ batchSize: 50 });
+    await app.get(ReleaseLapsedHoldsUseCase).execute({ batchSize: 50, budgetMs: 10_000 });
     expect(await decide(variantId)).toBe('ADMITTED');
   });
 

@@ -1,4 +1,12 @@
-import type { AdminProduct, Category, Price, ProductImage, ProductStatus, Sku } from '../../../domain/catalog/entities';
+import type {
+  AdminProduct,
+  AdminProductWithSkus,
+  Category,
+  Price,
+  ProductImage,
+  ProductStatus,
+  Sku,
+} from '../../../domain/catalog/entities';
 
 // The service owns 404/409 decisions, the adapter owns the atomic mutation (23505 → 409).
 export const CATALOG_ADMIN_REPOSITORY = Symbol('CATALOG_ADMIN_REPOSITORY');
@@ -56,10 +64,27 @@ export interface ArchiveCategoryResult {
   blocked: boolean;
 }
 
+export interface ListAdminProductsCriteria {
+  pageSize: number;
+  status?: ProductStatus;
+  /** The previous page's `nextCursor`. */
+  cursor?: string;
+}
+
+export interface AdminProductPage {
+  items: AdminProductWithSkus[];
+  /** Null on the last page. */
+  nextCursor: string | null;
+}
+
 export interface CatalogAdminRepositoryPort {
   findCategoryById(id: string): Promise<Category | null>;
+  /** 404 when the parent is unknown or archived. */
   createCategory(data: CreateCategoryData): Promise<Category>;
-  /** Empty patch = no-op fetch. */
+  /**
+   * Empty patch = no-op fetch. 404 when the parent is unknown or archived, 409 when it is the
+   * category itself or one of its descendants.
+   */
   updateCategory(id: string, data: UpdateCategoryData): Promise<Category | null>;
   /**
    * Checks for live products and archives in one transaction, holding a lock on the category row
@@ -68,9 +93,14 @@ export interface CatalogAdminRepositoryPort {
    * soft-delete: keeps the first archivedAt.
    */
   archiveCategoryIfEmpty(id: string): Promise<ArchiveCategoryResult>;
+  /** Idempotent: a category that is not archived is returned as it is. */
+  unarchiveCategory(id: string): Promise<Category | null>;
 
+  /** Newest first, whatever the status. */
+  listProducts(criteria: ListAdminProductsCriteria): Promise<AdminProductPage>;
   findProductById(id: string): Promise<AdminProduct | null>;
   createProduct(data: CreateProductData): Promise<AdminProduct>;
+  /** 409 when it would activate a product whose category is archived. */
   updateProduct(id: string, data: UpdateProductData): Promise<AdminProduct | null>;
   archiveProduct(id: string): Promise<AdminProduct | null>;
 
@@ -78,6 +108,8 @@ export interface CatalogAdminRepositoryPort {
   createSku(productId: string, data: CreateSkuData): Promise<Sku>;
   updateSku(id: string, data: UpdateSkuData): Promise<Sku | null>;
   archiveSku(id: string): Promise<Sku | null>;
+  /** Idempotent, like the category's. */
+  unarchiveSku(id: string): Promise<Sku | null>;
 
   /**
    * Image rows in display order. No `tx` parameter anywhere here: the adapter opens its own
