@@ -1,0 +1,1 @@
+CREATE INDEX "idx_orders_saga_finalized_at" ON "orders" USING btree ("finalized_at") WHERE "orders"."finalized_at" IS NOT NULL AND "orders"."payment_deadline_at" IS NOT NULL;

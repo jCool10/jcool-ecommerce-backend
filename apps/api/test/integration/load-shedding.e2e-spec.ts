@@ -1,7 +1,9 @@
 import type { INestApplication } from '@nestjs/common';
 import type { Pool } from 'pg';
+import { register } from 'prom-client';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { JwtAuthGuard } from '@jcool/auth-verifier';
 import { DrizzleProductRepository } from '../../src/modules/product/infrastructure/catalog/drizzle-product.repository';
 import { createTestProduct } from '../setup/fixtures/catalog.fixture';
 import { createTestAppWithPool } from '../setup/harness';
@@ -27,6 +29,12 @@ async function readShedCount(app: INestApplication): Promise<number> {
   const res = await request(app.getHttpServer()).get('/metrics').set(metricsAuthHeader()).expect(200);
   const match = /^http_requests_shed_total\{method="GET"\} (\d+)/m.exec(res.text);
   return match ? Number(match[1]) : 0;
+}
+
+/** From the registry, not `/metrics`: a test may be holding every guard shut. */
+async function inFlightGauge(): Promise<number | undefined> {
+  const metric = await register.getSingleMetric('http_requests_in_flight')?.get();
+  return metric?.values[0]?.value;
 }
 
 describe('Load shedding (integration, real Postgres + Redis)', () => {
@@ -89,5 +97,76 @@ describe('Load shedding (integration, real Postgres + Redis)', () => {
     expect(metrics.text).toMatch(new RegExp(`^http_requests_in_flight ${MAX_IN_FLIGHT}$`, 'm'));
 
     expect((await inFlight).map((res) => res.status)).toEqual([200, 200]);
+  });
+
+  it('never runs more handlers than the limit when clients keep hanging up', async () => {
+    let running = 0;
+    let peak = 0;
+    let started = 0;
+    const original = source.findManyActive.bind(source);
+    vi.spyOn(source, 'findManyActive').mockImplementation(async (criteria) => {
+      started += 1;
+      peak = Math.max(peak, (running += 1));
+      await sleep(SOURCE_DELAY_MS);
+      return original(criteria).finally(() => (running -= 1));
+    });
+
+    for (let i = 0; i < HERD; i += 1) {
+      const before = started;
+      // A page of its own each time, so no two share one cached read.
+      const pending = request(app.getHttpServer()).get(`/products?page=${i + 1}`);
+      const answered = pending.then(
+        () => undefined,
+        () => undefined,
+      );
+      await Promise.race([answered, expect.poll(() => started, { timeout: 2_000 }).toBe(before + 1)]);
+      pending.abort();
+    }
+
+    expect(peak).toBe(MAX_IN_FLIGHT);
+    await expect.poll(() => running, { timeout: 5_000 }).toBe(0);
+    await expect
+      .poll(async () => (await request(app.getHttpServer()).get('/products')).status, { timeout: 5_000 })
+      .toBe(200);
+  });
+
+  it('does not start a handler for a client that left while a guard was still deciding', async () => {
+    const reads = vi.spyOn(source, 'findManyActive');
+    let entered = 0;
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    vi.spyOn(JwtAuthGuard.prototype, 'canActivate').mockImplementation(async () => {
+      entered += 1;
+      await opened;
+      return true;
+    });
+
+    const pending = request(app.getHttpServer()).get('/products');
+    pending.then(
+      () => undefined,
+      () => undefined,
+    );
+    await expect.poll(() => entered, { timeout: 2_000 }).toBe(1);
+    pending.abort();
+    await expect.poll(inFlightGauge, { timeout: 2_000 }).toBe(0);
+    open();
+    await sleep(100);
+
+    expect(reads).not.toHaveBeenCalled();
+    expect(await inFlightGauge()).toBe(0);
+  });
+
+  it('takes no slot from a request that was refused or failed', async () => {
+    for (let i = 0; i <= MAX_IN_FLIGHT; i += 1) {
+      await request(app.getHttpServer()).get('/no-such-route').expect(404);
+      await request(app.getHttpServer()).get('/cart').expect(401);
+    }
+    vi.spyOn(source, 'findManyActive').mockRejectedValue(new Error('boom'));
+    for (let i = 0; i <= MAX_IN_FLIGHT; i += 1) {
+      await request(app.getHttpServer()).get('/products').expect(500);
+    }
+
+    vi.restoreAllMocks();
+    await request(app.getHttpServer()).get('/products').expect(200);
   });
 });

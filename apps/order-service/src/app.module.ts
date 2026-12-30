@@ -12,8 +12,8 @@ import { HealthModule } from '@jcool/platform/health';
 import { HttpExceptionFilter } from '@jcool/platform/interface';
 import { MetricsModule } from '@jcool/platform/metrics';
 import { CanonicalLogInterceptor, ObservabilityLoggerModule, clsModuleOptions } from '@jcool/platform/observability';
-import { RedisDurabilityCheck, RedisModule } from '@jcool/platform/redis';
-import { LoadSheddingModule } from '@jcool/platform/resilience';
+import { RedisEventDurabilityCheck, RedisModule } from '@jcool/platform/redis';
+import { InFlightInterceptor, LoadSheddingModule } from '@jcool/platform/resilience';
 import { RetentionModule } from '@jcool/platform/retention';
 import { ThrottlerSecurityModule } from '@jcool/platform/throttler';
 import configuration from './config/configuration';
@@ -54,7 +54,8 @@ import { OrderMessagingModule } from './shared/messaging/order-messaging.module'
   ],
   providers: [
     // Session state and the order-events queue live there; an evicting Redis loses both silently.
-    RedisDurabilityCheck,
+    RedisEventDurabilityCheck,
+    { provide: APP_INTERCEPTOR, useClass: InFlightInterceptor },
     { provide: APP_INTERCEPTOR, useClass: CanonicalLogInterceptor },
     { provide: APP_FILTER, useClass: HttpExceptionFilter },
   ],

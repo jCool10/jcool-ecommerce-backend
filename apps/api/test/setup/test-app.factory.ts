@@ -102,6 +102,7 @@ export async function createTestApp(
       origin: corsOrigins.length > 0 ? corsOrigins : false,
       methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization'],
+      exposedHeaders: ['Retry-After'],
     });
     app.use(app.get(LoadSheddingMiddleware).handle);
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));

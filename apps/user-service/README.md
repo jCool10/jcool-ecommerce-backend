@@ -50,7 +50,7 @@ Both keys live in the api's Redis and are read by every verifier. Their names an
 
 `auth:epoch:*` only ever rises: every write is one Lua `SET`-if-greater, so a read-through fill racing a bump settles on the larger value. A bump updates Postgres first, then Redis, retrying three times; if Redis still fails, the request answers 5xx. Every `SESSION_EPOCH_RECONCILE_INTERVAL_MS` a reconciler re-publishes the epochs of users whose rows changed since its last pass, so a lost epoch write is repaired within one interval.
 
-Nothing repairs `auth:denylist:*`. A failed write fails the logout with 5xx; a write Redis acknowledged and then lost (AOF `everysec` can drop the last second) leaves that one access token valid until it expires, at most `JWT_ACCESS_TTL`. The refresh token is revoked in Postgres, independently of that write.
+Nothing repairs `auth:denylist:*`. A failed write fails the logout with 5xx; a write Redis acknowledged and then lost (with AOF `everysec` a power loss can drop the last seconds; this service does not insist on `always`, those that publish events do) leaves that one access token valid until it expires, at most `JWT_ACCESS_TTL`. The refresh token is revoked in Postgres, independently of that write.
 
 The service refuses to boot, and so does the api that reads these keys, unless Redis reports `maxmemory_policy:noeviction` and `aof_enabled:1`: an evicted or unpersisted key is a revoked session that comes back. With Redis unreachable it boots, and stays not ready until that check passes. See [RUNBOOK.md, "Redis durability"](../../RUNBOOK.md#redis-durability).
 

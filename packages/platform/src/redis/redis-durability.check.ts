@@ -1,5 +1,5 @@
 import { Injectable, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
-import type { Redis } from 'ioredis';
+import { ReplyError, type Redis } from 'ioredis';
 import { PinoLogger } from 'nestjs-pino';
 import { toError } from '@jcool/kernel';
 import { ReadinessCheckRegistry } from '../health/readiness-check.registry';
@@ -19,6 +19,7 @@ const LOG_CONTEXT = 'RedisDurabilityCheck';
  */
 @Injectable()
 export class RedisDurabilityCheck implements OnModuleInit, OnApplicationShutdown {
+  protected readonly holdsEvents: boolean = false;
   private verified = false;
   private reportedProblem: string | null = null;
 
@@ -58,39 +59,66 @@ export class RedisDurabilityCheck implements OnModuleInit, OnApplicationShutdown
   // stays in the log, since the readiness body is public.
   private async assertVerified(): Promise<void> {
     if (this.verified) return;
-    if (await this.verify()) throw new Error('redis cannot hold auth state');
+    if (await this.verify()) throw new Error('redis would lose state it holds');
     if (!this.verified) throw new Error('redis durability not verified');
   }
 
-  /** The problem found, if any. An INFO that fails finds none and verifies nothing. */
+  /** The problem found, if any. Settings that cannot be read find none and verify nothing. */
   private async verify(): Promise<string | null> {
     let info: string;
+    let fsync: string | null = null;
     try {
       info = await this.redis.getClient().info();
+      if (this.holdsEvents) fsync = await this.readFsyncPolicy();
     } catch (error) {
-      this.logger.debug({ err: toError(error) }, 'redis durability check could not read INFO');
+      this.logger.debug({ err: toError(error) }, 'redis durability check could not read the settings');
       return null;
     }
 
-    const problem = problemIn(info);
+    const problem = problemIn(info, fsync);
     this.verified = problem === null;
     if (problem === null) {
-      this.logger.info('redis durability verified: noeviction, appendonly');
+      this.logger.info({ appendfsync: fsync ?? undefined }, 'redis durability verified: noeviction, appendonly');
     } else if (problem !== this.reportedProblem) {
       this.logger.error(problem);
     }
     this.reportedProblem = problem;
     return problem;
   }
+
+  /** Null when Redis refuses to say: only CONFIG reports it, and managed Redis often disables that. */
+  private async readFsyncPolicy(): Promise<string | null> {
+    try {
+      const [, policy] = await this.redis.getClient().config('GET', 'appendfsync');
+      return policy ?? null;
+    } catch (error) {
+      if (!(error instanceof ReplyError)) throw error;
+      this.logger.warn(
+        { err: toError(error) },
+        'redis does not let this service read appendfsync; unless it is always, a power loss can lose events. See RUNBOOK.md, "Redis durability".',
+      );
+      return null;
+    }
+  }
 }
 
-function problemIn(info: string): string | null {
+/**
+ * For a service with an outbox: its relay marks a row published once Redis has answered, so a job Redis
+ * has not yet written to disk is lost with the machine, and nothing publishes it again.
+ */
+@Injectable()
+export class RedisEventDurabilityCheck extends RedisDurabilityCheck {
+  protected override readonly holdsEvents = true;
+}
+
+function problemIn(info: string, fsync: string | null): string | null {
   const policy = infoField(info, 'maxmemory_policy');
   const problems: string[] = [];
   if (policy !== 'noeviction') problems.push(`maxmemory-policy is ${policy ?? 'unreported'}, not noeviction`);
   if (infoField(info, 'aof_enabled') !== '1') problems.push('appendonly is off');
+  if (fsync !== null && fsync !== 'always') problems.push(`appendfsync is ${fsync}, not always`);
   if (problems.length === 0) return null;
-  return `Redis cannot hold auth state: ${problems.join('; ')}. See RUNBOOK.md, "Redis durability".`;
+  return `Redis would lose state it holds: ${problems.join('; ')}. See RUNBOOK.md, "Redis durability".`;
 }
 
 // The platform client rejects commands while disconnected rather than queueing them.

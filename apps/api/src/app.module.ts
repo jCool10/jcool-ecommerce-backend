@@ -11,14 +11,14 @@ import { ConfigModule } from '@shared/config';
 import { IdentityModule } from '@shared/identity/identity.module';
 import { DrizzleModule } from '@shared/infrastructure/database';
 import * as schema from '@shared/infrastructure/database/schema';
-import { RedisDurabilityCheck, RedisModule } from '@jcool/platform/redis';
+import { RedisEventDurabilityCheck, RedisModule } from '@jcool/platform/redis';
 import { ApiMessagingModule } from '@shared/messaging';
 import { RetentionModule } from '@jcool/platform/retention';
 import { ThrottlerSecurityModule } from '@jcool/platform/throttler';
 import { HealthModule } from '@jcool/platform/health';
 import { CanonicalLogInterceptor, ObservabilityLoggerModule, clsModuleOptions } from '@jcool/platform/observability';
 import { MetricsModule } from '@jcool/platform/metrics';
-import { LoadSheddingModule } from '@jcool/platform/resilience';
+import { InFlightInterceptor, LoadSheddingModule } from '@jcool/platform/resilience';
 import { HttpExceptionFilter } from '@jcool/platform/interface';
 import { DebugController } from '@shared/interface/controllers/debug.controller';
 import { CartModule } from '@modules/cart/cart.module';
@@ -58,7 +58,8 @@ import { ProductModule } from '@modules/product/product.module';
   ],
   controllers: [DebugController],
   providers: [
-    RedisDurabilityCheck,
+    RedisEventDurabilityCheck,
+    { provide: APP_INTERCEPTOR, useClass: InFlightInterceptor },
     { provide: APP_INTERCEPTOR, useClass: CanonicalLogInterceptor },
     // Registered via DI, not useGlobalFilters, so the filter can inject CLS.
     { provide: APP_FILTER, useClass: HttpExceptionFilter },

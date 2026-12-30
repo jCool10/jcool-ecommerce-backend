@@ -23,8 +23,11 @@ const SAGA_ALERTED = [
   'saga_compensation_total',
 ];
 
+const REFUSALS_ALERTED = ['http_requests_shed_total', 'checkout_admission_refused_total'];
+
 // Recorded by this service; the api and the participants record some of them too, under their own job.
 const OWNED = [
+  ...REFUSALS_ALERTED,
   'http_requests_total',
   'http_request_duration_seconds',
   'circuit_breaker_state',
@@ -68,7 +71,7 @@ describe('Metrics endpoint (integration)', () => {
     const res = await scrape();
 
     const described = new Set([...res.text.matchAll(/^# HELP (\S+)/gm)].map((match) => match[1]));
-    expect(owned).toEqual(expect.arrayContaining(['http_requests_total', ...SAGA_ALERTED]));
+    expect(owned).toEqual(expect.arrayContaining(['http_requests_total', ...REFUSALS_ALERTED, ...SAGA_ALERTED]));
     expect(owned.filter((name) => !described.has(name))).toEqual([]);
   });
 

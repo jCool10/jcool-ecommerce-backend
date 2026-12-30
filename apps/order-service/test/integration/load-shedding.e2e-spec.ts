@@ -12,6 +12,7 @@ import { closeAppAfterAll, createTestAppWithPool, resetSagasAndDatabaseBeforeEac
 import { idempotencyKeyHeader } from '../setup/idempotency.helper';
 import { type InventoryServiceStub, inventoryServiceStub } from '../setup/inventory-service-stub';
 import { E2E_METRICS_TOKEN, metricsAuthHeader, scrapeMetrics } from '../setup/metrics.helper';
+import { sleep } from '../setup/sleep';
 
 const MAX_IN_FLIGHT = 2;
 // Unlike the saga's own 503, which carries CHECKOUT_RETRY_AFTER_SEC (5).
@@ -118,14 +119,16 @@ describe('Load shedding (integration, real Postgres + Temporal)', () => {
     await held.answers;
   });
 
-  it('frees the slots of clients that go away before their answer', async () => {
+  it('keeps the slots of clients that went away until their checkouts are decided', async () => {
     const { variantId } = await seedSellableSku(app, { onHand: 10 });
     const held = await fillWithHeldCheckouts(variantId);
-    await request(server()).get('/orders').expect(503);
 
     for (const pending of held.requests) pending.abort();
+    await sleep(300);
 
+    // The Trys still hang, so both checkouts are still being worked on.
+    await request(server()).get('/orders').expect(503);
     // 401: past the limit, refused by the auth guard.
-    await expect.poll(async () => (await request(server()).get('/orders')).status, { timeout: 1_000 }).toBe(401);
+    await expect.poll(async () => (await request(server()).get('/orders')).status, { timeout: 10_000 }).toBe(401);
   });
 });

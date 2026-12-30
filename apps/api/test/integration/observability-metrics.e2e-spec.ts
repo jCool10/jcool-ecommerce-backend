@@ -12,8 +12,12 @@ const NOT_THE_API = /^(up|loki_\w+|id_clock_\w+|pg_\w+|redis_\w+)$/;
 // Recorded only by the order-service or a participant, each checking them on its own /metrics.
 const OWNED_ELSEWHERE = new Set<string>([
   'payment_authorized_uncaptured_oldest_seconds',
+  'payment_disputes_awaiting_response',
+  'payment_refund_owed_oldest_seconds',
+  'payment_refund_pending_oldest_seconds',
   'orders_created_total',
   'order_value_minor',
+  'checkout_admission_refused_total',
   'checkout_saga_overdue',
   'checkout_saga_closed_abnormally',
   'checkout_saga_task_queue_pollers',

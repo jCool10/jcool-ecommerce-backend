@@ -37,7 +37,9 @@ export default async function setup({
       .withCommand(['postgres', '-c', `max_connections=${MAX_CONNECTIONS}`])
       .start(),
     // The app refuses a Redis that would lose `auth:epoch:*` on restart.
-    new RedisContainer(REDIS_IMAGE).withCommand(['redis-server', '--appendonly', 'yes']).start(),
+    new RedisContainer(REDIS_IMAGE)
+      .withCommand(['redis-server', '--appendonly', 'yes', '--appendfsync', 'always'])
+      .start(),
   ]);
 
   if (pgResult.status === 'rejected' || redisResult.status === 'rejected') {

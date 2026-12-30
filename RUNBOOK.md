@@ -620,7 +620,7 @@ The user-service's database comes back the same way — its container runs its o
 
 ### Index migrations lock the table they index
 
-The migrator runs every migration inside one transaction, so its index statements are the plain kind, and every lock they take is held until that transaction commits. A `CREATE INDEX` blocks inserts, updates and deletes on its table while reads go on. A `DROP INDEX` blocks reads too. The order-service's `0002_order_list_sort_indexes.sql` builds three indexes on `orders`, which blocks writes for the length of the builds (10 to 11 seconds on 10 million orders locally). It then drops `idx_orders_user`, which blocks every read of `orders` from the drop until the commit, a moment once the builds are done. A lock request also waits behind any transaction already open on `orders`, and every statement after it waits behind the request. On today's small tables none of this is noticeable. On a table holding millions of live orders, checkout would wait for the builds. In that case, skip the migrator for `0002` and do its work online:
+The migrator runs every migration inside one transaction, so its index statements are the plain kind, and every lock they take is held until that transaction commits. A `CREATE INDEX` blocks inserts, updates and deletes on its table while reads go on. A `DROP INDEX` blocks reads too. The order-service's `0002_order_list_sort_indexes.sql` builds three indexes on `orders`, which blocks writes for the length of the builds (10 to 11 seconds on 10 million orders locally). It then drops `idx_orders_user`, which blocks every read of `orders` from the drop until the commit, a moment once the builds are done. A lock request also waits behind any transaction already open on `orders`, and every statement after it waits behind the request. `0003_saga_finalized_at_index.sql` builds one partial index on `orders` and drops nothing, so it only blocks writes, for 0.3 seconds on a million orders locally. On today's small tables none of this is noticeable. On a table holding millions of live orders, checkout would wait for the builds. In that case, skip the migrator for `0002` and do its work online:
 
 ```sql
 -- psql on the order database, before the deploy; CONCURRENTLY cannot run inside a transaction
@@ -633,6 +633,8 @@ CREATE INDEX CONCURRENTLY idx_orders_status_created_id ON orders (status, create
 2. Mark `0002` applied, or the deploy runs it and fails on `already exists`: insert a row into `drizzle.__drizzle_migrations` with `hash` set to the sha256 of the `.sql` file and `created_at` to its journal `when`.
 3. Deploy.
 4. `DROP INDEX CONCURRENTLY idx_orders_user;`
+
+`0003` is done online the same way, without step 4: `CREATE INDEX CONCURRENTLY idx_orders_saga_finalized_at ON orders (finalized_at) WHERE finalized_at IS NOT NULL AND payment_deadline_at IS NOT NULL;`
 
 ---
 
@@ -2285,14 +2287,18 @@ If the direct domain is already gone, create one with `railway domain --service 
 
 Two limits sit in front of the api's one event loop. The gateway holds at most `UPSTREAM_MAX_CONNS` (64) connections to each api replica and queues the rest, with no deadline of its own. The api admits `HTTP_MAX_IN_FLIGHT` (48) requests at once and answers the rest `503` with `Retry-After: HTTP_SHED_RETRY_AFTER_SEC` (1) and `"message": "Service is overloaded, retry later"`, before any guard runs. Keep the second below the first, or the excess waits at the gateway instead of being refused.
 
-**Shed requests are not in `http_requests_total`**, so the burn-rate SLOs and the 5xx panels do not see them. Read them directly:
+**Shed requests are not in `http_requests_total`**, so the burn-rate SLOs and the 5xx panels do not see them. `SustainedLoadShedding` pages instead: more than 0.3 refusals a second for 5 minutes in one service, its own `503`s and refused checkouts added up. Read them directly:
 
 ```promql
-sum(rate(http_requests_shed_total{job="jcool-api"}[5m]))   # refused per second
+sum by (job) (rate(http_requests_shed_total[5m]))   # refused per second
 max_over_time(http_requests_in_flight{job="jcool-api"}[5m]) # at the limit means it is shedding
 ```
 
 **A shed rate that holds** means the api is short of CPU: add a replica, or find what made requests slower (`nodejs_eventloop_lag_p99_seconds`, `cache_rebuild_duration_seconds`). Raising `HTTP_MAX_IN_FLIGHT` only moves the queue into the process. `0` turns shedding off.
+
+A request counts as in flight until its response is closed and its handler is done, so clients that give up do not make room. The gauge at its limit with few open connections means exactly that: abandoned handlers still working, usually checkouts waiting for their saga.
+
+**`http_requests_total` carries the status the client got.** Until December 2026 its error statuses were guessed from the exception, and an error an exception filter answers with a `4xx` was counted as a `500`. The error ratio on the dashboards therefore drops at that deploy without anything having been fixed; do not compare it across that date.
 
 **Slow responses with no shedding and an idle api** mean requests are queued at the gateway: the api is not reading them fast enough to refuse them (its event loop is saturated), or an upstream holds its connections on long requests (checkout waits up to `CHECKOUT_RESERVE_WAIT_MS`). The cap is per dial address. The gateway resolves the api, the inventory-service and the order-service itself, so each of their replicas gets its own `UPSTREAM_MAX_CONNS`; the auth and payment upstreams are static names, whose replicas would share one cap.
 
@@ -2316,33 +2322,41 @@ no public domain of its own. CD deploys it right after the id-service, so its ca
 
 ### Redis durability
 
-The user-service writes `auth:epoch:{userId}` and `auth:denylist:{jti}` to the shared Redis, and the api reads them. Both refuse to boot unless that Redis cannot silently lose them:
+The shared Redis holds two things nothing else can give back: the session state the user-service writes (`auth:epoch:{userId}`, `auth:denylist:{jti}`), and the jobs an outbox has handed over and forgotten. Every service but the id-service refuses to boot on a Redis that can silently lose what it needs there:
 
 ```
-Redis cannot hold auth state: maxmemory-policy is allkeys-lru, not noeviction; appendonly is off. See RUNBOOK.md, "Redis durability".
+Redis would lose state it holds: maxmemory-policy is allkeys-lru, not noeviction; appendonly is off; appendfsync is everysec, not always. See RUNBOOK.md, "Redis durability".
 ```
+
+`maxmemory-policy` and `appendonly` are checked by all of them, `appendfsync` only by the three with an outbox: the api, the order-service and the payment-service.
+
+**Set `appendfsync always` on the Redis before deploying a version that checks it**, or those three refuse to boot and the deploy fails.
 
 A Redis that cannot be reached at boot, or that comes back after an outage, is checked when it connects. Until it passes, `/health/ready` answers `503` naming `redis-durability`; the log carries the line above when the settings are the reason, and fixing them live turns the service ready without a restart.
 
-An evicted denylist entry revives a logged-out token, and an evicted epoch lets a revoked session back in. The check reads both settings from `INFO`, since managed Redis often disables `CONFIG`. Check the instance the same way after any Redis plan or provider change:
+An evicted denylist entry revives a logged-out token, and an evicted epoch lets a revoked session back in. With the default `appendfsync everysec`, Redis answers before the write is on disk, so a machine that loses power takes up to about two seconds of jobs with it, and the outbox has already marked those events published. With `always` the answer waits for the disk. This covers a dead process or machine whose disk survives; a lost Redis disk still loses the queue, because there is no replica.
+
+The check reads the first two settings from `INFO`, since managed Redis often disables `CONFIG`. `appendfsync` is only in `CONFIG`: a Redis that refuses the command gets a warning in the log (`redis does not let this service read appendfsync`) and the service boots, so there the setting is yours to verify with the provider. Check the instance the same way after any Redis plan or provider change:
 
 ```bash
 railway connect <redis service>             # opens redis-cli on the production instance
 INFO memory                                 # maxmemory_policy must be noeviction; note maxmemory and used_memory
 INFO persistence                            # aof_enabled must be 1
+CONFIG GET appendfsync                      # always
+CONFIG GET no-appendfsync-on-rewrite        # no (the default); yes suspends always while the AOF is rewritten
 ```
 
 To turn AOF on, do it live first, then make it permanent:
 
 1. `CONFIG SET appendonly yes`. Redis writes the AOF from what it holds in memory. Wait until `INFO persistence` shows `aof_enabled:1` and `aof_rewrite_in_progress:0`.
-2. `CONFIG SET maxmemory-policy noeviction` if it is not already.
-3. Put both in the Redis service's start command (Settings → Custom Start Command), for example `redis-server --appendonly yes --maxmemory-policy noeviction --maxmemory <bytes>` plus whatever the command already carried, so a restart keeps them. `maxmemory` is 75% of the service's memory limit ([Datastores on Railway](#datastores-on-railway)).
+2. `CONFIG SET appendfsync always`, and `CONFIG SET maxmemory-policy noeviction` if it is not already.
+3. Put all three in the Redis service's start command (Settings → Custom Start Command), for example `redis-server --appendonly yes --appendfsync always --maxmemory-policy noeviction --maxmemory <bytes>` plus whatever the command already carried, so a restart keeps them. `maxmemory` is 75% of the service's memory limit ([Datastores on Railway](#datastores-on-railway)).
 
 Doing it in this order matters: a Redis that restarts with AOF newly enabled and no AOF file on disk can come up empty instead of loading its RDB snapshot.
 
 `noeviction` means a full Redis refuses writes. The catalog cache reads through to Postgres when a `SET` fails and the rate limiter counts in process, but queues and logouts have no such fallback. Keep `used_memory` under 80% of `maxmemory`: [RedisMemoryHigh](#redismemoryhigh) fires above it.
 
-Locally, `docker-compose.yml` starts Redis with `--appendonly yes --maxmemory ${REDIS_MAXMEMORY:-512mb} --maxmemory-policy noeviction`. If the `redisdata` volume holds something you want to keep, run `docker exec jcool-redis redis-cli CONFIG SET appendonly yes` before recreating the container.
+Locally, `docker-compose.yml` starts Redis with `--appendonly yes --appendfsync always --maxmemory ${REDIS_MAXMEMORY:-512mb} --maxmemory-policy noeviction`. A Redis container older than those flags has to be recreated (`docker compose up -d redis`), which keeps its volume. If the `redisdata` volume holds something you want to keep, run `docker exec jcool-redis redis-cli CONFIG SET appendonly yes` before recreating the container.
 
 ### Change a user's role
 
@@ -2537,7 +2551,7 @@ node -e "fetch(process.env.API_SERVICE_URL + '/internal/v1/catalog/sku-views', {
 
 A checkout waits up to `CHECKOUT_RESERVE_WAIT_MS` (6000) for its saga. When sagas fall behind, waiting checkouts can take every `HTTP_MAX_IN_FLIGHT` slot of the process, and `/pay` and order reads are then refused with them. `CHECKOUT_MAX_IN_FLIGHT` caps `POST /orders` alone, per replica: past it a checkout gets `503` with `Retry-After: CHECKOUT_RETRY_AFTER_SEC` (5) and `"message": "Checkout is overloaded, retry later"`, before anything is written, and the same `Idempotency-Key` can be sent again.
 
-It is `0`, off, by default. Set it when `http_requests_shed_total{job="jcool-order"}` rises while the api is fine, to a value well below `HTTP_MAX_IN_FLIGHT` so that payments and reads keep the difference. It limits how many wait, not how fast sagas run: a refusal rate that holds means the sagas need capacity.
+It is `0`, off, by default. Set it when `http_requests_shed_total{job="jcool-order"}` rises while the api is fine, to a value well below `HTTP_MAX_IN_FLIGHT` so that payments and reads keep the difference. It limits how many wait, not how fast sagas run: a refusal rate that holds means the sagas need capacity, and pages as `SustainedLoadShedding`. A checkout whose buyer hung up still counts until it is decided.
 
 ```promql
 sum(rate(checkout_admission_refused_total{job="jcool-order"}[5m]))   # refused per second

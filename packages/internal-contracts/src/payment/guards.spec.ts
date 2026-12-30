@@ -250,6 +250,7 @@ describe('paymentRoutes', () => {
     expect(paymentRoutes.capture('42')).toBe('/internal/v1/payments/42/capture');
     expect(paymentRoutes.cancel('a/b')).toBe('/internal/v1/payments/a%2Fb/cancel');
     expect(paymentRoutes.refund('42')).toBe('/internal/v1/payments/42/refund');
+    expect(paymentRoutes.settleRefund('42')).toBe('/internal/v1/payments/42/refund-settlement');
     expect(paymentRoutes.status).toBe('/internal/v1/payments/status');
   });
 });

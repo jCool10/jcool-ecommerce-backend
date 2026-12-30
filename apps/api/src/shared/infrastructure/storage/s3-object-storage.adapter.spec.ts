@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { S3ObjectStorageAdapter, type S3ObjectStorageOptions } from './s3-object-storage.adapter';
 
@@ -35,5 +37,19 @@ describe('S3ObjectStorageAdapter', () => {
     expect(params.filter((key) => key.startsWith('x-amz-checksum') || key === 'x-amz-sdk-checksum-algorithm')).toEqual(
       [],
     );
+  });
+
+  it('gives up on a store that takes the connection and never answers', async () => {
+    const silent = createServer(() => undefined);
+    await new Promise<void>((listening) => silent.listen(0, '127.0.0.1', listening));
+    const { port } = silent.address() as AddressInfo;
+    try {
+      const storage = build({ endpoint: `http://127.0.0.1:${port}`, requestTimeoutMs: 50 });
+
+      await expect(storage.head('products/abc.webp')).rejects.toMatchObject({ name: 'TimeoutError' });
+    } finally {
+      silent.closeAllConnections();
+      silent.close();
+    }
   });
 });

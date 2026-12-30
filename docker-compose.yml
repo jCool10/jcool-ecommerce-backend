@@ -51,9 +51,10 @@ services:
     image: redis:7-alpine
     container_name: jcool-redis
     restart: unless-stopped
-    # The api and the user-service refuse to boot without AOF and noeviction: session epochs and the
-    # denylist must survive a restart and never be evicted.
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "${REDIS_MAXMEMORY:-512mb}", "--maxmemory-policy", "noeviction"]
+    # The services refuse to boot without AOF and noeviction: session epochs and the denylist must
+    # survive a restart and never be evicted. Those that publish events also want every write on disk
+    # before Redis answers: their outbox forgets an event once Redis has taken it.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory", "${REDIS_MAXMEMORY:-512mb}", "--maxmemory-policy", "noeviction"]
     ports:
       - "${REDIS_HOST_PORT:-6380}:6379"
     volumes:

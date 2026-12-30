@@ -1,14 +1,20 @@
 import { EventEmitter } from 'node:events';
+import { ReplyError } from 'ioredis';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import { ReadinessCheckRegistry } from '../health/readiness-check.registry';
-import { RedisDurabilityCheck } from './redis-durability.check';
+import { RedisDurabilityCheck, RedisEventDurabilityCheck } from './redis-durability.check';
 import type { RedisService } from './redis.service';
 
 class FakeRedisClient extends EventEmitter {
   status = 'ready';
   policy = 'noeviction';
   aof = '1';
+  fsync = 'always';
   failure: Error | undefined;
+  configFailure: Error | undefined;
+  readonly config = vi.fn(() =>
+    this.configFailure ? Promise.reject(this.configFailure) : Promise.resolve(['appendfsync', this.fsync]),
+  );
 
   info(): Promise<string> {
     if (this.failure) return Promise.reject(this.failure);
@@ -23,16 +29,17 @@ class FakeRedisClient extends EventEmitter {
   }
 }
 
-function build(client: FakeRedisClient) {
+function build(client: FakeRedisClient, Check = RedisDurabilityCheck) {
   const registry = new ReadinessCheckRegistry();
   const error = vi.fn();
-  const check = new RedisDurabilityCheck(
+  const warn = vi.fn();
+  const check = new Check(
     { getClient: () => client } as unknown as RedisService,
     registry,
-    fakePinoLogger({ error }),
+    fakePinoLogger({ error, warn }),
   );
   const readiness = () => registry.all()[0].check();
-  return { check, readiness, error };
+  return { check, readiness, error, warn };
 }
 
 async function bootWithoutRedis(client: FakeRedisClient) {
@@ -91,7 +98,7 @@ describe('RedisDurabilityCheck', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     // The readiness body is public, so only the log names the setting.
-    await expect(readiness()).rejects.toThrow(/^redis cannot hold auth state$/);
+    await expect(readiness()).rejects.toThrow(/^redis would lose state it holds$/);
     expect(error).toHaveBeenCalledTimes(1);
     expect(error).toHaveBeenCalledWith(expect.stringContaining('appendonly is off'));
 
@@ -120,7 +127,16 @@ describe('RedisDurabilityCheck', () => {
 
     client.connect();
 
-    await expect(readiness()).rejects.toThrow(/cannot hold auth state/);
+    await expect(readiness()).rejects.toThrow(/would lose state it holds/);
+  });
+
+  it('does not ask how often Redis writes to disk when the service publishes no events', async () => {
+    const client = new FakeRedisClient();
+    client.fsync = 'everysec';
+
+    await expect(build(client).check.onModuleInit()).resolves.toBeUndefined();
+
+    expect(client.config).not.toHaveBeenCalled();
   });
 
   it('stops listening on shutdown', async () => {
@@ -132,5 +148,49 @@ describe('RedisDurabilityCheck', () => {
     check.onApplicationShutdown();
 
     expect(client.listenerCount('ready')).toBe(0);
+  });
+});
+
+describe('RedisEventDurabilityCheck', () => {
+  it.each(['everysec', 'no'])('refuses a Redis that answers before the write is on disk (%s)', async (fsync) => {
+    const client = new FakeRedisClient();
+    client.fsync = fsync;
+
+    await expect(build(client, RedisEventDurabilityCheck).check.onModuleInit()).rejects.toThrow(
+      `appendfsync is ${fsync}, not always`,
+    );
+  });
+
+  it('boots on a Redis that writes to disk before it answers', async () => {
+    const { check, readiness, warn } = build(new FakeRedisClient(), RedisEventDurabilityCheck);
+
+    await expect(check.onModuleInit()).resolves.toBeUndefined();
+
+    await expect(readiness()).resolves.toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('boots with a warning when Redis does not let it read the setting', async () => {
+    const client = new FakeRedisClient();
+    const Refusal = ReplyError as new (message: string) => Error;
+    client.configFailure = new Refusal("NOPERM User jcool has no permissions to run the 'config|get' command");
+    const { check, readiness, warn } = build(client, RedisEventDurabilityCheck);
+
+    await expect(check.onModuleInit()).resolves.toBeUndefined();
+
+    await expect(readiness()).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('appendfsync'));
+  });
+
+  it('is not ready while the setting could not be asked for', async () => {
+    const client = new FakeRedisClient();
+    client.configFailure = new Error('Command timed out');
+    const { check, readiness } = build(client, RedisEventDurabilityCheck);
+
+    await expect(check.onModuleInit()).resolves.toBeUndefined();
+    await expect(readiness()).rejects.toThrow(/not verified/);
+
+    client.configFailure = undefined;
+    await expect(readiness()).resolves.toBeUndefined();
   });
 });

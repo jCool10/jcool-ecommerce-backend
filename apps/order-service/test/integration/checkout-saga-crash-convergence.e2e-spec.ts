@@ -39,7 +39,7 @@ import {
   sagaHandle,
   shortSessionFloorBeforeEach,
 } from '../setup/fixtures/checkout-saga.fixture';
-import { readReservationOrder } from '../setup/fixtures/inventory.fixture';
+import { readReservationOrder, seedStock } from '../setup/fixtures/inventory.fixture';
 import {
   auditLedgerInvariants,
   authorizePayment,
@@ -467,6 +467,55 @@ describe('Checkout saga crash convergence: worker restart (integration, two apps
       expect(payment.providerCaptures(orderId)).toBe(1);
       expect(await orderEventTypes(second, orderId)).toEqual(['order.placed', 'order.paid']);
       expect((await reservationsFor(second, orderId)).map(({ status }) => status)).toEqual(['COMMITTED']);
+      await expectSettledCleanly(second, sku);
+    },
+    WORKFLOW_TASK_TIMEOUT_MS + CASE_TIMEOUT_MS + 20_000,
+  );
+
+  it(
+    'keeps no stock for a rejected order when the Try runs again and finds some',
+    async () => {
+      // A Try budget the retried workflow task is still inside of, unlike the default's three seconds.
+      const env = {
+        ...CRASH_ENV,
+        CHECKOUT_TRY_TIMEOUT_MS: '45000',
+        CHECKOUT_RESERVE_WAIT_MS: '47000',
+        SAGA_ACTIVITY_TIMEOUT_MS: '55000',
+        CHECKOUT_RESERVING_ORPHAN_SEC: '60',
+      };
+      await first.close();
+      ({ app: first, pool: firstPool } = await createTestAppWithPool(env));
+      const sku = await seedSellableSku(first, { onHand: 0 });
+      const token = await buyerWithCart(first, sku.variantId);
+      const applyTryResult = hangAfter(ordersOf(first), 'applyTryResult');
+      const post = checkout(first, token);
+      const placing = post.then(
+        () => undefined,
+        () => undefined,
+      );
+      await applyTryResult.reached;
+      const [{ id: orderId }] = (await firstPool.query<{ id: string }>('SELECT id FROM orders')).rows;
+      expect((await readOrder(first, orderId)).status).toBe('REJECTED');
+
+      await seedStock(first, sku.variantId, ON_HAND);
+      // The buyer gives up, or closing the app would wait out the whole Try with them.
+      post.abort();
+      await first.close();
+      firstClosed = true;
+      await Promise.race([placing, sleep(1_000)]);
+      ({ app: second } = await createTestAppWithPool(env));
+      const tried = vi.spyOn(inventoryOf(second), 'tryReserve');
+
+      await expect(
+        Promise.race([
+          sagaHandle(second, orderId).result(),
+          sleep(WORKFLOW_TASK_TIMEOUT_MS + CONVERGE_MS).then(() => 'still running'),
+        ]),
+      ).resolves.toBe('COMPENSATED');
+      await expect(tried.mock.results[0].value).resolves.toBe('RESERVED');
+      expect((await readOrder(second, orderId)).status).toBe('REJECTED');
+      expect((await readReservationOrder(second, orderId))?.status).toBe('RELEASED');
+      expect((await readStock(second, sku.variantId))?.quantityReserved).toBe(0);
       await expectSettledCleanly(second, sku);
     },
     WORKFLOW_TASK_TIMEOUT_MS + CASE_TIMEOUT_MS + 20_000,

@@ -1,4 +1,4 @@
-import { CallHandler, ExecutionContext, HttpException, Injectable, NestInterceptor } from '@nestjs/common';
+import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { InjectMetric } from '@willsoto/nestjs-prometheus';
 import type { Request, Response } from 'express';
@@ -33,23 +33,29 @@ export class HttpMetricsInterceptor implements NestInterceptor {
     }
 
     const start = process.hrtime.bigint();
-    const record = (statusCode: number): void => {
-      const seconds = Number(process.hrtime.bigint() - start) / 1e9;
-      const labels = { method: request.method, route, status_code: statusCode };
+    const elapsed = (): number => Number(process.hrtime.bigint() - start) / 1e9;
+    const record = (seconds: number): void => {
+      const labels = { method: request.method, route, status_code: response.statusCode };
       this.duration.observe(labels, seconds);
       this.total.inc(labels);
     };
 
     return next.handle().pipe(
       tap({
-        next: () => record(response.statusCode),
-        error: (err: unknown) => record(statusFromError(err)),
+        next: () => record(elapsed()),
+        // The exception filters have yet to choose the status, and some routes have filters of their own:
+        // the answer itself is the only place that is right for all of them.
+        error: () => {
+          const seconds = elapsed();
+          afterAnswer(response, () => record(seconds));
+        },
       }),
     );
   }
 }
 
-// On the error path response.statusCode isn't set yet; derive it from the exception (non-HttpException → 500).
-function statusFromError(err: unknown): number {
-  return err instanceof HttpException ? err.getStatus() : 500;
+function afterAnswer(response: Response, callback: () => void): void {
+  // Closed already when the client left first: the filters still run, before the next macrotask.
+  if (response.closed) setImmediate(callback);
+  else response.once('close', callback);
 }

@@ -9,7 +9,7 @@ import { HealthModule } from '@jcool/platform/health';
 import { HttpExceptionFilter } from '@jcool/platform/interface';
 import { MetricsModule } from '@jcool/platform/metrics';
 import { CanonicalLogInterceptor, ObservabilityLoggerModule, clsModuleOptions } from '@jcool/platform/observability';
-import { RedisModule } from '@jcool/platform/redis';
+import { RedisEventDurabilityCheck, RedisModule } from '@jcool/platform/redis';
 import { RetentionModule } from '@jcool/platform/retention';
 import configuration from './config/configuration';
 import { validate } from './config/env.validation';
@@ -44,6 +44,7 @@ import { PaymentModule } from './modules/payment/payment.module';
     PaymentModule,
   ],
   providers: [
+    RedisEventDurabilityCheck,
     { provide: APP_INTERCEPTOR, useClass: CanonicalLogInterceptor },
     { provide: APP_FILTER, useClass: HttpExceptionFilter },
   ],
