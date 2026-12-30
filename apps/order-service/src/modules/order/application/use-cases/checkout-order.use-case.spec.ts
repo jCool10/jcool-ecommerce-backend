@@ -1,4 +1,9 @@
-import { ConflictException, HttpException, InternalServerErrorException } from '@nestjs/common';
+import {
+  ConflictException,
+  HttpException,
+  InternalServerErrorException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import type { ClsService } from 'nestjs-cls';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
@@ -32,6 +37,7 @@ const OTHER_SKU = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const SCOPE = 'user:u1';
 const KEY = '9f8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
 const DEADLINE_SEC = 3600;
+const MIN_TOTAL = 20_000;
 const PLACED_AT = new Date('2026-10-20T08:00:00.000Z');
 
 function skuView(overrides: Partial<OrderSkuView> = {}): OrderSkuView {
@@ -109,7 +115,12 @@ function build(
     get: () => ({ scope: SCOPE, key: KEY }),
   } as unknown as ClsService;
   const config = fakeConfigService({
-    checkoutSaga: { paymentDeadlineSec: DEADLINE_SEC, tryTimeoutMs: 3_000, reserveWaitMs: 6_000 },
+    checkoutSaga: {
+      paymentDeadlineSec: DEADLINE_SEC,
+      tryTimeoutMs: 3_000,
+      reserveWaitMs: 6_000,
+      minTotalMinor: MIN_TOTAL,
+    },
     'stockGate.mode': opts.gateMode ?? 'off',
   });
 
@@ -160,6 +171,48 @@ describe('CheckoutOrderUseCase', () => {
     );
 
     expect(outcomes).toEqual(Object.keys(carts).map((label) => [label, 400, 0]));
+  });
+
+  it.each([
+    ['worth nothing', 0, 1],
+    ['one dong short', MIN_TOTAL - 1, 1],
+    ['of several units still short', 9_999, 2],
+  ])('refuses a cart %s with 422, holding no stock for an order nobody could pay', async (_case, price, quantity) => {
+    const { useCase, spies } = build({
+      lines: [{ skuId: SKU, quantity }],
+      views: [skuView({ unitPriceMinor: price })],
+      gateMode: 'enforce',
+    });
+
+    const error: unknown = await useCase.execute('u1').catch((thrown: unknown) => thrown);
+
+    expect(error).toBeInstanceOf(UnprocessableEntityException);
+    expect((error as UnprocessableEntityException).getResponse()).toEqual({
+      code: 'ORDER_TOTAL_TOO_LOW',
+      minTotalMinor: MIN_TOTAL,
+      currency: 'VND',
+    });
+    expect(spies.createReserving).not.toHaveBeenCalled();
+    expect(spies.admit).not.toHaveBeenCalled();
+  });
+
+  it('returns the order the key already placed, though the cart has since become too cheap', async () => {
+    const { useCase, spies } = build({
+      placedUnderKey: savedOrder(OrderStatus.PENDING, 'order-earlier'),
+      views: [skuView({ unitPriceMinor: 1 })],
+    });
+
+    await expect(useCase.execute('u1')).resolves.toMatchObject({ id: 'order-earlier' });
+    expect(spies.createReserving).not.toHaveBeenCalled();
+  });
+
+  it('takes a cart worth exactly the minimum', async () => {
+    const { useCase } = build({
+      lines: [{ skuId: SKU, quantity: 1 }],
+      views: [skuView({ unitPriceMinor: MIN_TOTAL })],
+    });
+
+    await expect(useCase.execute('u1')).resolves.toMatchObject({ totalAmountMinor: MIN_TOTAL });
   });
 
   it('prices each line from its own SKU, whatever order the batch read came back in', async () => {

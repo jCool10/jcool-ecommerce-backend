@@ -184,7 +184,7 @@ Stated plainly, because a reviewer will find them anyway. The reasoning behind e
 - **Backups are a manual `pg_dump`.** Nothing runs or checks them on a schedule.
 - **Every write waits on the id-service.** No service mints ids in process, so a write answers `503` while the id-service is unreachable.
 - **Order confirmation and refund mail are at-most-once.** A failed send is counted, not retried, because a retry could send up to eight.
-- **Refunds are full, admin-initiated and Stripe-only; a refund Stripe fails is a person's job.** The order goes back to `PAID`, or stays `REFUNDED` when Stripe fails the refund after it had succeeded; the money is counted as owed, and the shop cannot retry it.
+- **Refunds are full, admin-initiated and Stripe-only; a refund Stripe fails is a person's job.** The order goes back to `PAID`, or stays `REFUNDED` when Stripe fails the refund after it had succeeded; the shop cannot retry it, so an alert fires until the money went back through Stripe or an admin recorded paying it by hand. Bank disputes are tracked, and block such a payment while they are open, but answering one is done in the Stripe dashboard.
 - **A pending refund is checked at most hourly.** The run asks Stripe again with backoff capped at an hour, so an order can read `REFUNDING` for up to an hour after Stripe settles its refund, even when the `refund.*` webhook already settled the payment side.
 - **Auth mail is sent synchronously, outside the outbox**, so its raw token never lands in Postgres.
 - **Checkout needs the api, stock, payment, the id-service and Temporal at once.** Temporal is one self-hosted server; while it is down, checkout and cancel answer `503` and catalog and cart keep serving.

@@ -5,6 +5,7 @@ import {
   Inject,
   Injectable,
   InternalServerErrorException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ClsService } from 'nestjs-cls';
@@ -53,6 +54,7 @@ const REFUSED: ReadonlySet<ReserveOutcome> = new Set(['OUT_OF_STOCK', 'CONTENDED
 @Injectable()
 export class CheckoutOrderUseCase {
   private readonly paymentDeadlineMs: number;
+  private readonly minTotalMinor: number;
 
   constructor(
     @Inject(ORDER_REPOSITORY) private readonly orderRepo: OrderRepositoryPort,
@@ -68,7 +70,9 @@ export class CheckoutOrderUseCase {
     private readonly logger: PinoLogger,
   ) {
     logger.setContext(LOG_CONTEXT);
-    this.paymentDeadlineMs = config.getOrThrow<CheckoutSagaConfig>('checkoutSaga').paymentDeadlineSec * 1000;
+    const { paymentDeadlineSec, minTotalMinor } = config.getOrThrow<CheckoutSagaConfig>('checkoutSaga');
+    this.paymentDeadlineMs = paymentDeadlineSec * 1000;
+    this.minTotalMinor = minTotalMinor;
   }
 
   async execute(userId: string): Promise<OrderView> {
@@ -88,6 +92,16 @@ export class CheckoutOrderUseCase {
     const { currency, items } = await this.snapshotCart(userId);
     const now = new Date();
     const draft = Order.create(userId, currency, items).reserve(now, new Date(now.getTime() + this.paymentDeadlineMs));
+    if (draft.totalAmountMinor < this.minTotalMinor) {
+      // The cart or its prices may have changed since the first try, whose order still stands.
+      const placed = await this.orderRepo.findByIdempotencyKey(userId, idempotency.key);
+      if (placed) return this.settle({ created: false, order: placed }, idempotency);
+      throw new UnprocessableEntityException({
+        code: 'ORDER_TOTAL_TOO_LOW',
+        minTotalMinor: this.minTotalMinor,
+        currency,
+      });
+    }
     if (this.gate.active) {
       return this.placeThroughGate(draft, idempotency);
     }

@@ -10,18 +10,22 @@ import { PAYMENT_ORDER_REPOSITORY } from './application/ports/payment-order-repo
 import { PAYMENT_REFUND_REPOSITORY } from './application/ports/payment-refund-repository.port';
 import { RECONCILE_SWEEP_LOCK } from './application/ports/reconcile-sweep-lock.port';
 import { PAYMENT_PARTICIPANT } from './application/public/payment-participant.port';
+import { ChargeStandingRecorder } from './application/charge-standing-recorder';
 import { PaymentParticipantFacade } from './application/payment-participant.facade';
 import {
   CancelPaymentUseCase,
   CapturePaymentUseCase,
   HandlePaymentWebhookUseCase,
   OpenPaymentSessionUseCase,
+  ProcessDisputeWebhookEventUseCase,
   ProcessRefundWebhookEventUseCase,
   ProcessTccWebhookEventUseCase,
   ProcessWebhookEventUseCase,
   ReconcileTccPaymentsUseCase,
   RecordAuthorizationUseCase,
+  RefreshChargeStandingsUseCase,
   RefundPaymentUseCase,
+  SettleFailedRefundUseCase,
   SweepWebhookEventsUseCase,
 } from './application/use-cases';
 import { DrizzlePaymentRepository } from './infrastructure/payment.repository';
@@ -31,6 +35,7 @@ import { DrizzleWebhookEventRepository } from './infrastructure/webhook-event.re
 import { DrizzleTransactionRunner } from './infrastructure/drizzle-transaction-runner';
 import { PgAdvisoryReconcileSweepLock } from './infrastructure/pg-advisory-reconcile-sweep-lock';
 import { PAYMENT_AUTHORIZATION_COLLECTOR_PROVIDERS } from './infrastructure/payment-authorization.collector';
+import { REFUND_DEBT_COLLECTOR_PROVIDERS } from './infrastructure/refund-debt.collector';
 import { StripeGatewayAdapter, type StripeGatewayOptions } from './infrastructure/gateway/stripe-gateway.adapter';
 import { isStripeUnavailable } from './infrastructure/gateway/stripe-fault-classification';
 import {
@@ -81,19 +86,24 @@ function createPaymentGateway(config: ConfigService, breakers: CircuitBreakerFac
     { provide: PAYMENT_ORDER_REPOSITORY, useClass: DrizzlePaymentOrderRepository },
     { provide: PAYMENT_REFUND_REPOSITORY, useClass: DrizzlePaymentRefundRepository },
     { provide: RECONCILE_SWEEP_LOCK, useClass: PgAdvisoryReconcileSweepLock },
+    ChargeStandingRecorder,
     ProcessWebhookEventUseCase,
     ProcessTccWebhookEventUseCase,
     ProcessRefundWebhookEventUseCase,
+    ProcessDisputeWebhookEventUseCase,
     HandlePaymentWebhookUseCase,
     ReconcileTccPaymentsUseCase,
+    RefreshChargeStandingsUseCase,
     ReconciliationScheduler,
     RecordAuthorizationUseCase,
     OpenPaymentSessionUseCase,
     CapturePaymentUseCase,
     CancelPaymentUseCase,
     RefundPaymentUseCase,
+    SettleFailedRefundUseCase,
     { provide: PAYMENT_PARTICIPANT, useClass: PaymentParticipantFacade },
     ...PAYMENT_AUTHORIZATION_COLLECTOR_PROVIDERS,
+    ...REFUND_DEBT_COLLECTOR_PROVIDERS,
     // Registers itself with the shared retention registry on init; nothing here drives it.
     SweepWebhookEventsUseCase,
   ],

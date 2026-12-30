@@ -2,6 +2,8 @@ import { vi } from 'vitest';
 import type { PaymentGatewayPort } from '../application/ports/payment-gateway.port';
 import type { PaymentOrderRepositoryPort } from '../application/ports/payment-order-repository.port';
 import type { PaymentRepositoryPort } from '../application/ports/payment-repository.port';
+import type { WebhookEventRepositoryPort } from '../application/ports/webhook-event-repository.port';
+import { WebhookEvent } from '../domain/webhook-event.entity';
 
 /**
  * Whole-port doubles for Payment's outbound seams. They live here rather than in
@@ -23,6 +25,8 @@ export function fakePaymentRepository(overrides: Partial<PaymentRepositoryPort> 
     findStaleTcc: vi.fn(),
     bumpUpdatedAt: vi.fn(),
     incrementKeyGen: vi.fn(),
+    findChargesToReread: vi.fn(),
+    recordDisputeStage: vi.fn(),
     ...overrides,
   };
 }
@@ -40,7 +44,34 @@ export function fakePaymentGateway(overrides: Partial<PaymentGatewayPort> = {}):
     voidIntent: vi.fn(),
     refundIntent: vi.fn(),
     retrieveRefund: vi.fn(),
+    retrieveDispute: vi.fn(),
+    readCharge: vi.fn(),
     ...overrides,
+  };
+}
+
+/** Remembers the provider event ids it saw, so a second delivery reads as a duplicate. */
+export function fakeWebhookEventRepository() {
+  const seen = new Set<string>();
+  return {
+    insertIfNew: vi.fn<WebhookEventRepositoryPort['insertIfNew']>((input) => {
+      const inserted = !seen.has(input.providerEventId);
+      seen.add(input.providerEventId);
+      const row = WebhookEvent.rehydrate({
+        id: input.id ?? 'unminted',
+        provider: input.provider,
+        providerEventId: input.providerEventId,
+        type: input.type,
+        payload: input.payload,
+        status: 'RECEIVED',
+        receivedAt: new Date(),
+        processedAt: null,
+      });
+      return Promise.resolve({ inserted, event: row });
+    }),
+    markProcessed: vi.fn<WebhookEventRepositoryPort['markProcessed']>().mockResolvedValue(undefined),
+    markSkipped: vi.fn<WebhookEventRepositoryPort['markSkipped']>().mockResolvedValue(undefined),
+    deleteReceivedBefore: vi.fn<WebhookEventRepositoryPort['deleteReceivedBefore']>(),
   };
 }
 

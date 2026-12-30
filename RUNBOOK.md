@@ -89,6 +89,8 @@ Conventions used below:
         - [CheckoutSagaClosedAbnormally](#checkoutsagaclosedabnormally)
         - [CheckoutCompensationConflict](#checkoutcompensationconflict)
         - [PaymentAuthorizationUncaptured](#paymentauthorizationuncaptured)
+        - [PaymentAuthorizationMismatch](#paymentauthorizationmismatch)
+        - [PaymentReconcileStale](#paymentreconcilestale)
         - [CheckoutInvariantViolation](#checkoutinvariantviolation)
         - [CheckoutInvariantCheckerSilent](#checkoutinvariantcheckersilent)
         - [CheckoutLateAuthorization](#checkoutlateauthorization)
@@ -116,11 +118,14 @@ Conventions used below:
     - [Refund an order](#refund-an-order)
     - [A refund will not finish](#a-refund-will-not-finish)
     - [Stripe failed a refund](#stripe-failed-a-refund)
+    - [A buyer disputes a charge](#a-buyer-disputes-a-charge)
+      - [A debt under an unclear dispute](#a-debt-under-an-unclear-dispute)
     - [A refund issued outside the shop](#a-refund-issued-outside-the-shop)
     - [Turn refunds on](#turn-refunds-on)
     - [Its alerts](#its-alerts-1)
       - [OrderRefundStuck](#orderrefundstuck)
       - [PaymentRefundFailed](#paymentrefundfailed)
+      - [PaymentDisputeOpened](#paymentdisputeopened)
       - [PaymentRefundUntracked](#paymentrefunduntracked)
   - [Put the gateway in front of the api](#put-the-gateway-in-front-of-the-api)
     - [Before the gateway change reaches `main`](#before-the-gateway-change-reaches-main)
@@ -504,7 +509,7 @@ When a sweep is actively working off a backlog the planner correctly prefers a s
 
 ## A refund is owed
 
-`payment_refund_owed_total` rising means a buyer's money is with the shop and nothing in the shop will return it. **Nothing refunds automatically**: the only refund the shop makes is an admin's full refund of a `PAID` order ([Refunds](#refunds)), so every increment is a person's job, and nothing retries it away.
+`payment_refund_owed_total` rising means a buyer's money is with the shop and nothing in the shop will return it. **Nothing refunds automatically**: the only refund the shop makes is one an admin asks for ([Refunds](#refunds)), so every increment is a person's job, and nothing retries it away. The counter says that it happened, not that it is still owed: `payment_refund_owed_oldest_seconds` says that, for `refund_failed` ones.
 
 | `source`         | Who saw it                                                                                                                                          | Alert                                         |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
@@ -527,7 +532,7 @@ FROM payments WHERE order_id = '<orderId>';
 SELECT id, status, finalize_reason, total_amount FROM orders WHERE id = '<orderId>';
 ```
 
-An order in `CANCELLED` / `EXPIRED` / `FAILED` carrying a `SUCCEEDED` payment is owed a refund. Refund `provider_intent_id` in the gateway's own dashboard; the order and the stock are already correct and must not be edited to match. The shop's refund does not apply here: it refunds only a `PAID` order. If the order reads `PAID`, nothing is owed: the saga captured that charge itself, and an admin refunds it as in [Refund an order](#refund-an-order) if it must be. When no local payment matches the session at all, the gateway dashboard is the only record, and the refund is owed from the session's payment intent once its `payment_status` reads `paid`.
+An order in `CANCELLED` / `EXPIRED` / `FAILED` carrying a `SUCCEEDED` payment is owed a refund: an admin refunds it as in [Refund an order](#refund-an-order), which returns the money and leaves the order and the stock as they are, already correct. If the order reads `PAID`, nothing is owed: the saga captured that charge itself, and an admin refunds it as in [Refund an order](#refund-an-order) if it must be. When no local payment matches the session at all, the gateway dashboard is the only record, and the refund is owed from the session's payment intent once its `payment_status` reads `paid`.
 
 To find every candidate rather than chase one log line — orders that died holding money that was never resolved — list the attempts that hold or took money, then keep the ones whose order died:
 
@@ -685,7 +690,7 @@ Never pass `--show-values` or `--decrypt-variables` in CI. The repo is public, a
 
 The payment-service creates a Stripe Checkout Session when the order-service asks for one on `/pay`, and records the authorization from the webhook. Production refuses to boot without `STRIPE_SECRET_KEY` and `STRIPE_SUCCESS_URL`, so set all four variables on the `payment-service` before the deploy that needs them. All of them are declared `preserve()`d in `.railway/railway.ts`, so an apply never reverts them. The api's copies were deleted at the [checkout cut-over](#cut-checkout-over-to-the-order-service).
 
-1. **Create the webhook endpoint** in the Stripe dashboard, in test mode: URL `https://<public domain>/webhooks/payment`, events `checkout.session.completed`, `checkout.session.expired`, `refund.created`, `refund.updated` and `refund.failed` (the refund events are part of [Turn refunds on](#turn-refunds-on)). The gateway routes that path to the payment-service. Copy its signing secret (`whsec_…`).
+1. **Create the webhook endpoint** in the Stripe dashboard, in test mode: URL `https://<public domain>/webhooks/payment`, events `checkout.session.completed`, `checkout.session.expired`, `refund.created`, `refund.updated`, `refund.failed`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `charge.dispute.funds_withdrawn` and `charge.dispute.funds_reinstated` (the refund and dispute events are part of [Turn refunds on](#turn-refunds-on)). The gateway routes that path to the payment-service. Copy its signing secret (`whsec_…`).
 2. **Set the payment-service variables**, the secret key last, each without a deploy of its own:
 
    ```bash
@@ -1245,7 +1250,7 @@ With the replicas stopped (`railway down --service id-service --yes`) the wait s
 
 ## Checkout saga
 
-Checkout is a saga across five services, with its state in Temporal ([decision record](./docs/system-architecture.md#checkout-saga-orchestration-on-temporal-tcc-on-stock-and-payment)). The order-service orchestrates; the inventory-service and the payment-service are its two participants, each with a database of its own and a per-order header that fences a late command; the api and the user-service answer reads. The pivot is the capture, under Stripe manual capture: everything before it is undone by a release and a void, and after it the order is `PAID`, which only an admin's refund undoes ([Refunds](#refunds)). So money taken on an order that is not `PAID` is not a state the saga heals; it is [a refund owed](#a-refund-is-owed).
+Checkout is a saga across five services, with its state in Temporal ([decision record](./docs/system-architecture.md#checkout-saga-orchestration-on-temporal-tcc-on-stock-and-payment)). The order-service orchestrates; the inventory-service and the payment-service are its two participants, each with a database of its own and a per-order header that fences a late command; the api and the user-service answer reads. The pivot is the capture, under Stripe manual capture: everything before it is undone by a release and a void, and after it the order is `PAID`, which only an admin's refund undoes ([Refunds](#refunds)). So money taken on an order that is not `PAID` is not a state the saga heals: an admin [refunds it](#refund-an-order), and the saga then finishes.
 
 This chapter is the operator's route through it:
 
@@ -1374,7 +1379,7 @@ Only as in [Temporal down](#temporal-down): once Temporal answers, for a run tha
 
 #### Settle a payment by hand
 
-Only for an order with no running run ([Read a saga](#read-a-saga)). A void or capture made in the Stripe dashboard never reaches the database: the webhook handles only `checkout.session.*` and `refund.*` events, so the payment rows keep reading `AUTHORIZED`, and the alerts and the invariant checker that read them keep firing. Settle it through the rows instead, which are the payment-service's, in `payment-postgres`:
+Only for an order with no running run ([Read a saga](#read-a-saga)). A void or capture made in the Stripe dashboard never reaches the database: the webhook handles only `checkout.session.*`, `refund.*` and `charge.dispute.*` events, so the payment rows keep reading `AUTHORIZED`, and the alerts and the invariant checker that read them keep firing. Settle it through the rows instead, which are the payment-service's, in `payment-postgres`:
 
 - **Void.** Cancel the header and let the reconcile sweep call Stripe: `UPDATE payment_orders SET status = 'CANCELLED' WHERE order_id = '<order id>' AND status IN ('OPEN', 'AUTHORIZED');`. Once the attempt is `ORDER_STALE_THRESHOLD_SEC` (120) old, the next `RECONCILE_INTERVAL_MS` tick voids its PaymentIntent and records the attempt `VOIDED`. `RECONCILE_ENABLED` must not be `false` on the payment-service.
 - **Capture**, only for a `PAID` order. Capture the PaymentIntent in the Stripe dashboard, then record what the participant's own capture writes: `UPDATE payments SET status = 'SUCCEEDED', updated_at = now() WHERE order_id = '<order id>' AND status = 'AUTHORIZED'; UPDATE payment_orders SET status = 'CAPTURED' WHERE order_id = '<order id>' AND status = 'AUTHORIZED';`.
@@ -1396,7 +1401,7 @@ node -e 'fetch(`${process.env.INVENTORY_SERVICE_URL}/internal/v1/reservations/${
 
 The saga's alerts are in `infra/prometheus/rules/checkout-saga.yml`, the queue's in `messaging.yml`, and `ApiScrapeDown`, `OrderScrapeDown`, `InventoryScrapeDown` and `PaymentScrapeDown` in `scrape-targets.yml`. Each alert's description names its subsection below. Nothing routes alerts anywhere yet, so read the firing ones in Grafana Explore with `ALERTS{alertstate="firing"}`, or with `wget -qO- localhost:9090/api/v1/alerts` in the Prometheus container.
 
-Prometheus never scrapes Temporal. The order-service (`job="jcool-order"`) reads every saga gauge from Temporal while it answers `/metrics`, within 2s, and reports `checkout_saga_engine_up`: 1 when every read answered, else 0, with the other saga gauges withdrawn rather than held. The checker's series come from the order-service too. Each queue's gauges come from its consumer (`order-events` from the order-service, `api-events` from the api) and `payment_authorized_uncaptured_oldest_seconds` from the payment-service's Postgres; each keeps its last value when a read fails. `order_overdue_oldest_seconds` and `order_refunding_oldest_seconds` come from `order-postgres` the same way. These three Postgres gauges have no series until their first read succeeds, and `collector_last_success_timestamp_seconds{collector}` dates the last one ([DatabaseGaugeStale](#databasegaugestale)).
+Prometheus never scrapes Temporal. The order-service (`job="jcool-order"`) reads every saga gauge from Temporal while it answers `/metrics`, within 2s, and reports `checkout_saga_engine_up`: 1 when every read answered, else 0, with the other saga gauges withdrawn rather than held. The checker's series come from the order-service too. Each queue's gauges come from its consumer (`order-events` from the order-service, `api-events` from the api) and `payment_authorized_uncaptured_oldest_seconds`, `payment_refund_owed_oldest_seconds`, `payment_disputes_open` and `payment_disputes_awaiting_response` from the payment-service's Postgres; each keeps its last value when a read fails. `order_overdue_oldest_seconds` and `order_refunding_oldest_seconds` come from `order-postgres` the same way. These Postgres gauges have no series until their first read succeeds, and `collector_last_success_timestamp_seconds{collector}` dates the last one ([DatabaseGaugeStale](#databasegaugestale)).
 
 The order-service's readiness includes Temporal ([Temporal down](#temporal-down)), but Railway only reads it at deploy: a running order-service keeps serving while Temporal is gone, and the gateway never probes it. So between deploys `CheckoutSagaEngineDown` and `CheckoutSagaWorkerStalled` are the only signals for it.
 
@@ -1481,7 +1486,7 @@ Then [read each saga](#read-a-saga):
 
 ##### DatabaseGaugeStale
 
-A gauge read from Postgres at scrape time has not been refreshed for over 5 minutes, for 5 minutes. It keeps its last value, so the alert built on it can neither fire nor clear. The `collector` label names it: `order-overdue` ([OrderStuckPastDeadline](#orderstuckpastdeadline)) and `order-refunding` ([OrderRefundStuck](#orderrefundstuck)) read `order-postgres`, `payment-authorization` ([PaymentAuthorizationUncaptured](#paymentauthorizationuncaptured)) reads `payment-postgres`.
+A gauge read from Postgres at scrape time has not been refreshed for over 5 minutes, for 5 minutes. It keeps its last value, so the alert built on it can neither fire nor clear. The `collector` label names it: `order-overdue` ([OrderStuckPastDeadline](#orderstuckpastdeadline)) and `order-refunding` ([OrderRefundStuck](#orderrefundstuck)) read `order-postgres`; `payment-authorization` ([PaymentAuthorizationUncaptured](#paymentauthorizationuncaptured)), `refund-owed` ([PaymentRefundFailed](#paymentrefundfailed)), `refund-pending` ([OrderRefundStuck](#orderrefundstuck)), `disputes-awaiting-response` ([PaymentDisputeOpened](#paymentdisputeopened)) and `disputes-open` (no alert) read `payment-postgres`.
 
 The service logs `database gauge read failed` at warn, at most once a minute, with the `collector` and the error. A connection error is the database or its pool; `query exceeded 2000ms` is a lock or a slow database. With every collector of one service stale, look at its database first. A process that has not read its database once since boot reports no gauge at all, which is [Saga metrics absent](#saga-metrics-absent).
 
@@ -1489,7 +1494,7 @@ The service logs `database gauge read failed` at warn, at most once a minute, wi
 
 A compensation found its participant in a state it cannot undo: `release_stock` or `restock` on stock already committed, or `cancel_payment` on money already captured. The activity logs `saga participant conflict; retrying until resolved by hand` at error, with the order id, and retries without limit. The run stays `COMPENSATING` and becomes [CheckoutSagaStuck](#checkoutsagastuck) once its deadline passes.
 
-Read the order and both headers ([Temporal down](#temporal-down)) and decide which side is right. For captured money, which is [a refund owed](#a-refund-is-owed), settle it by hand, note what you did, then terminate the run as in [Terminate a saga](#terminate-a-saga). For committed stock, terminate the run first, then [put the stock back](#put-committed-stock-back-by-hand). The run's retry would conflict forever otherwise. The restock clears the invariant checker's report on its next run; a refund changes no row the checker reads, so it keeps reporting that order until it leaves the checker's window ([CheckoutInvariantViolation](#checkoutinvariantviolation)).
+Read the order and both headers ([Temporal down](#temporal-down)) and decide which side is right. For captured money, refund the closed order as in [Refund an order](#refund-an-order): the run's next `cancel_payment` retry finds nothing left to cancel and the run finishes by itself. If Stripe fails that refund, the run finishes once the money is [recorded as paid by hand](#stripe-failed-a-refund). For committed stock, [terminate the run](#terminate-a-saga) first, since its retry would conflict forever, then [put the stock back](#put-committed-stock-back-by-hand). Both clear the invariant checker's report on its next run, except after a refund Stripe failed, however the money went back since (by hand, in the dashboard, or through a lost dispute): the header then stays `REFUND_FAILED`, and the checker keeps reporting that order until it leaves its window ([CheckoutInvariantViolation](#checkoutinvariantviolation)).
 
 A refund's run records its steps here too, logged `refund participant conflict; retrying until resolved by hand` at error, and its order stays `REFUNDING` meanwhile. Unlike a compensation, the refund's run is left open: put the participant right and its next retry carries on, through the restock, the `REFUNDED` write and the buyer's mail ([A refund will not finish](#a-refund-will-not-finish)).
 
@@ -1525,13 +1530,37 @@ Then [read each saga](#read-a-saga):
 - **Order `CONFIRMING`, run in `CAPTURING`.** The capture keeps failing at the gateway; `describe` shows why.
 - **No running run.** Nothing will settle it. [Settle it by hand](#settle-a-payment-by-hand): capture if the order is `PAID`, void otherwise.
 
+##### PaymentAuthorizationMismatch
+
+`tcc_branch_total{op="record_authorization",outcome="amount_mismatch"}` rose in the last 30 minutes: Stripe authorized another amount or currency than the order's payment header holds. The payment-service logs `authorization does not match the order total; left for the cancel to void` at error, with `orderId`, `expected` and `hold`, and records nothing, so the saga never captures it. The order expires at its deadline and the saga's cancel voids the hold.
+
+The session is created with the header's own amount, so this never happens by itself. Look for what changed one of the two: a hand edit of `payment_orders`, a session edited in Stripe, or a deploy that computes the amount differently. If a deploy started it, every checkout after it is affected: [freeze checkout](#freeze-checkout) and roll back.
+
+```sql
+-- payment-postgres; compare with the session's amount_total in Stripe
+SELECT o.order_id, o.status, o.amount_minor, o.currency, p.id AS payment_id, p.status AS payment_status, p.provider_session_id
+FROM payment_orders o JOIN payments p ON p.order_id = o.order_id WHERE o.order_id = '<order id>';
+```
+
+After the deadline, check in Stripe that the PaymentIntent reads `canceled`. One still `requires_capture` is voided as in [Settle a payment by hand](#settle-a-payment-by-hand).
+
+##### PaymentReconcileStale
+
+No payment-service replica has finished a reconcile run for 5 minutes, for 5 more, or none has since it booted. The run asks Stripe about payments whose webhook never came and voids what a cancelled order still holds. Webhooks go on settling payments meanwhile, so what is lost is the safety net: a payment whose webhook Stripe could not deliver expires with its order, and a hold left by a cancel stays on the card.
+
+A run counts when it had nothing to do, or when at least one payment it looked at went through. The payment-service's logs say which case this is:
+
+- **`reconciliation sweep completed` with `errors` equal to `scanned`**: every payment fails, which is Stripe refusing or not answering. Check the service's Stripe breaker and `STRIPE_SECRET_KEY`.
+- **`reconciliation tick failed`**: the sweep itself threw, most likely on its database.
+- **Neither**: the sweep is off (`RECONCILE_ENABLED=false`) or its interval is longer than the alert allows (`RECONCILE_INTERVAL_MS`, 60000 by default; keep it well under 5 minutes).
+
 ##### CheckoutInvariantViolation
 
 Every `CHECKOUT_INVARIANT_INTERVAL_MS`, the checker reads the saga orders that settled between `CHECKOUT_INVARIANT_WINDOW_SEC` and `CHECKOUT_INVARIANT_SETTLE_SEC` ago, never before `CHECKOUT_INVARIANT_NOT_BEFORE`. It skips any whose run is still `Running`, asks both participants how they stand, and then skips any order whose status or `updated_at` moved while it read them (a refund that failed goes `PAID` → `REFUNDING` → `PAID`, which the status alone hides). A `REFUNDING` order is never judged: its refund run owns it. It fixes nothing. Each broken order is logged at error as `checkout invariant violated`, with `orderId`, `kind` and `status`, on every run. The gauge is the count from the last complete run. It clears once the rows the checker reads agree again, or once the order leaves the window. A fix made outside those rows, such as a refund or a stock correction, leaves its kind firing for up to `CHECKOUT_INVARIANT_WINDOW_SEC` (24h), and a second order of the same kind goes unseen behind it meanwhile: check the error log for new order ids.
 
 | `kind`                     | Means                                               | Put it right                                                                                                                                                                                                                                                 |
 | -------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `captured_without_paid`    | Money taken on an order that is not `PAID` or `REFUNDED` | [A refund is owed](#a-refund-is-owed); the kind stays until the window passes                                                                                                                                                                           |
+| `captured_without_paid`    | Money taken on an order that is not `PAID` or `REFUNDED`, and not returned | [Refund the order](#refund-an-order); the next run clears it. If Stripe fails that refund, [pay it by hand](#stripe-failed-a-refund), and the kind stays until the window passes |
 | `paid_without_capture`     | `PAID`, but the payment header is neither `CAPTURED` nor `REFUND_FAILED` (a refund Stripe failed leaves the order `PAID` under that header) | If the PaymentIntent still reads `requires_capture` in Stripe, capture it as in [Settle a payment by hand](#settle-a-payment-by-hand). A `REFUNDING` or `REFUNDED` header on a `PAID` order is a refund settled by hand halfway: [A refund will not finish](#a-refund-will-not-finish) |
 | `paid_without_commit`      | `PAID`, but the stock was never committed           | The goods are sold but still counted on hand: correct the variant's stock by hand (`POST /admin/inventory/:variantId/adjust`, served by the inventory-service); the kind stays until the window passes                                                       |
 | `orphan_hold`              | Not `PAID`, and the stock is still `HELD`           | The lapsed-hold sweep releases it once `hold_until` passes; one held past that is the sweep failing                                                                                                                                                          |
@@ -1572,7 +1601,7 @@ The oldest job waiting on a queue (the alert's `queue` label) has waited over a 
 
 ##### Saga metrics absent
 
-`CheckoutSagaMetricsAbsent`, `PaymentMetricsAbsent` and `MessagingQueueMetricsAbsent` mean the service that owns a series is being scraped but its `/metrics` lacks it, so the alerts built on it cannot fire. The saga series, `order_refunding_oldest_seconds` and `order_overdue_oldest_seconds` (read from `order-postgres`, behind [OrderRefundStuck](#orderrefundstuck) and [OrderStuckPastDeadline](#orderstuckpastdeadline)) and the `order-events` gauge come from the order-service and join its `up`, and `CheckoutSagaMetricsAbsent` fires when `checkout_saga_engine_up` or either of those two is missing; the `api-events` gauge comes from the api and joins the api's (`MessagingQueueMetricsAbsent` has one branch per queue, told apart by the `queue` label); `payment_authorized_uncaptured_oldest_seconds` comes from the payment-service, and `PaymentMetricsAbsent` joins that service's `up`. Each collector is a provider of its module and only reports from the process that owns the metrics registry. A series goes missing when that module is not in the app that serves `/metrics`, for example after it moved to another service. A gauge read from Postgres is also missing while its process has not read the database once since boot, which it logs as `database gauge read failed`. `observability-metrics.e2e-spec.ts` fails, in each of the three, on a build that drops one, so first check which build is deployed, then what the service serves:
+`CheckoutSagaMetricsAbsent`, `PaymentMetricsAbsent` and `MessagingQueueMetricsAbsent` mean the service that owns a series is being scraped but its `/metrics` lacks it, so the alerts built on it cannot fire. The saga series, `order_refunding_oldest_seconds` and `order_overdue_oldest_seconds` (read from `order-postgres`, behind [OrderRefundStuck](#orderrefundstuck) and [OrderStuckPastDeadline](#orderstuckpastdeadline)) and the `order-events` gauge come from the order-service and join its `up`, and `CheckoutSagaMetricsAbsent` fires when `checkout_saga_engine_up` or either of those two is missing; the `api-events` gauge comes from the api and joins the api's (`MessagingQueueMetricsAbsent` has one branch per queue, told apart by the `queue` label); `payment_authorized_uncaptured_oldest_seconds`, `payment_refund_owed_oldest_seconds`, `payment_refund_pending_oldest_seconds` and `payment_disputes_awaiting_response` come from the payment-service, and `PaymentMetricsAbsent` joins that service's `up` and fires when any of the four is missing. Each collector is a provider of its module and only reports from the process that owns the metrics registry. A series goes missing when that module is not in the app that serves `/metrics`, for example after it moved to another service. A gauge read from Postgres is also missing while its process has not read the database once since boot, which it logs as `database gauge read failed`. `observability-metrics.e2e-spec.ts` fails, in each of the three, on a build that drops one, so first check which build is deployed, then what the service serves:
 
 ```sh
 # container (prometheus)
@@ -1581,7 +1610,7 @@ wget -qO- --header "Authorization: Bearer $METRICS_TOKEN" "http://$ORDER_TARGET/
 wget -qO- --header "Authorization: Bearer $METRICS_TOKEN" "http://$API_TARGET/metrics" \
   | grep -E '^messaging_queue_oldest_waiting_seconds'
 wget -qO- --header "Authorization: Bearer $METRICS_TOKEN" "http://$PAYMENT_TARGET/metrics" \
-  | grep -E '^payment_authorized_uncaptured_oldest_seconds'
+  | grep -E '^payment_(authorized_uncaptured_oldest_seconds|refund_owed_oldest_seconds|disputes_awaiting_response)'
 ```
 
 ##### ApiScrapeDown
@@ -1716,7 +1745,7 @@ No process sees both values of a rule below, so nothing checks it at boot, with 
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | inventory-service `INVENTORY_TRY_LOCK_TIMEOUT_MS` (2000) + 250 + the id mint < order-service `CHECKOUT_TRY_TIMEOUT_MS` (3000)                                                                                                     | The order-service gives a Try that long over HTTP, then aborts it and fences the hold with a release. The inventory-service starts its lock budget after minting the hold ids, and lets each statement run 250 ms past it so that a lock wait surfaces as `LOCK_BUDGET_EXHAUSTED` rather than a slow statement. A budget that reaches the order-service's turns contended Tries into timeouts the service would have answered                                                                   |
 | 4 × payment-service `PAYMENT_CAPTURE_TIMEOUT_MS` (10000) + 1000 ≤ order-service `PAYMENT_COMMAND_TIMEOUT_MS` (45000)                                                                                                              | A cancel there chains up to four Stripe calls, each bounded by `PAYMENT_CAPTURE_TIMEOUT_MS`. A command timeout under that sum aborts a cancel on the order-service's side while the payment-service is still carrying it out                                                                                                                                                                                                                                                                    |
-| order-service `CHECKOUT_PAY_CUTOFF_SEC` (1980) ≥ payment-service `PAYMENT_SESSION_MIN_TTL_SEC` (1800) + `PAYMENT_SESSION_EXPIRY_MARGIN_SEC` (120) + 60                                                                            | `/pay` opens a session only while the cutoff of the payment window remains. A smaller cutoff lets `/pay` ask for a session that expires sooner than Stripe allows, which the payment-service refuses as `CLOSED`                                                                                                                                                                                                                                                                                |
+| order-service `CHECKOUT_PAYMENT_DEADLINE_SEC` (3600) > payment-service `PAYMENT_SESSION_MIN_TTL_SEC` (1800) + `PAYMENT_SESSION_EXPIRY_MARGIN_SEC` (120)                                                                           | The payment-service opens a new session only while more than that sum of the payment window is left, and answers `CLOSED` after it; a session already open is returned until the deadline. A deadline under the sum means no order can ever be paid                                                                                                                                                                                                                                             |
 | payment-service `ORDER_PAID_CONSUMER_ATTEMPTS` (15) = order-service `ORDER_PAID_CONSUMER_ATTEMPTS` (15)                                                                                                                           | BullMQ stamps the attempts on a job when it is added, so the payment-service's value is how many deliveries `payment.authorized` gets, while the order-service's worker alone decides the delays. Every relay onto `order-events` reads this variable: the payment-service adds `payment.authorized` and the order-service adds `order.*`. The order-service runs on its code default and `.railway/railway.ts` sets the payment-service's as a literal, so change one and you change the other |
 | `ORDER_PAID_CONSUMER_BACKOFF_CAP_MS` set on the order-service only                                                                                                                                                                | The cap is read by the consuming worker, not stamped on the job. The payment-service does not read it, so setting it there changes nothing; the api reads its own for the `catalog.*` ladder                                                                                                                                                                                                                                                                                                    |
 | payment-service `QUEUE_PREFIX` = order-service `QUEUE_PREFIX` (`bull`)                                                                                                                                                            | A different prefix makes the relay write jobs under keys the order-service's worker never reads                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -1910,7 +1939,9 @@ Reading a failure: the message names the state the scenario waited for and the l
 
 ## Refunds
 
-An admin fully refunds a `PAID` order with `POST /admin/orders/:id/refund` ([decision record](./docs/system-architecture.md#admin-refunds-a-separate-refundorder-workflow-money-before-stock)). The order-service starts or joins the order's one `RefundOrder` run, `refund-<order id>`, on the checkout saga's task queue and worker. The run returns the money first, through the payment-service and Stripe, then the stock, through the inventory-service, and only then marks the order `REFUNDED` and writes `order.refunded`, whose consumer mails the buyer. A refund Stripe fails sends the order back to `PAID` with nothing to undo. Refunds are full, admin-initiated and Stripe-only: nothing refunds automatically, there are no partial refunds, and money on an order that never reached `PAID` is [a refund owed](#a-refund-is-owed).
+An admin fully refunds a `PAID` order with `POST /admin/orders/:id/refund` ([decision record](./docs/system-architecture.md#admin-refunds-a-separate-refundorder-workflow-money-before-stock)). The order-service starts or joins the order's one `RefundOrder` run, `refund-<order id>`, on the checkout saga's task queue and worker. The run returns the money first, through the payment-service and Stripe, then the stock, through the inventory-service, and only then marks the order `REFUNDED` and writes `order.refunded`, whose consumer mails the buyer. A refund Stripe fails sends the order back to `PAID` with nothing to undo. Refunds are full, admin-initiated and Stripe-only: nothing refunds automatically, and there are no partial refunds.
+
+The same route returns the money of a `CANCELLED`, `EXPIRED` or `FAILED` order whose payment header still reads `CAPTURED`. There is no run then: the order-service asks the payment-service directly, the order keeps its status, no stock moves and no mail goes out, so tell the buyer yourself.
 
 | Order       | Payment header (`payment_orders`)     | Stock header (`reservation_orders`)        | Means                                                                                                              |
 | ----------- | ------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
@@ -1934,10 +1965,10 @@ curl -i -X POST https://<public domain>/admin/orders/<order id>/refund -H "autho
 
 | Answer | Means                                                                                                                                                                                                                                                       |
 | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `200`  | `REFUNDED`: the money is back with the buyer and the stock on hand. Asking again answers the same.                                                                                                                                                          |
-| `202`  | The run did not finish within `REFUND_WAIT_MS` (10000), for example while Stripe holds the refund `pending` or a participant is retrying. The body reads `REFUNDING`, or still `PAID` if the run has not begun. It finishes by itself; asking again joins the same run, whichever admin started it. |
-| `409`  | The order is not `PAID` (`Order cannot be refunded in status …`), or Stripe refused or failed the refund (`message: { code: "REFUND_FAILED", reason }`) and the order is `PAID` again: [Stripe failed a refund](#stripe-failed-a-refund).                |
-| `503`  | The refund could not be started in time, most likely [Temporal down](#temporal-down), and the order did not move. Retry.                                                                                                                                   |
+| `200`  | `REFUNDED`: the money is back with the buyer and the stock on hand; a closed order keeps its own status, and only its money moved. Asking again answers the same.                                                                                           |
+| `202`  | The run did not finish within `REFUND_WAIT_MS` (10000), for example while Stripe holds the refund `pending` or a participant is retrying. The body reads `REFUNDING`, or still `PAID` if the run has not begun. It finishes by itself; asking again joins the same run, whichever admin started it. For an order that had already closed there is no run: ask again until it answers `200` or `409`. |
+| `409`  | The order took no money (`Order cannot be refunded in status …`), or Stripe refused or failed the refund (`message: { code: "REFUND_FAILED", reason }`) and the order has its earlier status again: [Stripe failed a refund](#stripe-failed-a-refund).      |
+| `503`  | The refund could not be started in time, most likely [Temporal down](#temporal-down), and the order did not move. Retry. For an order that had already closed, the payment-service or Stripe gave no answer and the money may have moved: ask again until it answers `200` or `409`. |
 
 Then read it back from the three databases and Stripe:
 
@@ -1959,7 +1990,9 @@ The buyer gets one "Your refund has been issued" mail, at most once like the ord
 
 ### A refund will not finish
 
-The order has read `REFUNDING` for longer than a test-mode refund takes ([OrderRefundStuck](#orderrefundstuck)). Read its run:
+**The order had already closed** (`CANCELLED`, `EXPIRED` or `FAILED`) and only its money is going back: there is no run, and nothing retries. Ask for the refund again until it answers `200` or `409`; it resumes the same refund. While Stripe holds it `pending` the answer stays `202`, and a `refund.updated` webhook settles it.
+
+Otherwise the order has read `REFUNDING` for longer than a test-mode refund takes ([OrderRefundStuck](#orderrefundstuck)). Read its run:
 
 ```sh
 # container (temporal), with t() from Check it
@@ -2015,20 +2048,95 @@ Stripe refused the refund when the shop asked (`amount_too_large` after a partia
 - **At once**, or while the run waited on a pending refund: the run sends the order back to `PAID` and completes. The admin's call answers `409` with `REFUND_FAILED` and the reason, and so does every later call: a failure is final for the shop, which cannot refund that order again. The stock stays `COMMITTED`, and no mail goes out.
 - **Late**, a `refund.failed` after the order was `REFUNDED`: the order stays `REFUNDED` and its stock `RESTOCKED`, the header moves to `REFUND_FAILED`, and the checker reports `refunded_without_refund` until the order leaves its window ([CheckoutInvariantViolation](#checkoutinvariantviolation)). The buyer already has a refund mail for money that did not arrive.
 
+What the buyer is owed is not always the whole charge, and can be nothing:
+
 ```sql
--- payment-postgres
-SELECT order_id, amount_minor, currency, failure_reason, provider_refund_id, requested_by, updated_at
-FROM payment_refunds WHERE status = 'FAILED' ORDER BY updated_at DESC;
+-- payment-postgres; every refund Stripe failed that nobody has paid back
+SELECT r.order_id, p.provider_intent_id, r.amount_minor, coalesce(r.owed_minor, r.amount_minor) AS owed, p.dispute_stage, r.failure_reason, r.created_at
+FROM payment_refunds r JOIN payments p ON p.id = r.payment_id
+WHERE r.status = 'FAILED' AND r.settled_at IS NULL ORDER BY r.created_at;
 -- order-postgres, with those ids
 SELECT id, status, finalize_reason FROM orders WHERE id IN ('<order id>', …);
 ```
 
-Either way the buyer is owed `amount_minor`. Clear the cause with the buyer, refund it in the Stripe dashboard once Stripe can (or pay it back another way), and note it down. Leave the rows as they are: they record what Stripe did. A dashboard refund on that charge is then logged `refund event matches no refund the shop is waiting on` at warn and changes nothing. If the goods came back on an order that stays `PAID`, put them on hand with `POST /admin/inventory/:variantId/adjust` (served by the inventory-service).
+`owed_minor` is the charge less what Stripe has already refunded (a refund still `pending` counts) and less what a lost dispute took back. The payment-service works it out from Stripe when the refund fails, again at every `refund.*` and `charge.dispute.*` event of that charge, and about once an hour while the debt lasts; `NULL` means it has not managed to yet. It stays `NULL` when the Stripe key may not read disputes: a restricted key needs read access to Disputes, and without it the settlement route answers `503` too.
+
+**Pay it back once, in this order:**
+
+1. **Agree who pays.** The shop records one payment per order, but nothing stops two admins from each making a transfer.
+2. **Open the PaymentIntent in the Stripe dashboard.** Look for a dispute and for other refunds. With a dispute open, pay nothing: the bank decides who keeps the money, and paying as well returns it twice ([A buyer disputes a charge](#a-buyer-disputes-a-charge)). A `dispute_stage` that is not `NULL` says the same.
+3. **Refund the rest in the dashboard if Stripe now can.** Then stop here: the `refund.*` event brings `owed` to 0 and the alert clears. The refund is logged `refund event matches no refund the shop is waiting on` only when the shop could not tie it to this debt.
+4. **Otherwise pay `owed` another way**, such as a bank transfer, and then record it:
+
+   ```bash
+   # local, with TOKEN from Refund an order; amountMinor is what you paid, in minor units (VND has none: 150000 is 150,000 VND)
+   curl -i -X POST https://<public domain>/admin/orders/<order id>/refund/settlement \
+     -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+     -d '{"amountMinor": <paid>, "note": "<how, and the transfer reference>"}'
+   ```
+
+The call moves no money. It reads the charge back from Stripe before it writes, so it also catches a dispute or a refund whose webhook never came:
+
+| Answer | Means |
+| --- | --- |
+| `200` | Recorded with your user id, the amount and the note, in `settled_*` on the `payment_refunds` row. The alert clears, and a cancelled order's saga that was retrying its cancel finishes. A repeat answers `200` too and keeps the first record, whoever sends it. If another admin may have paid, compare `settled_by` with your own id: a repeat naming another admin or amount is logged `a refund already settled by hand was reported paid again, differently` at warn, and the buyer may have been paid twice. |
+| `409 REFUND_NOT_OWED` | No refund of this order failed, or the buyer already has the whole charge back. If you paid anyway, the buyer was paid twice: ask for it back. |
+| `409 CHARGE_DISPUTED` | A dispute is open. Nothing is recorded until it closes; one that never will is [a debt under an unclear dispute](#a-debt-under-an-unclear-dispute). |
+| `409 SETTLEMENT_TOO_LOW` | You paid less than `owedMinor`. Pay the rest, then record the total. |
+| `503` | Stripe or the payment-service could not answer. Nothing was recorded; ask again. |
+
+The other columns stay as they are: they record what Stripe did, and the header stays `REFUND_FAILED`. If the goods came back on an order that stays `PAID`, put them on hand with `POST /admin/inventory/:variantId/adjust` (served by the inventory-service).
+
+A settlement recorded on the wrong order is undone by hand, and the debt then alerts again:
+
+```sql
+-- payment-postgres
+UPDATE payment_refunds SET settled_at = NULL, settled_by = NULL, settled_minor = NULL, settlement_note = NULL, updated_at = now()
+WHERE order_id = '<order id>' AND status = 'FAILED' AND settled_at IS NOT NULL;   -- UPDATE 1
+```
+
+### A buyer disputes a charge
+
+The buyer asked their bank for the money back. Stripe takes the disputed amount out of the balance and sends `charge.dispute.*` events; the payment-service uses them only to know which charge to read back, and keeps the result in `payments.dispute_stage`. **Nothing answers a dispute automatically**, and the order, its stock and its payment header do not move.
+
+| `dispute_stage` | Means | Do |
+| --- | --- | --- |
+| `needs_response` | Stripe waits for the shop's evidence, by a deadline. [PaymentDisputeOpened](#paymentdisputeopened) pages | Answer it, or accept it, in the Stripe dashboard. An unanswered dispute is lost |
+| `under_review` | The bank is deciding | Wait for `charge.dispute.closed` |
+| `unclear` | Stripe does not say who has the money, and may never: the dispute reads `prevented` or a status the shop does not know, it was lost in another currency, or Stripe refused a refund over a dispute it does not list | Read the dispute in the dashboard and decide. If a refund of that order had failed, its debt keeps alerting until you [record what you decided](#a-debt-under-an-unclear-dispute) |
+| `NULL` | No dispute, or it is closed | Nothing |
+
+The payment-service also reads every charge with a dispute stage or an unpaid debt back from Stripe about once an hour, beside the reconcile, so a lost webhook corrects itself within the hour. A charge it cannot read is logged `could not read a charge back from Stripe` at warn and tried again at the next tick.
+
+```sql
+-- payment-postgres
+SELECT order_id, provider_intent_id, amount_minor, dispute_stage, charge_read_at FROM payments WHERE dispute_stage IS NOT NULL;
+```
+
+Never pay the buyer by hand or by another route while it is open. Once it closes:
+
+- **Lost.** The bank gave the buyer the disputed amount. A failed refund of that order is then owed only the difference, usually nothing, and its alert clears by itself. An order that is still `PAID` stays so; an admin refund of it now fails, because the money is gone.
+- **Won.** The shop keeps the money. If a refund of that order had failed, it is owed again and [PaymentRefundFailed](#paymentrefundfailed) fires again.
+
+A buyer who was paid by hand can still open a dispute afterwards. Answer it with the transfer as evidence: the amount, date and note are in the `settled_*` columns.
+
+#### A debt under an unclear dispute
+
+The settlement route answers `409 CHARGE_DISPUTED` for as long as the stage reads `unclear`, because it would have to guess. Find out in the dashboard, or from Stripe support, whether the buyer has the money. Pay them if they do not. Then record the outcome by hand; the amount is what you paid, or what the bank returned to them:
+
+```sql
+-- payment-postgres
+UPDATE payment_refunds SET settled_at = now(), settled_by = <your user id>, settled_minor = <amount>, settlement_note = '<paid by transfer …, or returned by the bank in dispute du_…>', updated_at = now()
+WHERE order_id = '<order id>' AND status = 'FAILED' AND settled_at IS NULL;   -- UPDATE 1
+```
+
+[PaymentRefundFailed](#paymentrefundfailed) clears at the next scrape. The stage itself stays `unclear` until Stripe says otherwise, and pages nobody.
 
 ### A refund issued outside the shop
 
 A refund made in the Stripe dashboard, or through the API without the shop's metadata, on a charge the shop captured reaches the webhook as `refund.created`. The payment-service reads it back from Stripe and binds it to its order by `payment_intent`. The shop did not ask for it, so the payment-service counts `payment_refund_untracked_total`, logs `refund issued outside the shop` at error with `orderId`, `refundId`, `amountMinor` and `status`, and changes nothing: the header stays `CAPTURED`, the order `PAID` and the stock `COMMITTED`. [PaymentRefundUntracked](#paymentrefunduntracked) fires.
 
+- **The debt was already paid by hand** (`settled_at` is set on its `payment_refunds` row). The buyer has the money twice: cancel the dashboard refund if Stripe still lets you, or ask the buyer for it back.
 - **The whole charge refunded.** Run the shop's refund ([Refund an order](#refund-an-order)). Stripe answers `charge_already_refunded`; the payment-service lists the intent's refunds and adopts the ones that together cover the charge instead of refunding twice. The run then restocks and mails the buyer. The `payment_refunds` row names the dashboard refund in `provider_refund_id`, or in `covered_refund_ids` when several cover the charge, and `requested_by` is the admin who ran the shop's refund. `payment_refund_owed_total` does not move.
 - **Part of it refunded.** Refund the rest in the dashboard first, then run the shop's refund, which adopts the refunds that cover the charge as above. Run before that, it answers `409` with `amount_too_large`: the order stays `PAID`, a refund owed is counted, and the shop cannot refund that order again ([Stripe failed a refund](#stripe-failed-a-refund)). A partial refund meant to stay partial, where the buyer keeps the goods, leaves the order `PAID`; note it down.
 
@@ -2037,28 +2145,49 @@ A refund made in the Stripe dashboard, or through the API without the shop's met
 The operator's part of the release that brings refunds, after it reaches `main`:
 
 1. **Deploy, and hold admin refunds until the order-service's rollout has finished.** For about 50 s (`overlapSeconds` 20 plus `drainingSeconds` 30 in `.railway/railway.ts`) the old pods' workers still poll `checkout-saga` without `RefundOrder` or its activities, and a late `payment.authorized` on a refunding order decided by an old worker would leave a history the new code cannot replay. Only the first release with refunds needs this.
-2. **Subscribe the production webhook endpoint** to `refund.created`, `refund.updated` and `refund.failed`, beside the `checkout.session.*` events of [Enable Stripe test mode on Railway](#enable-stripe-test-mode-on-railway). Without them a pending refund still settles through the run's poll, but a refund that fails after it succeeded and a refund made in the dashboard go unseen.
-3. **[Redeploy Prometheus](#redeploy-prometheus)**, then check that the three refund alerts loaded: `wget -qO- localhost:9090/api/v1/rules | grep -o '"name":"\(OrderRefundStuck\|PaymentRefundFailed\|PaymentRefundUntracked\)"' | sort -u | wc -l` reads 3.
+2. **Subscribe the production webhook endpoint** to `refund.created`, `refund.updated`, `refund.failed`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `charge.dispute.funds_withdrawn` and `charge.dispute.funds_reinstated`, beside the `checkout.session.*` events of [Enable Stripe test mode on Railway](#enable-stripe-test-mode-on-railway). Without the refund ones a pending refund still settles through the run's poll, but a refund that fails after it succeeded and a refund made in the dashboard go unseen. Without the dispute ones nothing pages when a dispute opens, and a debt it closes keeps alerting until someone asks to settle it.
+3. **[Redeploy Prometheus](#redeploy-prometheus)**, then check that the four refund alerts loaded: `wget -qO- localhost:9090/api/v1/rules | grep -o '"name":"\(OrderRefundStuck\|PaymentRefundFailed\|PaymentRefundUntracked\|PaymentDisputeOpened\)"' | sort -u | wc -l` reads 4.
 4. **Refund one test-mode order end to end.** Check out and pay with `4242 4242 4242 4242`, then refund it as in [Refund an order](#refund-an-order). It answers `200`, the order reads `REFUNDED`, the dashboard shows one refund on its PaymentIntent with `order_id` and `requested_by`, the endpoint shows a `2xx` delivery of its `refund.created`, and the buyer got the refund mail.
+
+The release that adds the settlement route and the dispute events needs the payment-service deployed before the order-service, which calls a route the old one does not have. Its migration only adds nullable columns, so the old build runs against it. Refunds that failed before it have no `owed_minor` and count as owed in full, so [PaymentRefundFailed](#paymentrefundfailed) fires for each of them at once: for one already paid by hand, record the payment as above.
+
+A refund, a settlement and a dispute all find their charge by its PaymentIntent, which older builds did not always keep. Look for captured payments without one:
+
+```sql
+-- payment-postgres
+SELECT order_id, provider_session_id, created_at FROM payments WHERE status = 'SUCCEEDED' AND provider_intent_id IS NULL;
+```
+
+For each, open the Checkout Session (`cs_…`) in the Stripe dashboard and copy its PaymentIntent: `UPDATE payments SET provider_intent_id = 'pi_…', updated_at = now() WHERE provider_session_id = '<cs_…>' AND provider_intent_id IS NULL;`.
 
 ### Its alerts
 
-The refund alerts sit in `infra/prometheus/rules/checkout-saga.yml` beside the saga alerts that cover refunds too: [CheckoutCompensationConflict](#checkoutcompensationconflict) for `refund_payment` and a refund's `restock`, [CheckoutInvariantViolation](#checkoutinvariantviolation) for `refunded_without_refund` and `refunded_without_restock`, and [Saga metrics absent](#saga-metrics-absent) for the refunding gauge. All three below are tickets.
+The refund alerts sit in `infra/prometheus/rules/checkout-saga.yml` beside the saga alerts that cover refunds too: [CheckoutCompensationConflict](#checkoutcompensationconflict) for `refund_payment` and a refund's `restock`, [CheckoutInvariantViolation](#checkoutinvariantviolation) for `refunded_without_refund` and `refunded_without_restock`, and [Saga metrics absent](#saga-metrics-absent) for the refunding, debt and dispute gauges. Of those below, only [PaymentDisputeOpened](#paymentdisputeopened) pages; the rest are tickets.
 
 #### OrderRefundStuck
 
 The oldest order still `REFUNDING` began its refund over an hour ago, for 5 minutes. `order_refunding_oldest_seconds` is read from `order-postgres` at scrape time, from the `updated_at` that only the run's first step writes on that status; a failed read is logged `database gauge read failed` at warn, with `collector` `order-refunding`, and the gauge holds its last value ([DatabaseGaugeStale](#databasegaugestale)). A test-mode refund settles at once and the run asks about a pending one at least hourly, so an hour means it is retrying a participant, conflicting, or gone. A real card refund that Stripe holds `pending` for longer keeps it firing until Stripe settles it, and needs nothing.
 
+It fires on `payment_refund_pending_oldest_seconds` too (`payment-postgres`, `collector` `refund-pending`), which also sees the refund of an order that had already closed: that one has no run, and its order never reads `REFUNDING`.
+
 ```sql
 -- order-postgres
 SELECT id, updated_at FROM orders WHERE status = 'REFUNDING' ORDER BY updated_at;
+-- payment-postgres
+SELECT order_id, provider_refund_id, created_at FROM payment_refunds WHERE status = 'PENDING' ORDER BY created_at;
 ```
 
 Then [A refund will not finish](#a-refund-will-not-finish), for each.
 
 #### PaymentRefundFailed
 
-`payment_refund_owed_total{source="refund_failed"}` rose in the last 30 minutes: Stripe refused or failed a refund, and the buyer is owed the money. [Stripe failed a refund](#stripe-failed-a-refund). The other source, `webhook_direct`, is counted without an alert ([A refund is owed](#a-refund-is-owed)).
+`payment_refund_owed_oldest_seconds` is above 0: Stripe refused or failed a refund, and the buyer has not been paid back. It is read from `payment-postgres` (`collector` `refund-owed`) and fires for as long as the debt lasts, then clears when the money went back through Stripe, when the bank took it back in a dispute, or when an admin recorded paying it. A charge under a dispute the shop or the bank has yet to answer is left out: [PaymentDisputeOpened](#paymentdisputeopened) has it. One whose dispute reads `unclear` is not, since nobody else will ever clear it ([A debt under an unclear dispute](#a-debt-under-an-unclear-dispute)). [Stripe failed a refund](#stripe-failed-a-refund) has the procedure.
+
+The counter `payment_refund_owed_total` no longer alerts; its other source, `webhook_direct`, never did ([A refund is owed](#a-refund-is-owed)).
+
+#### PaymentDisputeOpened
+
+`payment_disputes_awaiting_response` is above 0: a bank dispute waits for the shop's evidence, and Stripe sets the deadline. Answer or accept it in the Stripe dashboard ([A buyer disputes a charge](#a-buyer-disputes-a-charge)). It clears once Stripe stops waiting for the shop, which is not the same as the dispute being over: `payment_disputes_open` counts every one still undecided.
 
 #### PaymentRefundUntracked
 

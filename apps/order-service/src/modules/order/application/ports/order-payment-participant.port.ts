@@ -23,7 +23,9 @@ export class PaymentProviderUnavailableError extends Error {
 
 export type PaymentSessionResult =
   | { outcome: 'OPENED'; paymentId: string; redirectUrl?: string; clientSecret?: string; providerSessionId: string }
-  | { outcome: 'CLOSED' };
+  | { outcome: 'CLOSED' }
+  /** The provider will never take this charge; `reason` is its error code. */
+  | { outcome: 'REFUSED'; reason: string };
 
 /** CONFLICT: nothing is authorized yet, so the caller is out of order. */
 export type PaymentCaptureOutcome = SettledCaptureOutcome | 'CONFLICT';
@@ -38,6 +40,20 @@ export interface PaymentRefundResult {
   /** The provider's failure code on REFUND_FAILED; never a raw provider message. */
   reason?: string;
 }
+
+/** What an admin paid the buyer outside the provider. Never logged: the note may name the buyer. */
+export interface RefundSettlementInput {
+  settledBy: string;
+  amountMinor: number;
+  note: string;
+}
+
+/**
+ * NOT_OWED: no failed refund, or the buyer has the money back already. DISPUTED: the bank may still
+ * return it.
+ */
+export type RefundSettlementResult =
+  { outcome: 'SETTLED' | 'IDEMPOTENT' | 'NOT_OWED' | 'DISPUTED' } | { outcome: 'UNDERPAID'; owedMinor: number };
 
 export interface OrderPaymentStatus {
   header: PaymentHoldStatus | null;
@@ -65,6 +81,13 @@ export interface OrderPaymentParticipantPort {
 
   /** Refunds the whole captured amount, once per order; `requestedBy` is recorded the first time only. */
   refund(orderId: string, requestedBy: string, options?: CallOptions): Promise<PaymentRefundResult>;
+
+  /** Records a failed refund as paid by hand, once per order. Moves no money. */
+  settleRefund(
+    orderId: string,
+    settlement: RefundSettlementInput,
+    options?: CallOptions,
+  ): Promise<RefundSettlementResult>;
 
   /** Every id asked for gets a key. At most 200 ids per call. */
   statusOf(orderIds: string[], options?: CallOptions): Promise<Map<string, OrderPaymentStatus>>;

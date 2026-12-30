@@ -53,7 +53,6 @@ const SAGA_ENV = { TEMPORAL_WORKER_ENABLED: 'true', SAGA_RETRY_BASE_MS: '100', S
 // Every wait in seconds, inside every cross rule (the same set checkout-saga.env.spec.ts accepts).
 const SHORT_DEADLINE_ENV = {
   CHECKOUT_PAYMENT_DEADLINE_SEC: '6',
-  CHECKOUT_PAY_CUTOFF_SEC: '2',
   CHECKOUT_HOLD_SAFETY_SEC: '10',
   CHECKOUT_TRY_TIMEOUT_MS: '1000',
   CHECKOUT_RESERVE_WAIT_MS: '3000',

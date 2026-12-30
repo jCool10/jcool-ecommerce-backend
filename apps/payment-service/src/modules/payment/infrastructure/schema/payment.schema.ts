@@ -12,6 +12,7 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import { routableIdCheck, snowflakeId } from '@jcool/platform/database';
+import type { DisputeStage } from '../../domain/charge-standing';
 
 // Infrastructure only, never imported by domain. No cross-context FK: order_id → orders stays an
 // app-layer boundary (Payment reads the order through a port, never its table), matching
@@ -70,9 +71,18 @@ export const payments = pgTable(
     currency: text('currency').notNull(),
     status: paymentStatus('status').notNull().default('PENDING'),
     stripeKeyGen: integer('stripe_key_gen').notNull().default(0),
+    // Null while the bank disputes nothing. Text, as the values are the shop's reading, not Stripe's.
+    disputeStage: text('dispute_stage').$type<DisputeStage>(),
+    // When the Stripe read behind dispute_stage and the refund's owed_minor began. Two webhooks read
+    // Stripe at once and may write in the other order; only a later read may overwrite.
+    chargeReadAt: timestamp('charge_read_at', { withTimezone: true }),
     ...stamps,
   },
   (t) => [
+    check('ck_payments_dispute_stage', sql`${t.disputeStage} in ('needs_response', 'under_review', 'unclear')`),
+    index('idx_payments_dispute_open')
+      .on(t.disputeStage)
+      .where(sql`${t.disputeStage} is not null`),
     routableIdCheck('ck_payments_id_routable', t.id),
     routableIdCheck('ck_payments_order_id_routable', t.orderId),
     index('idx_payments_order').on(t.orderId),
@@ -138,9 +148,29 @@ export const paymentRefunds = pgTable(
     status: refundStatus('status').notNull().default('PENDING'),
     // Stripe's failure reason or refusal code.
     failureReason: text('failure_reason'),
+    // What the shop still has of the buyer's money, as Stripe last told it. Null until a failed refund
+    // was read back, which counts as owing all of it.
+    owedMinor: bigint('owed_minor', { mode: 'number' }),
+    // An admin paid the buyer back outside Stripe. Written once, all four together.
+    settledAt: timestamp('settled_at', { withTimezone: true }),
+    settledBy: snowflakeId('settled_by'),
+    settledMinor: bigint('settled_minor', { mode: 'number' }),
+    settlementNote: text('settlement_note'),
     ...stamps,
   },
   (t) => [
+    routableIdCheck('ck_payment_refunds_settled_by_routable', t.settledBy),
+    check(
+      'ck_payment_refunds_owed',
+      sql`${t.owedMinor} is null or (${t.status} = 'FAILED' and ${t.owedMinor} between 0 and ${t.amountMinor})`,
+    ),
+    check(
+      'ck_payment_refunds_settlement',
+      sql`num_nonnulls(${t.settledAt}, ${t.settledBy}, ${t.settledMinor}, ${t.settlementNote}) = 0 or (num_nonnulls(${t.settledAt}, ${t.settledBy}, ${t.settledMinor}, ${t.settlementNote}) = 4 and ${t.status} = 'FAILED' and ${t.settledMinor} > 0)`,
+    ),
+    index('idx_payment_refunds_unsettled')
+      .on(t.createdAt)
+      .where(sql`${t.status} = 'FAILED' and ${t.settledAt} is null`),
     routableIdCheck('ck_payment_refunds_id_routable', t.id),
     routableIdCheck('ck_payment_refunds_order_id_routable', t.orderId),
     routableIdCheck('ck_payment_refunds_requested_by_routable', t.requestedBy),

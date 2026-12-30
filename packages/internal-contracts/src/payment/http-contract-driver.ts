@@ -6,6 +6,7 @@ import {
   paymentStatusesOf,
   refundOutcomeOf,
   sessionOutcomeOf,
+  settleRefundOutcomeOf,
 } from './guards';
 import { paymentRoutes } from './routes';
 import { PROVIDER_UNAVAILABLE } from './types';
@@ -18,10 +19,13 @@ export interface PaymentHttpContractDriverOptions {
   /** The buyer's side of a payment happens outside the internal API, so each runner pays its own way. */
   authorize(orderId: string): Promise<void>;
   /** Stripe sits behind the API too, so each runner fails it its own way. */
+  stripeRefusesSession(orderId: string): Promise<void>;
   stripeFailsCapture(orderId: string): Promise<void>;
   stripeRefundPending(orderId: string): Promise<void>;
   stripeFailsRefund(orderId: string): Promise<void>;
   refundOutOfBand(orderId: string): Promise<void>;
+  bankDisputes(orderId: string): Promise<void>;
+  bankReturnsCharge(orderId: string): Promise<void>;
 }
 
 interface Answer {
@@ -81,6 +85,12 @@ export function paymentHttpContractDriver({
         paymentRoutes.refund(orderId),
         (answer) => refundOutcomeOf(answer.status, answer.body)?.outcome ?? providerDownOf(answer),
         { requestedBy },
+      ),
+    settleRefund: (orderId, settledBy, amountMinor) =>
+      expectOutcome(
+        paymentRoutes.settleRefund(orderId),
+        (answer) => settleRefundOutcomeOf(answer.status, answer.body) ?? providerDownOf(answer),
+        { settledBy, amountMinor, note: 'paid by bank transfer' },
       ),
     statusOf: (orderIds) =>
       expectOutcome(

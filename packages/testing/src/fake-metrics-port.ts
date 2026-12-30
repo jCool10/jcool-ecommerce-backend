@@ -33,6 +33,7 @@ const METHODS = [
   'recordMediaBytesReclaimed',
   'recordOrderCreated',
   'recordRateLimitRejection',
+  'recordReconcileSuccess',
   'recordRefundOwed',
   'recordRefundUntracked',
   'recordRetentionSweep',

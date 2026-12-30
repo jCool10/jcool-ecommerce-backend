@@ -26,7 +26,7 @@ describe('Published API document (integration)', () => {
       HTTP_METHODS.filter((method) => item[method]).map((method) => `${method.toUpperCase()} ${path}`),
     );
 
-  it('documents exactly the nine order routes besides the platform ones', () => {
+  it('documents exactly the ten order routes besides the platform ones', () => {
     expect(
       operations()
         .filter((operation) => !PLATFORM_ROUTE.test(operation))
@@ -39,6 +39,7 @@ describe('Published API document (integration)', () => {
         'GET /orders/{id}',
         'POST /admin/orders/{id}/cancel',
         'POST /admin/orders/{id}/refund',
+        'POST /admin/orders/{id}/refund/settlement',
         'POST /orders',
         'POST /orders/{id}/cancel',
         'POST /orders/{id}/pay',
@@ -47,7 +48,8 @@ describe('Published API document (integration)', () => {
   });
 
   it('tells a client that checkout, cancel and refund can answer 503 with Retry-After', () => {
-    for (const path of ['/orders', '/orders/{id}/cancel', '/admin/orders/{id}/refund']) {
+    const refund = '/admin/orders/{id}/refund';
+    for (const path of ['/orders', '/orders/{id}/cancel', refund, `${refund}/settlement`]) {
       const unavailable = document.paths[path].post?.responses['503'] as { headers?: Record<string, unknown> };
       expect(unavailable, path).toBeDefined();
       expect(unavailable.headers, path).toHaveProperty('Retry-After');

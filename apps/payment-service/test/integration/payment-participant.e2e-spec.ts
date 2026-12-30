@@ -74,6 +74,23 @@ describe('Payment participant (integration, real Postgres, fake Stripe)', () => 
       );
     });
 
+    it('hands two simultaneous opens the same session and closes the other', async () => {
+      const input = sessionInput();
+      // The first create is held back until the second call has its own session, so both reach the insert.
+      gateway.delayCreateSession(300);
+
+      const answers = await Promise.all([participant.openSession(input), participant.openSession(input)]);
+
+      const sessions = answers.map((answer) => answer.outcome === 'OPENED' && answer.providerSessionId);
+      expect(sessions[0]).toEqual(expect.any(String));
+      expect(sessions[1]).toBe(sessions[0]);
+      const { rows } = await pool.query<{ provider_session_id: string }>(
+        'select provider_session_id from payments where order_id = $1',
+        [input.orderId],
+      );
+      expect(rows).toEqual([{ provider_session_id: sessions[0] }]);
+    });
+
     it('fences an order cancelled before it ever opened, and every later open is closed', async () => {
       const orderId = testId();
 

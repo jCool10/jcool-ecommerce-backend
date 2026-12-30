@@ -7,6 +7,7 @@ import { PaymentOrderStatus } from '../../domain/payment-order-status';
 import type { Payment } from '../../domain/payment.entity';
 import type { RefundSettlement } from '../../domain/refund-settlement';
 import { applyRefundSettlement } from '../apply-refund-settlement';
+import { ChargeStandingRecorder } from '../charge-standing-recorder';
 import { withIntentKey } from '../intent-idempotency-key';
 import { ID_GENERATOR, type IdGeneratorPort, mintOne } from '../ports/id-generator.port';
 import { PAYMENT_GATEWAY, type PaymentGatewayPort, type ProviderRefund } from '../ports/payment-gateway.port';
@@ -39,6 +40,7 @@ export class RefundPaymentUseCase {
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGatewayPort,
     @Inject(ID_GENERATOR) private readonly idGenerator: IdGeneratorPort,
     @Inject(METRICS) private readonly metrics: MetricsPort,
+    private readonly standings: ChargeStandingRecorder,
     private readonly logger: PinoLogger,
   ) {
     logger.setContext(LOG_CONTEXT);
@@ -63,8 +65,25 @@ export class RefundPaymentUseCase {
     }
     const reported = await this.ask(payment, refund);
     const settlement = await this.transactionRunner.run((tx) => this.record(tx, orderId, reported));
-    if (settlement.owed) this.reportOwed(orderId, refund, settlement);
+    if (settlement.owed) {
+      this.reportOwed(orderId, refund, settlement);
+      await this.recordDebt(payment);
+    }
     return resultOf(settlement);
+  }
+
+  /** Best effort: a debt that was never read back counts as the whole charge, so nothing is lost by failing here. */
+  private async recordDebt(payment: Payment): Promise<void> {
+    const { orderId } = payment;
+    try {
+      const reading = await this.standings.read(payment);
+      await this.transactionRunner.run(async (tx) => {
+        await this.headers.findForUpdate(tx, orderId);
+        await this.standings.record(tx, payment, await this.refunds.findByOrderId(orderId, tx), reading);
+      });
+    } catch (error) {
+      this.logger.warn({ orderId, err: error }, 'could not read back what a failed refund left owed');
+    }
   }
 
   private async start(tx: DrizzleTx, orderId: string, requestedBy: string, refundId: string | null): Promise<Started> {

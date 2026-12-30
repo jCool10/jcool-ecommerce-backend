@@ -10,12 +10,14 @@ import {
   paymentStatusesOf,
   refundOutcomeOf,
   sessionOutcomeOf,
+  settleRefundOutcomeOf,
 } from './guards';
 import {
   CANCEL_OUTCOME_STATUS,
   CAPTURE_OUTCOME_STATUS,
   REFUND_OUTCOME_STATUS,
   SESSION_OUTCOME_STATUS,
+  SETTLE_REFUND_OUTCOME_STATUS,
   paymentRoutes,
 } from './routes';
 import {
@@ -119,8 +121,17 @@ describe('payment response guards', () => {
 });
 
 describe('payment outcome and status code', () => {
-  it('maps a session to 409 only when nothing opened', () => {
-    expect(SESSION_OUTCOME_STATUS).toEqual({ OPENED: 200, CLOSED: 409 });
+  it('maps a session to 409 when nothing opened and to 422 when Stripe will never take the charge', () => {
+    expect(SESSION_OUTCOME_STATUS).toEqual({ OPENED: 200, CLOSED: 409, REFUSED: 422 });
+  });
+
+  it('reads a refused charge only with the reason that explains it', () => {
+    const refused = { outcome: 'REFUSED', reason: 'amount_too_small' };
+
+    expect(sessionOutcomeOf(422, { ...refused, message: 'x' })).toEqual(refused);
+    expect(sessionOutcomeOf(409, refused)).toBeUndefined();
+    expect(sessionOutcomeOf(422, { outcome: 'REFUSED' })).toBeUndefined();
+    expect(sessionOutcomeOf(422, { outcome: 'REFUSED', reason: '' })).toBeUndefined();
   });
 
   it('maps capture and cancel to 409 only on their refusals', () => {
@@ -174,6 +185,26 @@ describe('payment outcome and status code', () => {
     expect(refundOutcomeOf(200, { outcome: 'NOT_REFUNDABLE' })).toBeUndefined();
     expect(refundOutcomeOf(409, { outcome: 'CANCELLED' })).toBeUndefined();
     expect(refundOutcomeOf(409, { message: 'Conflict' })).toBeUndefined();
+  });
+
+  it('reads a settlement only when the status code agrees with it, naming what is owed on UNDERPAID', () => {
+    expect(SETTLE_REFUND_OUTCOME_STATUS).toEqual({
+      SETTLED: 200,
+      IDEMPOTENT: 200,
+      NOT_OWED: 409,
+      DISPUTED: 409,
+      UNDERPAID: 409,
+    });
+    expect(settleRefundOutcomeOf(200, { outcome: 'SETTLED', extra: 1 })).toEqual({ outcome: 'SETTLED' });
+    expect(settleRefundOutcomeOf(409, { outcome: 'DISPUTED' })).toEqual({ outcome: 'DISPUTED' });
+    expect(settleRefundOutcomeOf(409, { outcome: 'SETTLED' })).toBeUndefined();
+    expect(settleRefundOutcomeOf(200, { outcome: 'REFUNDED' })).toBeUndefined();
+
+    const underpaid = { outcome: 'UNDERPAID', owedMinor: 150_000 };
+    expect(settleRefundOutcomeOf(409, underpaid)).toEqual(underpaid);
+    for (const owedMinor of [undefined, 0, -1, 1.5, '150000']) {
+      expect(settleRefundOutcomeOf(409, { ...underpaid, owedMinor })).toBeUndefined();
+    }
   });
 
   it('keeps only the fields of the contract from an opened session', () => {

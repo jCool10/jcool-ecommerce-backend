@@ -46,7 +46,8 @@ const FENCE: FenceTable = {
     CANCELLED: 'rescan',
     FENCED: 'rescan',
     REFUNDING: 'captured_conflict',
-    REFUNDED: 'captured_conflict',
+    // The buyer has the money back, which is all a cancel is for; a conflict here would be retried forever.
+    REFUNDED: 'rescan',
     REFUND_FAILED: 'captured_conflict',
   },
   refund: {

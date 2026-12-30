@@ -1,20 +1,19 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { PinoLogger } from 'nestjs-pino';
+import { toError } from '@jcool/kernel';
 import { METRICS, type MetricsPort } from '@jcool/metrics-port';
 import type { DrizzleTx } from '../../../../database';
 import { PaymentOrderStatus } from '../../domain/payment-order-status';
+import { PaymentRefundStatus } from '../../domain/payment-refund-status';
 import { PaymentStatus } from '../../domain/payment-status';
 import type { Payment } from '../../domain/payment.entity';
 import type { RefundSettlement } from '../../domain/refund-settlement';
 import { applyRefundSettlement } from '../apply-refund-settlement';
+import { type ChargeReading, ChargeStandingRecorder } from '../charge-standing-recorder';
+import { applyLoggedEvent, type ValidEvent } from '../logged-webhook-event';
 import { readRefundEvent, REFUND_EVENT_TYPES } from '../mappers/read-refund-event';
 import { ID_GENERATOR, type IdGeneratorPort, mintOne } from '../ports/id-generator.port';
-import {
-  PAYMENT_GATEWAY,
-  type PaymentGatewayPort,
-  type ProviderRefund,
-  type VerifiedEvent,
-} from '../ports/payment-gateway.port';
+import { PAYMENT_GATEWAY, type PaymentGatewayPort, type ProviderRefund } from '../ports/payment-gateway.port';
 import { PAYMENT_ORDER_REPOSITORY, type PaymentOrderRepositoryPort } from '../ports/payment-order-repository.port';
 import {
   PAYMENT_REFUND_REPOSITORY,
@@ -24,10 +23,9 @@ import {
 import { PAYMENT_REPOSITORY, type PaymentRepositoryPort } from '../ports/payment-repository.port';
 import { TRANSACTION_RUNNER, type TransactionRunnerPort } from '../ports/transaction-runner.port';
 import { WEBHOOK_EVENT_REPOSITORY, type WebhookEventRepositoryPort } from '../ports/webhook-event-repository.port';
+import { WebhookRetryLaterError } from './record-authorization.use-case';
 
 const LOG_CONTEXT = 'ProcessRefundWebhookEvent';
-
-type ValidEvent = Extract<VerifiedEvent, { kind: 'valid' }>;
 
 export type RefundWebhookSkip =
   | 'no_refund_id'
@@ -50,7 +48,10 @@ export interface RefundWebhookResult {
   eventType: string;
 }
 
-type Applied = Pick<RefundWebhookResult, 'outcome' | 'reason'>;
+type Applied = { outcome: 'processed' | 'skipped'; reason?: RefundWebhookSkip };
+
+/** `none`: the order's refund has not failed, or an admin paid the debt and nothing came back since. */
+type DebtRecorded = 'none' | 'refreshed' | 'superseded' | 'paid_twice';
 
 /** What the transaction decided, acted on (counted, logged) only once it committed. */
 type Effect = { kind: 'settled'; settlement: RefundSettlement; row: PaymentRefund } | { kind: 'untracked' };
@@ -72,6 +73,7 @@ export class ProcessRefundWebhookEventUseCase {
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGatewayPort,
     @Inject(ID_GENERATOR) private readonly idGenerator: IdGeneratorPort,
     @Inject(METRICS) private readonly metrics: MetricsPort,
+    private readonly standings: ChargeStandingRecorder,
     private readonly logger: PinoLogger,
   ) {
     logger.setContext(LOG_CONTEXT);
@@ -95,14 +97,27 @@ export class ProcessRefundWebhookEventUseCase {
     const unbound = this.unboundReason(payment, reported, refundId);
     if (unbound) return { ...located, ...(await this.skipped(event, unbound)) };
 
-    const orderId = (payment as Payment).orderId;
+    const bound = payment as Payment;
+    const { orderId } = bound;
+    const debt = await this.readDebt(bound, reported);
     const eventId = await mintOne(this.idGenerator);
     let effect: Effect | undefined;
     const applied = await this.logged(event, eventId, async (tx) => {
       const decided = await this.settle(tx, orderId, reported, refundId);
       effect = decided.effect;
-      return decided.applied;
+      const recorded = await this.recordDebt(tx, bound, debt);
+      if (recorded === 'superseded' && decided.applied.outcome !== 'processed') {
+        throw new WebhookRetryLaterError(`charge of order ${orderId} was read again meanwhile`);
+      }
+      if (recorded === 'paid_twice' && !isFailedReport(reported)) {
+        effect = { kind: 'untracked' };
+        return { outcome: 'skipped', reason: 'untracked' };
+      }
+      return recorded === 'refreshed' ? { outcome: 'processed' } : decided.applied;
     });
+    if (applied.outcome === 'skipped' && applied.reason === 'unbound') {
+      this.logger.warn({ orderId, refundId }, 'refund event matches no refund the shop is waiting on');
+    }
 
     if (effect?.kind === 'settled' && effect.settlement.owed) this.reportOwed(orderId, effect.row, effect.settlement);
     if (effect?.kind === 'untracked') this.reportUntracked(orderId, reported, refundId);
@@ -178,42 +193,48 @@ export class ProcessRefundWebhookEventUseCase {
     if (header?.status === PaymentOrderStatus.CAPTURED && !row) {
       return { applied: { outcome: 'skipped', reason: 'untracked' }, effect: { kind: 'untracked' } };
     }
-
-    this.logger.warn(
-      { orderId, refundId, header: header?.status ?? null, recordedRefundId: row?.providerRefundId ?? null },
-      'refund event matches no refund the shop is waiting on',
-    );
     return { applied: { outcome: 'skipped', reason: 'unbound' } };
   }
 
-  private async skipped(event: ValidEvent, reason: RefundWebhookSkip): Promise<Applied> {
+  private async skipped(event: ValidEvent, reason: RefundWebhookSkip): Promise<Applied | { outcome: 'duplicate' }> {
     const eventId = await mintOne(this.idGenerator);
     return this.logged(event, eventId, () => Promise.resolve({ outcome: 'skipped', reason }));
   }
 
-  /** Logs the event and applies it in one transaction; a duplicate delivery applies nothing. */
-  private logged(event: ValidEvent, eventId: string, apply: (tx: DrizzleTx) => Promise<Applied>): Promise<Applied> {
-    return this.transactionRunner.run(async (tx) => {
-      const { inserted } = await this.webhookEvents.insertIfNew(
-        {
-          id: eventId,
-          provider: this.gateway.provider,
-          providerEventId: event.providerEventId,
-          type: event.type,
-          payload: event.payload,
-        },
-        tx,
-      );
-      if (!inserted) return { outcome: 'duplicate' };
+  private logged(
+    event: ValidEvent,
+    eventId: string,
+    apply: (tx: DrizzleTx) => Promise<Applied>,
+  ): Promise<Applied | { outcome: 'duplicate' }> {
+    const { transactionRunner, webhookEvents } = this;
+    const { provider } = this.gateway;
+    return applyLoggedEvent({ transactionRunner, webhookEvents, provider }, event, eventId, apply);
+  }
 
-      const applied = await apply(tx);
-      if (applied.outcome === 'processed') {
-        await this.webhookEvents.markProcessed(eventId, tx);
-      } else {
-        await this.webhookEvents.markSkipped(eventId, tx);
-      }
-      return applied;
-    });
+  /** Anything that happens to a charge whose refund failed changes what the buyer is owed. */
+  private async readDebt(payment: Payment, reported: ProviderRefund): Promise<ChargeReading | null> {
+    const { orderId } = payment;
+    const owing = (await this.headers.find(orderId))?.status === PaymentOrderStatus.REFUND_FAILED;
+    if (!owing && !isFailedReport(reported)) return null;
+    try {
+      return await this.standings.read(payment);
+    } catch (error) {
+      if (owing) throw error;
+      // The failure itself must not wait for this read: a debt never read counts as the whole charge.
+      this.logger.warn({ orderId, err: toError(error) }, 'could not read back what a failed refund left owed');
+      return null;
+    }
+  }
+
+  private async recordDebt(tx: DrizzleTx, payment: Payment, reading: ChargeReading | null): Promise<DebtRecorded> {
+    if (!reading) return 'none';
+    const refund = await this.refunds.findByOrderId(payment.orderId, tx);
+    if (refund?.status !== PaymentRefundStatus.FAILED) return 'none';
+    const standing = await this.standings.record(tx, payment, refund, reading);
+    if (!standing) return 'superseded';
+    if (refund.settledAt === null) return 'refreshed';
+    // Frozen since the admin paid, so less owed now means Stripe or the bank returned money on top.
+    return standing.owedMinor < (refund.owedMinor ?? refund.amountMinor) ? 'paid_twice' : 'none';
   }
 
   private reportOwed(orderId: string, row: PaymentRefund, settlement: RefundSettlement): void {

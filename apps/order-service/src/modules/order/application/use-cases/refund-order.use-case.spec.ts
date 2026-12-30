@@ -5,6 +5,7 @@ import { ORDER_STATUSES, OrderStatus } from '../../domain/order-status';
 import { Order } from '../../domain/order.entity';
 import { CheckoutUnavailableError } from '../checkout-unavailable.error';
 import { CheckoutEngineUnavailableError } from '../ports/checkout-saga-engine.port';
+import type { OrderPaymentParticipantPort, PaymentRefundResult } from '../ports/order-payment-participant.port';
 import type { OrderRefundEnginePort, RefundRunResult } from '../ports/order-refund-engine.port';
 import type { OrderRepositoryPort } from '../ports/order-repository.port';
 import { RefundOrderUseCase } from './refund-order.use-case';
@@ -27,7 +28,15 @@ function order(status: OrderStatus): Order {
 }
 
 /** `found` is what the first read sees, `reread` what every read after the engine call sees. */
-function build(found: Order | null, opts: { engine?: RefundRunResult | Error; reread?: Order } = {}) {
+function build(
+  found: Order | null,
+  opts: { engine?: RefundRunResult | Error; reread?: Order; payment?: PaymentRefundResult | Error } = {},
+) {
+  const refundPayment = vi.fn(() =>
+    opts.payment instanceof Error
+      ? Promise.reject(opts.payment)
+      : Promise.resolve(opts.payment ?? { outcome: 'NOT_REFUNDABLE' }),
+  );
   const refund = vi.fn(() =>
     opts.engine instanceof Error
       ? Promise.reject(opts.engine)
@@ -40,9 +49,10 @@ function build(found: Order | null, opts: { engine?: RefundRunResult | Error; re
   const useCase = new RefundOrderUseCase(
     { findById } as unknown as OrderRepositoryPort,
     { refund } as unknown as OrderRefundEnginePort,
+    { refund: refundPayment } as unknown as OrderPaymentParticipantPort,
     fakePinoLogger({ info }),
   );
-  return { useCase, refund, findById, info };
+  return { useCase, refund, refundPayment, findById, info };
 }
 
 const answerOf = (promise: Promise<{ settled: boolean }>) =>
@@ -89,15 +99,69 @@ describe('RefundOrderUseCase', () => {
   });
 
   const REFUNDABLE = new Set<OrderStatus>([OrderStatus.PAID, OrderStatus.REFUNDING, OrderStatus.REFUNDED]);
-  const UNREFUNDABLE = ORDER_STATUSES.filter((status) => !REFUNDABLE.has(status));
+  const CLOSED = [OrderStatus.CANCELLED, OrderStatus.EXPIRED, OrderStatus.FAILED];
+  const UNREFUNDABLE = ORDER_STATUSES.filter((status) => !REFUNDABLE.has(status) && !CLOSED.includes(status as never));
 
-  it.each(UNREFUNDABLE)('refuses a %s order with 409 and leaves the engine alone', async (status) => {
-    const { useCase, refund } = build(order(status));
+  it.each(UNREFUNDABLE)('refuses a %s order with 409, asking no one', async (status) => {
+    const { useCase, refund, refundPayment } = build(order(status));
 
     await expect(useCase.refundAsAdmin(ORDER_ID, ADMIN_ID)).rejects.toThrow(
       new ConflictException(`Order cannot be refunded in status ${status}`),
     );
     expect(refund).not.toHaveBeenCalled();
+    expect(refundPayment).not.toHaveBeenCalled();
+  });
+
+  describe.each(CLOSED)('a %s order', (status) => {
+    it.each(['REFUNDED', 'IDEMPOTENT'] as const)(
+      'answers 200 with the order untouched when payment answers %s',
+      async (outcome) => {
+        const { useCase, refund, refundPayment } = build(order(status), { payment: { outcome } });
+
+        await expect(useCase.refundAsAdmin(ORDER_ID, ADMIN_ID)).resolves.toMatchObject({
+          settled: true,
+          order: { id: ORDER_ID, status },
+        });
+        expect(refundPayment).toHaveBeenCalledExactlyOnceWith(ORDER_ID, ADMIN_ID);
+        // The engine restocks and moves the order; a closed one gave its stock back already.
+        expect(refund).not.toHaveBeenCalled();
+      },
+    );
+
+    it('answers 202 while the provider holds the refund', async () => {
+      const { useCase } = build(order(status), { payment: { outcome: 'PENDING' } });
+
+      await expect(answerOf(useCase.refundAsAdmin(ORDER_ID, ADMIN_ID))).resolves.toBe(202);
+    });
+
+    it('answers 409 when payment took no money for it', async () => {
+      const { useCase } = build(order(status), { payment: { outcome: 'NOT_REFUNDABLE' } });
+
+      await expect(useCase.refundAsAdmin(ORDER_ID, ADMIN_ID)).rejects.toThrow(
+        new ConflictException(`Order cannot be refunded in status ${status}`),
+      );
+    });
+  });
+
+  it('answers 409 REFUND_FAILED for a closed order whose refund the provider failed', async () => {
+    const { useCase } = build(order(OrderStatus.CANCELLED), {
+      payment: { outcome: 'REFUND_FAILED', reason: 'charge_disputed' },
+    });
+
+    const failure = await useCase.refundAsAdmin(ORDER_ID, ADMIN_ID).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ConflictException);
+    expect((failure as ConflictException).getResponse()).toEqual({ code: 'REFUND_FAILED', reason: 'charge_disputed' });
+  });
+
+  it('answers 503 to retry when payment cannot answer for a closed order', async () => {
+    const fault = new Error('circuit open');
+    const { useCase } = build(order(OrderStatus.CANCELLED), { payment: fault });
+
+    await expect(useCase.refundAsAdmin(ORDER_ID, ADMIN_ID)).rejects.toMatchObject({
+      name: 'CheckoutUnavailableError',
+      cause: fault,
+    });
   });
 
   it('joins a refund already running on a REFUNDING order', async () => {

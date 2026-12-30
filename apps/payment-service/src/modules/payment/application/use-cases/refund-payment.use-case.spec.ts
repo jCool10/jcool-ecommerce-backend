@@ -6,6 +6,7 @@ import { PaymentRefundStatus } from '../../domain/payment-refund-status';
 import { PaymentStatus } from '../../domain/payment-status';
 import { fakeRefundGateway } from '../../testing/fake-refund-gateway';
 import { CHARGE, InMemoryParticipantStore } from '../../testing/in-memory-participant-store';
+import { ChargeStandingRecorder } from '../charge-standing-recorder';
 import { PaymentGatewayError } from '../ports/payment-gateway.port';
 import { RefundPaymentUseCase } from './refund-payment.use-case';
 
@@ -28,10 +29,11 @@ function setup() {
     stripe.port,
     store.idGenerator,
     metrics,
+    new ChargeStandingRecorder(stripe.port, store.paymentRepo, store.refundRepo),
     fakePinoLogger(log),
   );
-  const { refunds, refundIntent, retrieveRefund } = stripe;
-  return { store, refunds, intentId, useCase, metrics, log, refundIntent, retrieveRefund };
+  const { refunds, disputes, refundIntent, retrieveRefund, readCharge } = stripe;
+  return { store, refunds, disputes, intentId, useCase, metrics, log, refundIntent, retrieveRefund, readCharge };
 }
 
 function captured(context: ReturnType<typeof setup>, header: PaymentOrderStatus = PaymentOrderStatus.CAPTURED) {
@@ -132,6 +134,38 @@ describe('RefundPaymentUseCase', () => {
     expect(context.metrics.recordRefundOwed).toHaveBeenCalledTimes(1);
     expect(context.metrics.recordRefundOwed).toHaveBeenCalledWith('refund_failed');
     expect(context.refundIntent).toHaveBeenCalledTimes(1);
+  });
+
+  it('records what a failed refund leaves owed, less what was already refunded elsewhere', async () => {
+    const context = setup();
+    captured(context);
+    context.refunds.outOfBand(context.intentId, 50_000);
+
+    await expect(context.useCase.execute(ORDER_ID, ADMIN)).resolves.toEqual({
+      outcome: 'REFUND_FAILED',
+      reason: 'amount_too_large',
+    });
+    expect(context.store.refund(ORDER_ID)?.owedMinor).toBe(100_000);
+    expect(context.store.chargeReadings.get(PAYMENT_ID)?.stage).toBeNull();
+  });
+
+  it('records the open dispute that made Stripe refuse the refund', async () => {
+    const context = setup();
+    captured(context);
+    context.disputes.open(context.intentId);
+
+    await expect(context.useCase.execute(ORDER_ID, ADMIN)).resolves.toMatchObject({ reason: 'charge_disputed' });
+    expect(context.store.chargeReadings.get(PAYMENT_ID)?.stage).toBe('needs_response');
+  });
+
+  it('still answers REFUND_FAILED when the debt cannot be read back, leaving its amount unknown', async () => {
+    const context = setup();
+    captured(context);
+    context.refunds.fail(context.intentId, 'refund_fails');
+    context.readCharge.mockRejectedValueOnce(new PaymentGatewayError('stripe down'));
+
+    await expect(context.useCase.execute(ORDER_ID, ADMIN)).resolves.toMatchObject({ outcome: 'REFUND_FAILED' });
+    expect(context.store.refund(ORDER_ID)).toMatchObject({ status: PaymentRefundStatus.FAILED, owedMinor: null });
   });
 
   it('answers PENDING while Stripe holds the refund, then REFUNDED once it settles, never creating twice', async () => {

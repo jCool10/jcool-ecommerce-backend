@@ -1,4 +1,5 @@
 import type { DrizzleTx } from '../../../../database';
+import type { DisputeStage } from '../../domain/charge-standing';
 import type { PaymentStatus } from '../../domain/payment-status';
 import type { Payment } from '../../domain/payment.entity';
 
@@ -55,4 +56,17 @@ export interface PaymentRepositoryPort {
 
   /** CAS from `expectedGen`; false when another attempt already rotated the key. */
   incrementKeyGen(id: string, expectedGen: number): Promise<boolean>;
+
+  /**
+   * Charges last read back from Stripe before `readBefore`, or never, that have an open dispute or a
+   * failed refund nobody has paid back. In no order, so one that keeps failing holds no other back.
+   */
+  findChargesToReread(options: { readBefore: Date; limit: number }): Promise<Payment[]>;
+
+  /** False when a reading of the charge that began later is already recorded. */
+  recordDisputeStage(
+    tx: DrizzleTx,
+    id: string,
+    reading: { stage: DisputeStage | null; readAt: Date },
+  ): Promise<boolean>;
 }

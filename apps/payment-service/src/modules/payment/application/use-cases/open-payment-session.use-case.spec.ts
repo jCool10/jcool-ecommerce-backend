@@ -4,7 +4,7 @@ import { fakeMetricsPort } from '@jcool/testing/fake-metrics-port';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import { PaymentStatus } from '../../domain/payment-status';
 import { PaymentOrderStatus } from '../../domain/payment-order-status';
-import type { PaymentGatewayPort, SessionAuthorization } from '../ports/payment-gateway.port';
+import { SessionRefusedError, type PaymentGatewayPort, type SessionAuthorization } from '../ports/payment-gateway.port';
 import { fakePaymentGateway } from '../../testing/payment-port.doubles';
 import { CHARGE, InMemoryParticipantStore } from '../../testing/in-memory-participant-store';
 import { OpenPaymentSessionUseCase } from './open-payment-session.use-case';
@@ -95,6 +95,46 @@ describe('OpenPaymentSessionUseCase', () => {
     expect(result).toEqual({ outcome: 'CLOSED' });
     expect(store.header(ORDER_ID)).toBeUndefined();
     expect(createSession).not.toHaveBeenCalled();
+  });
+
+  // Minutes into the hour an order has to be paid; from 28 on, a new session would die too soon for Stripe.
+  describe.each([29, 45, 59])('at minute %i, too late for a new session', (minute) => {
+    const late = () => input({ expiresAt: new Date(Date.now() + (60 - minute) * 60_000) });
+
+    it('hands back the session the buyer already has open', async () => {
+      const { store, useCase, createSession, retrieveAuthorization } = setup();
+      withOpenAttempt(store);
+      retrieveAuthorization.mockResolvedValue({ sessionStatus: 'open', redirectUrl: 'https://pay.test/cs_old' });
+
+      await expect(useCase.execute(late())).resolves.toMatchObject({ outcome: 'OPENED', providerSessionId: 'cs_old' });
+      expect(createSession).not.toHaveBeenCalled();
+    });
+
+    it('opens nothing in place of a session that expired', async () => {
+      const { store, useCase, createSession, retrieveAuthorization } = setup();
+      withOpenAttempt(store);
+      retrieveAuthorization.mockResolvedValue({ sessionStatus: 'expired' });
+
+      await expect(useCase.execute(late())).resolves.toEqual({ outcome: 'CLOSED' });
+      expect(createSession).not.toHaveBeenCalled();
+    });
+
+    it('opens nothing for an order that never had one', async () => {
+      const { store, useCase, createSession } = setup();
+
+      await expect(useCase.execute(late())).resolves.toEqual({ outcome: 'CLOSED' });
+      expect(store.header(ORDER_ID)).toBeUndefined();
+      expect(createSession).not.toHaveBeenCalled();
+    });
+  });
+
+  it('still opens a new session at minute 27', async () => {
+    const { useCase } = setup();
+
+    await expect(useCase.execute(input({ expiresAt: new Date(Date.now() + 33 * 60_000) }))).resolves.toMatchObject({
+      outcome: 'OPENED',
+      providerSessionId: NEW_SESSION,
+    });
   });
 
   it('refuses a charge other than the one the header locked in', async () => {
@@ -193,17 +233,31 @@ describe('OpenPaymentSessionUseCase', () => {
     expect(store.byOrder(ORDER_ID)).toEqual([]);
   });
 
-  it('closes the session it just made when another attempt became active meanwhile', async () => {
-    const { store, useCase, createSession, expireSession } = setup();
+  it('hands back the session of a concurrent call that got in first, and closes its own', async () => {
+    const { store, useCase, createSession, expireSession, retrieveAuthorization } = setup();
+    retrieveAuthorization.mockResolvedValue({ sessionStatus: 'open', redirectUrl: 'https://pay.test/cs_other' });
     createSession.mockImplementationOnce(() => {
       store.seedPayment({ id: '8002', orderId: ORDER_ID, status: PaymentStatus.PENDING, sessionId: 'cs_other' });
       return Promise.resolve({ providerSessionId: NEW_SESSION });
     });
 
-    await expect(useCase.execute(input())).resolves.toEqual({ outcome: 'CLOSED' });
+    await expect(useCase.execute(input())).resolves.toMatchObject({
+      outcome: 'OPENED',
+      paymentId: '8002',
+      providerSessionId: 'cs_other',
+      redirectUrl: 'https://pay.test/cs_other',
+    });
 
-    expect(expireSession).toHaveBeenCalledWith(NEW_SESSION);
+    expect(expireSession).toHaveBeenCalledExactlyOnceWith(NEW_SESSION);
     expect(store.byOrder(ORDER_ID).map((p) => p.id)).toEqual(['8002']);
+  });
+
+  it('answers REFUSED with the reason when Stripe will never take the charge', async () => {
+    const { store, useCase, createSession } = setup();
+    createSession.mockRejectedValueOnce(new SessionRefusedError('too small', undefined, 'amount_too_small'));
+
+    await expect(useCase.execute(input())).resolves.toEqual({ outcome: 'REFUSED', reason: 'amount_too_small' });
+    expect(store.byOrder(ORDER_ID)).toEqual([]);
   });
 
   it('still answers CLOSED when the stranded session cannot be closed', async () => {

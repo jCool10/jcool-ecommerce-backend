@@ -14,6 +14,7 @@ import {
   ReapReservingOrdersUseCase,
   RefundOrderUseCase,
   RunCheckoutInvariantsUseCase,
+  SettleRefundDebtUseCase,
   SweepIdempotencyKeysUseCase,
   SweepRejectedOrdersUseCase,
 } from './application/use-cases';
@@ -74,6 +75,7 @@ import { RequireIdempotencyKeyGuard } from './interface/require-idempotency-key.
     ReapReservingOrdersUseCase,
     RefundOrderUseCase,
     RunCheckoutInvariantsUseCase,
+    SettleRefundDebtUseCase,
     // These register themselves with the shared retention registry on init; nothing here drives them.
     SweepIdempotencyKeysUseCase,
     SweepRejectedOrdersUseCase,

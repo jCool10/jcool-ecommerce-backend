@@ -4,12 +4,13 @@ import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import { PaymentOrderStatus } from '../../domain/payment-order-status';
 import { PaymentRefundStatus } from '../../domain/payment-refund-status';
 import { PaymentStatus } from '../../domain/payment-status';
-import { WebhookEvent } from '../../domain/webhook-event.entity';
 import { fakeRefundGateway } from '../../testing/fake-refund-gateway';
 import { CHARGE, InMemoryParticipantStore } from '../../testing/in-memory-participant-store';
+import { fakeWebhookEventRepository } from '../../testing/payment-port.doubles';
+import { ChargeStandingRecorder } from '../charge-standing-recorder';
 import { PaymentGatewayError, type VerifiedEvent } from '../ports/payment-gateway.port';
-import type { WebhookEventRepositoryPort } from '../ports/webhook-event-repository.port';
 import { ProcessRefundWebhookEventUseCase } from './process-refund-webhook-event.use-case';
+import { WebhookRetryLaterError } from './record-authorization.use-case';
 
 const ORDER_ID = '7001';
 const PAYMENT_ID = '8001';
@@ -23,37 +24,13 @@ function event(refundId: string, type = 'refund.updated', providerEventId = `evt
   } satisfies Extract<VerifiedEvent, { kind: 'valid' }>;
 }
 
-function fakeWebhookEvents() {
-  const seen = new Set<string>();
-  return {
-    insertIfNew: vi.fn<WebhookEventRepositoryPort['insertIfNew']>((input) => {
-      const inserted = !seen.has(input.providerEventId);
-      seen.add(input.providerEventId);
-      const row = WebhookEvent.rehydrate({
-        id: input.id ?? 'unminted',
-        provider: input.provider,
-        providerEventId: input.providerEventId,
-        type: input.type,
-        payload: input.payload,
-        status: 'RECEIVED',
-        receivedAt: new Date(),
-        processedAt: null,
-      });
-      return Promise.resolve({ inserted, event: row });
-    }),
-    markProcessed: vi.fn<WebhookEventRepositoryPort['markProcessed']>().mockResolvedValue(undefined),
-    markSkipped: vi.fn<WebhookEventRepositoryPort['markSkipped']>().mockResolvedValue(undefined),
-    deleteReceivedBefore: vi.fn<WebhookEventRepositoryPort['deleteReceivedBefore']>(),
-  };
-}
-
 function setup(header: PaymentOrderStatus = PaymentOrderStatus.REFUNDING) {
   const store = new InMemoryParticipantStore();
   const stripe = fakeRefundGateway();
   const intentId = stripe.capture(CHARGE);
   store.seedHeader(ORDER_ID, header);
   store.seedPayment({ id: PAYMENT_ID, orderId: ORDER_ID, status: PaymentStatus.SUCCEEDED, intentId });
-  const webhookEvents = fakeWebhookEvents();
+  const webhookEvents = fakeWebhookEventRepository();
   const metrics = fakeMetricsPort();
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const useCase = new ProcessRefundWebhookEventUseCase(
@@ -65,6 +42,7 @@ function setup(header: PaymentOrderStatus = PaymentOrderStatus.REFUNDING) {
     stripe.port,
     store.idGenerator,
     metrics,
+    new ChargeStandingRecorder(stripe.port, store.paymentRepo, store.refundRepo),
     fakePinoLogger(log),
   );
   return { store, stripe, intentId, webhookEvents, metrics, log, useCase };
@@ -285,6 +263,105 @@ describe('ProcessRefundWebhookEventUseCase', () => {
       });
       expect(context.store.header(ORDER_ID)?.status).toBe(PaymentOrderStatus.REFUNDING);
       expect(context.metrics.recordRefundUntracked).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('money still owed after a failed refund', () => {
+    function owing(settledAt: Date | null = null) {
+      const context = setup(PaymentOrderStatus.REFUND_FAILED);
+      const status = PaymentRefundStatus.FAILED;
+      context.store.seedRefund({ orderId: ORDER_ID, paymentId: PAYMENT_ID, status, owedMinor: 150_000, settledAt });
+      return context;
+    }
+    const owed = ({ store }: ReturnType<typeof setup>) => store.refund(ORDER_ID)?.owedMinor;
+
+    it('is read from Stripe when the refund fails', async () => {
+      const context = setup();
+      const refundId = await shopRefund(context);
+      context.stripe.refunds.settle(refundId, 'failed');
+
+      await context.useCase.execute(event(refundId, 'refund.failed'));
+
+      expect(owed(context)).toBe(CHARGE.amountMinor);
+    });
+
+    it('shrinks as the rest is refunded in the dashboard, and grows back if that fails', async () => {
+      const context = owing();
+      const part = context.stripe.refunds.outOfBand(context.intentId, 100_000);
+      await expect(context.useCase.execute(event(part, 'refund.created'))).resolves.toMatchObject({
+        outcome: 'processed',
+      });
+      expect(owed(context)).toBe(50_000);
+
+      const rest = context.stripe.refunds.outOfBand(context.intentId, 50_000);
+      await context.useCase.execute(event(rest, 'refund.created'));
+      expect(owed(context)).toBe(0);
+
+      context.stripe.refunds.settle(rest, 'failed');
+      await context.useCase.execute(event(rest, 'refund.failed'));
+      expect(owed(context)).toBe(50_000);
+      expect(context.store.header(ORDER_ID)?.status).toBe(PaymentOrderStatus.REFUND_FAILED);
+    });
+
+    it('stays as it was once an admin paid it, whatever fails later', async () => {
+      const context = owing(new Date());
+      const before = context.store.refund(ORDER_ID);
+      const late = context.stripe.refunds.outOfBand(context.intentId);
+      context.stripe.refunds.settle(late, 'failed');
+
+      await expect(context.useCase.execute(event(late, 'refund.failed'))).resolves.toMatchObject({
+        outcome: 'skipped',
+      });
+      expect(context.store.refund(ORDER_ID)).toEqual(before);
+      expect(context.metrics.recordRefundOwed).not.toHaveBeenCalled();
+    });
+
+    it('logs no event while Stripe cannot say what is owed, so Stripe redelivers', async () => {
+      const context = owing();
+      const part = context.stripe.refunds.outOfBand(context.intentId, 100_000);
+      context.stripe.readCharge.mockRejectedValueOnce(new PaymentGatewayError('stripe down'));
+
+      await expect(context.useCase.execute(event(part))).rejects.toBeInstanceOf(PaymentGatewayError);
+      expect(context.webhookEvents.insertIfNew).not.toHaveBeenCalled();
+      expect(owed(context)).toBe(150_000);
+    });
+
+    it('counts as the whole charge when the refund fails while Stripe cannot say what is owed', async () => {
+      const context = setup();
+      const refundId = await shopRefund(context);
+      context.stripe.refunds.settle(refundId, 'failed');
+      context.stripe.readCharge.mockRejectedValueOnce(new PaymentGatewayError('not permitted to list disputes'));
+
+      await expect(context.useCase.execute(event(refundId, 'refund.failed'))).resolves.toMatchObject({
+        outcome: 'processed',
+      });
+
+      expect(context.store.header(ORDER_ID)?.status).toBe(PaymentOrderStatus.REFUND_FAILED);
+      expect(context.store.refund(ORDER_ID)).toMatchObject({ status: PaymentRefundStatus.FAILED, owedMinor: null });
+      expect(context.metrics.recordRefundOwed).toHaveBeenCalledTimes(1);
+    });
+
+    it('has Stripe deliver the event again when a later reading is already recorded', async () => {
+      const context = owing();
+      const part = context.stripe.refunds.outOfBand(context.intentId, 100_000);
+      context.store.chargeReadings.set(PAYMENT_ID, { stage: null, readAt: new Date(Date.now() + 60_000) });
+
+      await expect(context.useCase.execute(event(part))).rejects.toBeInstanceOf(WebhookRetryLaterError);
+      expect(context.webhookEvents.markSkipped).not.toHaveBeenCalled();
+    });
+
+    it('reports a dashboard refund of money an admin had already paid back by hand', async () => {
+      const context = owing(new Date());
+      const second = context.stripe.refunds.outOfBand(context.intentId, 50_000);
+
+      await context.useCase.execute(event(second, 'refund.created'));
+
+      expect(context.metrics.recordRefundUntracked).toHaveBeenCalledTimes(1);
+      expect(context.log.error).toHaveBeenCalledWith(
+        expect.objectContaining({ orderId: ORDER_ID, refundId: second }),
+        'refund issued outside the shop',
+      );
+      expect(owed(context)).toBe(150_000);
     });
   });
 

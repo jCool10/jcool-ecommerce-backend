@@ -253,10 +253,34 @@ tests:
               severity: ticket
             exp_annotations:
               summary: 'A refund has been running for over an hour'
-              description: 'The oldest order still REFUNDING began its refund 1h 7m 0s ago. A test-mode refund settles at once, so the run is retrying a participant that keeps failing, conflicting, or gone; a refund Stripe holds as pending for longer, as a real card refund can, keeps this firing until Stripe settles it. The buyer sees REFUNDING meanwhile. RUNBOOK → Refunds → OrderRefundStuck.'
+              description: 'The oldest refund still open was asked for 1h 7m 0s ago. A test-mode refund settles at once, so either its run is retrying a participant that keeps failing, conflicting, or gone, or the order had already closed, so no run retries it and an admin has to ask again. A refund Stripe holds as pending for longer, as a real card refund can, keeps this firing until Stripe settles it. RUNBOOK → Refunds → OrderRefundStuck.'
       - eval_time: 30m
         alertname: OrderRefundStuck
         exp_alerts: []
+
+  # The refund of an order that had already closed: only the payment-service knows it is open. With
+  # both open there is still one alert.
+  - interval: 1m
+    input_series:
+      - series: 'order_refunding_oldest_seconds{job="jcool-order", instance="order-service:3000"}'
+        values: '0x30 7200x20'
+      - series: 'payment_refund_pending_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x5 7200x50'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: OrderRefundStuck
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: OrderRefundStuck
+        exp_alerts: &refund_stuck_two_hours
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: 'A refund has been running for over an hour'
+              description: 'The oldest refund still open was asked for 2h 0m 0s ago. A test-mode refund settles at once, so either its run is retrying a participant that keeps failing, conflicting, or gone, or the order had already closed, so no run retries it and an admin has to ask again. A refund Stripe holds as pending for longer, as a real card refund can, keeps this firing until Stripe settles it. RUNBOOK → Refunds → OrderRefundStuck.'
+      - eval_time: 45m
+        alertname: OrderRefundStuck
+        exp_alerts: *refund_stuck_two_hours
 
   # Orders past their deadline: 600s is a saga finishing late, past 900s nothing is moving the order.
   # It fires for as long as the order is stuck, and clears once someone closes it.
@@ -328,47 +352,137 @@ tests:
         alertname: DatabaseGaugeStale
         exp_alerts: []
 
-  # The first refund Stripe failed: the counter is born already at 1. It fires and ages out of the
-  # 30m window. Refunds owed for another reason are not this alert's.
+  # A debt from minute 5 is still firing a day later, and clears the minute it is paid. The counter of
+  # failed refunds moving after that is not a debt.
   - interval: 1m
     input_series:
+      - series: 'payment_refund_owed_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x4 60+60x1500 0x60'
       - series: 'payment_refund_owed_total{job="jcool-payment", instance="payment-service:3000", source="refund_failed"}'
-        values: '_x5 1x60'
-      - series: 'payment_refund_owed_total{job="jcool-payment", instance="payment-service:3000", source="webhook_direct"}'
-        values: '_x2 1+1x60'
+        values: '_x5 1x1500 2x60'
     alert_rule_test:
       - eval_time: 4m
         alertname: PaymentRefundFailed
         exp_alerts: []
       - eval_time: 6m
         alertname: PaymentRefundFailed
-        exp_alerts: &refund_failed
+        exp_alerts:
           - exp_labels:
               severity: ticket
             exp_annotations:
               summary: 'Stripe failed a refund, and the money is owed to the buyer'
-              description: 'Stripe refused or failed a refund in the last 30 minutes, either when the shop asked for it or after it had succeeded. The order is PAID again, or still REFUNDED when the failure came late, and the buyer has not been paid back. Each order is in the payment-service logs at level error. RUNBOOK → Refunds → PaymentRefundFailed.'
-      - eval_time: 30m
+              description: 'The oldest refund Stripe refused or failed was asked for 2m 0s ago and the buyer has not been paid back. This fires until the money went back through Stripe or an admin recorded paying it by hand; a charge under a dispute the shop or the bank has yet to answer is left out meanwhile. RUNBOOK → Refunds → PaymentRefundFailed.'
+      - eval_time: 1504m
         alertname: PaymentRefundFailed
-        exp_alerts: *refund_failed
-      - eval_time: 37m
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: 'Stripe failed a refund, and the money is owed to the buyer'
+              description: 'The oldest refund Stripe refused or failed was asked for 1d 1h 0m 0s ago and the buyer has not been paid back. This fires until the money went back through Stripe or an admin recorded paying it by hand; a charge under a dispute the shop or the bank has yet to answer is left out meanwhile. RUNBOOK → Refunds → PaymentRefundFailed.'
+      - eval_time: 1510m
         alertname: PaymentRefundFailed
         exp_alerts: []
 
-  # A later refund failure on a counter that already exists.
+  # A dispute waits for the shop from minute 5 and is answered at 30m. Still open, it pages no more.
   - interval: 1m
     input_series:
-      - series: 'payment_refund_owed_total{job="jcool-payment", instance="payment-service:3000", source="refund_failed"}'
-        values: '1x30 2x40'
+      - series: 'payment_disputes_awaiting_response{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x4 1x24 0x30'
+      - series: 'payment_disputes_open{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x4 1x55'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaymentDisputeOpened
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PaymentDisputeOpened
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: 'A buyer disputed a charge, and Stripe waits for an answer'
+              description: '1 dispute(s) are waiting for the shop to answer in the Stripe dashboard. Each has a deadline, and one left unanswered is lost. Do not pay the buyer by hand meanwhile: the bank may return the same money. RUNBOOK → Refunds → PaymentDisputeOpened.'
+      - eval_time: 35m
+        alertname: PaymentDisputeOpened
+        exp_alerts: []
+
+  # The first mismatch, on a counter born at 1, ages out of the 30m window; a second one at 60m fires
+  # again. Authorizations that were recorded are not mismatches.
+  - interval: 1m
+    input_series:
+      - series: 'tcc_branch_total{job="jcool-payment", instance="payment-service:3000", op="record_authorization", outcome="amount_mismatch"}'
+        values: '_x5 1x54 2x40'
+      - series: 'tcc_branch_total{job="jcool-payment", instance="payment-service:3000", op="record_authorization", outcome="recorded"}'
+        values: '_x2 1+1x100'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaymentAuthorizationMismatch
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PaymentAuthorizationMismatch
+        exp_alerts: &authorization_mismatch
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: 'Stripe authorized an amount the order did not ask for'
+              description: 'An authorization in the last 30 minutes had another amount or currency than its payment, so it was not recorded: the order cannot be paid, and the money is held on the card. Each one is in the payment-service logs at level error. RUNBOOK → The checkout saga → PaymentAuthorizationMismatch.'
+      - eval_time: 40m
+        alertname: PaymentAuthorizationMismatch
+        exp_alerts: []
+      - eval_time: 63m
+        alertname: PaymentAuthorizationMismatch
+        exp_alerts: *authorization_mismatch
+
+  # Every replica stops reconciling at 10m; one recovering at 40m is enough. A single replica that
+  # lags (it lost every round for the lock) is not a failure.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="jcool-payment", instance="payment-service-1:3000"}'
+        values: '1x60'
+      - series: 'payment_reconcile_last_success_timestamp_seconds{job="jcool-payment", instance="payment-service-1:3000"}'
+        values: '0+60x10 600x50'
+      - series: 'payment_reconcile_last_success_timestamp_seconds{job="jcool-payment", instance="payment-service-2:3000"}'
+        values: '0+60x10 600x28 2400+60x20'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: PaymentReconcileStale
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: PaymentReconcileStale
+        exp_alerts: &reconcile_stale
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: 'Payments are not being reconciled with Stripe'
+              description: 'No payment-service replica has finished a reconcile run for over 5 minutes, though one runs every minute by default. Webhooks still settle payments, but one Stripe failed to deliver now goes unnoticed until its order expires. RUNBOOK → The checkout saga → PaymentReconcileStale.'
+      - eval_time: 55m
+        alertname: PaymentReconcileStale
+        exp_alerts: []
+
+  # Never one success since boot: the gauge is absent while the service is scraped.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="jcool-payment", instance="payment-service:3000"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaymentReconcileStale
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PaymentReconcileStale
+        exp_alerts: *reconcile_stale
+
+  # A payment-service that is down is PaymentScrapeDown's.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="jcool-payment", instance="payment-service:3000"}'
+        values: '1x10 0x40'
+      - series: 'payment_reconcile_last_success_timestamp_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0+60x10 stale'
     alert_rule_test:
       - eval_time: 30m
-        alertname: PaymentRefundFailed
-        exp_alerts: []
-      - eval_time: 33m
-        alertname: PaymentRefundFailed
-        exp_alerts: *refund_failed
-      - eval_time: 65m
-        alertname: PaymentRefundFailed
+        alertname: PaymentReconcileStale
         exp_alerts: []
 
   # A refund made outside the shop, on a counter born at 1; it ages out of the 30m window.
@@ -570,6 +684,12 @@ tests:
         values: '0x40'
       - series: 'payment_authorized_uncaptured_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
         values: '0x10 _x30'
+      - series: 'payment_refund_pending_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x40'
+      - series: 'payment_refund_owed_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x40'
+      - series: 'payment_disputes_awaiting_response{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x40'
     alert_rule_test:
       - eval_time: 20m
         alertname: CheckoutSagaMetricsAbsent
@@ -587,12 +707,60 @@ tests:
         exp_alerts: []
       - eval_time: 26m
         alertname: PaymentMetricsAbsent
-        exp_alerts:
+        exp_alerts: &payment_metrics_absent
           - exp_labels:
               severity: ticket
             exp_annotations:
-              summary: 'Payment authorization metrics are missing from the payment-service'
-              description: 'The payment-service is being scraped but reports no payment_authorized_uncaptured_oldest_seconds, so PaymentAuthorizationUncaptured cannot fire: the payment collector is not registered in the app that owns the metrics registry, or it has not read its database once since boot. RUNBOOK → The checkout saga → Saga metrics absent.'
+              summary: 'Authorization, refund or dispute metrics are missing from the payment-service'
+              description: 'The payment-service is being scraped but reports no payment_authorized_uncaptured_oldest_seconds, no payment_refund_owed_oldest_seconds, no payment_refund_pending_oldest_seconds or no payment_disputes_awaiting_response, so PaymentAuthorizationUncaptured, PaymentRefundFailed, OrderRefundStuck or PaymentDisputeOpened is blind: a collector is not registered in the app that owns the metrics registry, or it has not read its database once since boot. RUNBOOK → The checkout saga → Saga metrics absent.'
+
+  # Only the pending-refund gauge is missing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="jcool-payment", instance="payment-service:3000"}'
+        values: '1x20'
+      - series: 'payment_authorized_uncaptured_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x20'
+      - series: 'payment_refund_owed_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x20'
+      - series: 'payment_disputes_awaiting_response{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PaymentMetricsAbsent
+        exp_alerts: *payment_metrics_absent
+
+  # Only the debt gauge is missing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="jcool-payment", instance="payment-service:3000"}'
+        values: '1x20'
+      - series: 'payment_refund_pending_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x20'
+      - series: 'payment_authorized_uncaptured_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x20'
+      - series: 'payment_disputes_awaiting_response{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PaymentMetricsAbsent
+        exp_alerts: *payment_metrics_absent
+
+  # Only the dispute gauge is missing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="jcool-payment", instance="payment-service:3000"}'
+        values: '1x20'
+      - series: 'payment_refund_pending_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x20'
+      - series: 'payment_authorized_uncaptured_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x20'
+      - series: 'payment_refund_owed_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PaymentMetricsAbsent
+        exp_alerts: *payment_metrics_absent
 
   # Only the refunding gauge went absent, with the saga's still reported.
   - interval: 1m
@@ -671,6 +839,12 @@ tests:
       - series: 'order_overdue_oldest_seconds{job="jcool-order", instance="order-service:3000"}'
         values: '0x40'
       - series: 'payment_authorized_uncaptured_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x40'
+      - series: 'payment_refund_owed_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x40'
+      - series: 'payment_refund_pending_oldest_seconds{job="jcool-payment", instance="payment-service:3000"}'
+        values: '0x40'
+      - series: 'payment_disputes_awaiting_response{job="jcool-payment", instance="payment-service:3000"}'
         values: '0x40'
     alert_rule_test:
       - eval_time: 30m

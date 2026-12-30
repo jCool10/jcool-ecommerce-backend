@@ -6,6 +6,7 @@ import type { WebhookEventRepositoryPort } from '../ports/webhook-event-reposito
 import type { TransactionRunnerPort } from '../ports/transaction-runner.port';
 import { ProcessWebhookEventUseCase } from './process-webhook-event.use-case';
 import type { ProcessTccWebhookEventUseCase, TccWebhookResult } from './process-tcc-webhook-event.use-case';
+import type { DisputeWebhookResult, ProcessDisputeWebhookEventUseCase } from './process-dispute-webhook-event.use-case';
 import type { ProcessRefundWebhookEventUseCase, RefundWebhookResult } from './process-refund-webhook-event.use-case';
 
 const ORDER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -37,6 +38,7 @@ function build(
     inserted?: boolean;
     tcc?: TccWebhookResult | null;
     refund?: RefundWebhookResult | null;
+    dispute?: DisputeWebhookResult | null;
   } = {},
 ) {
   const insertIfNew = vi.fn().mockResolvedValue({ inserted: opts.inserted ?? true, event: eventRow() });
@@ -51,6 +53,7 @@ function build(
   } as unknown as TransactionRunnerPort;
   const tccExecute = vi.fn<ProcessTccWebhookEventUseCase['execute']>().mockResolvedValue(opts.tcc ?? null);
   const refundExecute = vi.fn<ProcessRefundWebhookEventUseCase['execute']>().mockResolvedValue(opts.refund ?? null);
+  const disputeExecute = vi.fn<ProcessDisputeWebhookEventUseCase['execute']>().mockResolvedValue(opts.dispute ?? null);
 
   const useCase = new ProcessWebhookEventUseCase(
     txRunner,
@@ -58,8 +61,9 @@ function build(
     webhookEvents,
     { execute: tccExecute } as unknown as ProcessTccWebhookEventUseCase,
     { execute: refundExecute } as unknown as ProcessRefundWebhookEventUseCase,
+    { execute: disputeExecute } as unknown as ProcessDisputeWebhookEventUseCase,
   );
-  return { useCase, tx, insertIfNew, markProcessed, markSkipped, tccExecute, refundExecute };
+  return { useCase, tx, insertIfNew, markProcessed, markSkipped, tccExecute, refundExecute, disputeExecute };
 }
 
 const RAW = Buffer.from('{}');
@@ -103,10 +107,27 @@ describe('ProcessWebhookEventUseCase', () => {
     expect(insertIfNew).not.toHaveBeenCalled();
   });
 
-  it('never asks the TCC or refund path about a delivery that failed verification', async () => {
-    const { useCase, tccExecute, refundExecute } = build({ verify: { kind: 'invalid_signature' } });
+  it('hands a dispute event to the dispute path before the TCC path sees it', async () => {
+    const dispute: DisputeWebhookResult = {
+      path: 'dispute',
+      outcome: 'processed',
+      orderId: ORDER_ID,
+      disputeId: 'du_1',
+      providerEventId: 'evt_1',
+      eventType: 'charge.dispute.created',
+    };
+    const { useCase, tccExecute, insertIfNew } = build({ verify: stripeEvent('charge.dispute.created'), dispute });
+
+    await expect(useCase.execute(RAW, HEADERS)).resolves.toBe(dispute);
+    expect(tccExecute).not.toHaveBeenCalled();
+    expect(insertIfNew).not.toHaveBeenCalled();
+  });
+
+  it('never asks any path about a delivery that failed verification', async () => {
+    const { useCase, tccExecute, refundExecute, disputeExecute } = build({ verify: { kind: 'invalid_signature' } });
 
     await useCase.execute(RAW, HEADERS);
+    expect(disputeExecute).not.toHaveBeenCalled();
     expect(tccExecute).not.toHaveBeenCalled();
     expect(refundExecute).not.toHaveBeenCalled();
   });

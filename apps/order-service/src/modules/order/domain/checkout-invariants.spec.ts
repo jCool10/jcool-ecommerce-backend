@@ -50,6 +50,14 @@ describe('evaluateCheckoutInvariants', () => {
         evaluate(OrderStatus.EXPIRED, 'RELEASED', payment({ header: 'CANCELLED', hasSucceededAttempt: true })),
       ).toEqual(['captured_without_paid']);
     });
+
+    it.each(['REFUNDING', 'REFUND_FAILED'] as const)('flags a closed order whose refund reads %s', (header) => {
+      expect(evaluate(OrderStatus.CANCELLED, 'RELEASED', { ...CAPTURED, header })).toEqual(['captured_without_paid']);
+    });
+
+    it('passes a closed order once the money it took by mistake went back', () => {
+      expect(evaluate(OrderStatus.CANCELLED, 'RELEASED', { ...CAPTURED, header: 'REFUNDED' })).toEqual([]);
+    });
   });
 
   describe('paid_without_capture', () => {

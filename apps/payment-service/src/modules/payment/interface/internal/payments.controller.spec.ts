@@ -2,14 +2,14 @@ import 'reflect-metadata';
 import { BadRequestException, ServiceUnavailableException, ValidationPipe, type Type } from '@nestjs/common';
 import type { Response } from 'express';
 import { describe, expect, it, vi } from 'vitest';
-import { MAX_STATUS_BATCH } from '@jcool/internal-contracts';
+import { MAX_SETTLEMENT_NOTE, MAX_STATUS_BATCH } from '@jcool/internal-contracts';
 import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
 import {
   PaymentGatewayError,
   type PaymentParticipant,
   type PaymentParticipantStatus,
 } from '../../application/public/payment-participant.port';
-import { OpenSessionDto, PaymentStatusDto, RefundDto } from './dto';
+import { OpenSessionDto, PaymentStatusDto, RefundDto, SettleRefundDto } from './dto';
 import { PaymentsController } from './payments.controller';
 
 // Routable ids: decimal strings that decode to a node the id service hands out.
@@ -54,6 +54,9 @@ function build(overrides: Partial<PaymentParticipant> = {}) {
     capture: vi.fn<PaymentParticipant['capture']>(overrides.capture ?? (() => Promise.resolve('CAPTURED'))),
     cancel: vi.fn<PaymentParticipant['cancel']>(overrides.cancel ?? (() => Promise.resolve('CANCELLED'))),
     refund: vi.fn<PaymentParticipant['refund']>(overrides.refund ?? (() => Promise.resolve({ outcome: 'REFUNDED' }))),
+    settleRefund: vi.fn<PaymentParticipant['settleRefund']>(
+      overrides.settleRefund ?? (() => Promise.resolve({ outcome: 'SETTLED' })),
+    ),
     statusOf: vi.fn<PaymentParticipant['statusOf']>(overrides.statusOf ?? (() => Promise.resolve(new Map()))),
   };
   return { controller: new PaymentsController(participant), participant };
@@ -108,6 +111,28 @@ describe('PaymentsController validation', () => {
     );
 
     expect(answers).toEqual([false, true, true, true, true]);
+  });
+
+  it('takes a settlement of a whole positive amount with a note that says something', async () => {
+    const settlement = { settledBy: ADMIN_ID, amountMinor: 150_000, note: 'bank transfer FT2612' };
+
+    const refused = await Promise.all(
+      [
+        settlement,
+        { ...settlement, note: 'x'.repeat(MAX_SETTLEMENT_NOTE) },
+        { ...settlement, settledBy: '42' },
+        { ...settlement, amountMinor: 0 },
+        { ...settlement, amountMinor: 1.5 },
+        { ...settlement, amountMinor: '150000' },
+        { ...settlement, note: '' },
+        { ...settlement, note: '   ' },
+        { ...settlement, note: 'x'.repeat(MAX_SETTLEMENT_NOTE + 1) },
+        { settledBy: ADMIN_ID, amountMinor: 150_000 },
+        { ...settlement, currency: 'VND' },
+      ].map((body) => isRefused(() => validated(SettleRefundDto, body))),
+    );
+
+    expect(refused).toEqual([false, false, true, true, true, true, true, true, true, true, true]);
   });
 
   it('refuses an order id in the path that is not routable', async () => {
@@ -190,6 +215,24 @@ describe('PaymentsController answers', () => {
     expect(res.status).toHaveBeenCalledWith(status);
     expect(res.json).toHaveBeenCalledWith(result);
     expect(participant.refund).toHaveBeenCalledWith({ orderId: ORDER_ID, requestedBy: ADMIN_ID });
+  });
+
+  it.each([
+    [{ outcome: 'SETTLED' }, 200],
+    [{ outcome: 'IDEMPOTENT' }, 200],
+    [{ outcome: 'NOT_OWED' }, 409],
+    [{ outcome: 'DISPUTED' }, 409],
+    [{ outcome: 'UNDERPAID', owedMinor: 150_000 }, 409],
+  ] as const)('answers a settlement that came out %j with %d', async (result, status) => {
+    const { controller, participant } = build({ settleRefund: () => Promise.resolve(result) });
+    const res = fakeResponse();
+    const body = { settledBy: ADMIN_ID, amountMinor: 100_000, note: 'bank transfer' };
+
+    await controller.settleRefund(ORDER_ID, await validated(SettleRefundDto, body), res as unknown as Response);
+
+    expect(res.status).toHaveBeenCalledWith(status);
+    expect(res.json).toHaveBeenCalledWith(result);
+    expect(participant.settleRefund).toHaveBeenCalledWith({ orderId: ORDER_ID, ...body });
   });
 
   it('answers every id asked for, a null header where payment never saw the order', async () => {

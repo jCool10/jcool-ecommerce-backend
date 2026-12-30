@@ -1,4 +1,16 @@
-import { Controller, Get, HttpCode, HttpStatus, Param, Post, Query, Res, UseFilters, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Query,
+  Res,
+  UseFilters,
+  UseGuards,
+} from '@nestjs/common';
 import {
   ApiAcceptedResponse,
   ApiBadRequestResponse,
@@ -7,6 +19,7 @@ import {
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
+  ApiOperation,
   ApiParam,
   ApiTags,
   ApiUnauthorizedResponse,
@@ -16,12 +29,13 @@ import type { Response } from 'express';
 import { ORDER_THROTTLE, UserThrottlerGuard } from '@jcool/platform/throttler';
 import { CurrentUser, Role, Roles, type AuthenticatedUser } from '@jcool/platform/rbac';
 import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
-import { CancelOrderUseCase, RefundOrderUseCase } from '../application/use-cases';
+import { CancelOrderUseCase, RefundOrderUseCase, SettleRefundDebtUseCase } from '../application/use-cases';
 import { OrderQueryService } from '../application/order-query.service';
 import { ApiCheckoutUnavailableResponse, CheckoutUnavailableFilter } from './checkout-unavailable.filter';
 import { ListAdminOrdersQueryDto } from './dto/list-orders-query.dto';
 import { OrderResponseDto } from './dto/order-response.dto';
 import { PaginatedOrdersResponseDto } from './dto/paginated-orders-response.dto';
+import { SettleRefundDebtDto } from './dto/settle-refund-debt.dto';
 import { ORDER_LIST_MODES, toOrderListQuery } from './order-list-cursor';
 
 // Force-cancel is the same `CancelOrderUseCase` as the buyer's, differing only in the audit reason
@@ -41,6 +55,7 @@ export class AdminOrderController {
     private readonly orderQueryService: OrderQueryService,
     private readonly cancelOrder: CancelOrderUseCase,
     private readonly refundOrder: RefundOrderUseCase,
+    private readonly settleRefundDebt: SettleRefundDebtUseCase,
   ) {}
 
   @Get()
@@ -87,7 +102,8 @@ export class AdminOrderController {
   @ApiParam({ name: 'id', example: '137465797020397179' })
   @ApiOkResponse({
     type: OrderResponseDto,
-    description: 'Refunded: the money is back with the buyer, the stock restocked',
+    description:
+      'Refunded: the money is back with the buyer, the stock restocked. A cancelled, expired or failed order whose money was taken gets the money back too and keeps its status',
   })
   @ApiAcceptedResponse({
     type: OrderResponseDto,
@@ -97,7 +113,7 @@ export class AdminOrderController {
   @ApiNotFoundResponse({ description: 'Order not found' })
   @ApiConflictResponse({
     description:
-      'Order is not paid, or the provider refused or failed the refund (`message: { code: "REFUND_FAILED", reason }`); the order stays PAID',
+      'The order took no money, or the provider refused or failed the refund (`message: { code: "REFUND_FAILED", reason }`); the order keeps its status',
   })
   @ApiCheckoutUnavailableResponse('The refund could not be started in time and the order did not move; retry')
   async refund(
@@ -107,5 +123,32 @@ export class AdminOrderController {
   ): Promise<void> {
     const { order, settled } = await this.refundOrder.refundAsAdmin(id, admin.userId);
     res.status(settled ? HttpStatus.OK : HttpStatus.ACCEPTED).json(OrderResponseDto.fromView(order));
+  }
+
+  // Throttled like refund: every call reads the charge back from the provider.
+  @Post(':id/refund/settlement')
+  @Throttle(ORDER_THROTTLE)
+  @UseGuards(UserThrottlerGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Record that a refund the provider failed was paid back by hand',
+    description: 'Moves no money: pay the buyer first. Recorded once; a repeat keeps the first record.',
+  })
+  @ApiParam({ name: 'id', example: '137465797020397179' })
+  @ApiOkResponse({ type: OrderResponseDto, description: 'Recorded; the order itself does not change' })
+  @ApiNotFoundResponse({ description: 'Order not found' })
+  @ApiConflictResponse({
+    description:
+      '`message.code` says why: `REFUND_NOT_OWED` (no failed refund, or the buyer has the money back already), `CHARGE_DISPUTED` (the bank may still return it; do not pay by hand), `SETTLEMENT_TOO_LOW` (with `owedMinor`)',
+  })
+  @ApiCheckoutUnavailableResponse('What is owed could not be read from the provider, so nothing was recorded; retry')
+  async settleRefund(
+    @Param('id', ParseSnowflakeIdPipe) id: string,
+    @CurrentUser() admin: AuthenticatedUser,
+    @Body() { amountMinor, note }: SettleRefundDebtDto,
+  ): Promise<OrderResponseDto> {
+    return OrderResponseDto.fromView(
+      await this.settleRefundDebt.execute(id, { settledBy: admin.userId, amountMinor, note }),
+    );
   }
 }

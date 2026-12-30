@@ -37,6 +37,7 @@ describe('CheckoutSagaActivities', () => {
       capture: vi.fn<OrderPaymentParticipantPort['capture']>(),
       cancel: vi.fn<OrderPaymentParticipantPort['cancel']>(),
       refund: vi.fn<OrderPaymentParticipantPort['refund']>(),
+      settleRefund: vi.fn<OrderPaymentParticipantPort['settleRefund']>(),
       statusOf: vi.fn<OrderPaymentParticipantPort['statusOf']>(),
     };
     const logger = { setContext: vi.fn(), error: vi.fn(), warn: vi.fn() };

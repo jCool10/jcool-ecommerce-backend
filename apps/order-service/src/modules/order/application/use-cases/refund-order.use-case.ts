@@ -4,11 +4,18 @@ import { OrderStatus } from '../../domain/order-status';
 import type { Order } from '../../domain/order.entity';
 import { CheckoutUnavailableError } from '../checkout-unavailable.error';
 import { CheckoutEngineUnavailableError } from '../ports/checkout-saga-engine.port';
+import {
+  ORDER_PAYMENT_PARTICIPANT,
+  type OrderPaymentParticipantPort,
+  type PaymentRefundResult,
+} from '../ports/order-payment-participant.port';
 import { ORDER_REFUND_ENGINE, type OrderRefundEnginePort } from '../ports/order-refund-engine.port';
 import { ORDER_REPOSITORY, type OrderRepositoryPort } from '../ports/order-repository.port';
 import { toView, type OrderView } from '../order-view.mapper';
 
 const LOG_CONTEXT = 'RefundOrder';
+
+const CLOSED: ReadonlySet<OrderStatus> = new Set([OrderStatus.CANCELLED, OrderStatus.EXPIRED, OrderStatus.FAILED]);
 
 /** `settled` false: the refund run is still going (202); the order shows how far it got. */
 export interface RefundAnswer {
@@ -17,7 +24,7 @@ export interface RefundAnswer {
 }
 
 /**
- * The refund run owns the order from PAID on, so this only starts or joins it and reports. Whenever
+ * The refund run owns a paid order from PAID on, so this only starts or joins it and reports. Whenever
  * the engine cannot answer, the order row decides: only the run writes REFUNDING, so that status
  * means a run exists.
  */
@@ -26,6 +33,7 @@ export class RefundOrderUseCase {
   constructor(
     @Inject(ORDER_REPOSITORY) private readonly orderRepo: OrderRepositoryPort,
     @Inject(ORDER_REFUND_ENGINE) private readonly engine: OrderRefundEnginePort,
+    @Inject(ORDER_PAYMENT_PARTICIPANT) private readonly payment: OrderPaymentParticipantPort,
     private readonly logger: PinoLogger,
   ) {
     logger.setContext(LOG_CONTEXT);
@@ -38,6 +46,9 @@ export class RefundOrderUseCase {
     }
     if (order.status === OrderStatus.REFUNDED) {
       return settled(order);
+    }
+    if (CLOSED.has(order.status)) {
+      return this.returnMoneyOf(order, adminId);
     }
     if (order.status !== OrderStatus.PAID && order.status !== OrderStatus.REFUNDING) {
       throw notRefundable(order.status);
@@ -74,6 +85,37 @@ export class RefundOrderUseCase {
         const now = await this.reread(orderId);
         return now.status === OrderStatus.REFUNDED ? settled(now) : running(now);
       }
+    }
+  }
+
+  /**
+   * An order that closed although its money was captured. Its stock is already back and its status is
+   * right, so only the money moves: payment refunds at most once per order, and a call after a lost
+   * answer resumes the same refund.
+   */
+  private async returnMoneyOf(order: Order, adminId: string): Promise<RefundAnswer> {
+    const orderId = order.id as string;
+    let answer: PaymentRefundResult;
+    try {
+      answer = await this.payment.refund(orderId, adminId);
+    } catch (error) {
+      throw new CheckoutUnavailableError(orderId, 'refund unconfirmed', { cause: error });
+    }
+    if (answer.outcome === 'NOT_REFUNDABLE') {
+      throw notRefundable(order.status);
+    }
+    this.logger.warn(
+      { orderId, adminId, status: order.status, outcome: answer.outcome, reason: answer.reason },
+      'refund of the money a closed order had taken',
+    );
+    switch (answer.outcome) {
+      case 'REFUND_FAILED':
+        throw new ConflictException({ code: 'REFUND_FAILED', reason: answer.reason ?? null });
+      case 'PENDING':
+        return running(order);
+      case 'REFUNDED':
+      case 'IDEMPOTENT':
+        return settled(order);
     }
   }
 

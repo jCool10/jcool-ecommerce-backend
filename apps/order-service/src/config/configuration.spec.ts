@@ -114,7 +114,7 @@ describe('configuration: checkout saga', () => {
 
     expect(saga).toMatchObject({
       paymentDeadlineSec: CHECKOUT_SAGA_DEFAULTS.CHECKOUT_PAYMENT_DEADLINE_SEC,
-      payCutoffSec: CHECKOUT_SAGA_DEFAULTS.CHECKOUT_PAY_CUTOFF_SEC,
+      minTotalMinor: 20_000,
       tryTimeoutMs: 3000,
       reserveWaitMs: 6000,
       retryAfterSec: 5,

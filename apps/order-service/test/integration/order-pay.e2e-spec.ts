@@ -14,7 +14,11 @@ import { OrderItem } from '../../src/modules/order/domain/order-item.entity';
 import { Order } from '../../src/modules/order/domain/order.entity';
 import type { DrizzleDB } from '../../src/database';
 import * as schema from '../../src/database/schema';
-import { SHORT_DEADLINE_CHECKOUT_ENV, shortSessionFloorBeforeEach } from '../setup/fixtures/checkout-saga.fixture';
+import {
+  SHORT_DEADLINE_CHECKOUT_ENV,
+  SHORT_DEADLINE_SESSION_FLOOR_MS,
+  shortSessionFloorBeforeEach,
+} from '../setup/fixtures/checkout-saga.fixture';
 import {
   addToCart,
   auditLedgerInvariants,
@@ -25,6 +29,7 @@ import {
   readOrder,
   readPayment,
   readPaymentOrder,
+  readStock,
   seedSellableSku,
 } from '../setup/fixtures/order-flow.fixture';
 import { createTestPrincipal, newPrincipalToken } from '../setup/fixtures/principal.fixture';
@@ -34,7 +39,6 @@ import { type PaymentServiceStub, paymentServiceStub } from '../setup/payment-se
 import { sleep } from '../setup/sleep';
 
 const PRICE = 120_000;
-const PAY_CUTOFF_MS = Number(SHORT_DEADLINE_CHECKOUT_ENV.CHECKOUT_PAY_CUTOFF_SEC) * 1000;
 const COMMAND_TIMEOUT_MS = 1_000;
 
 describe('POST /orders/:id/pay (integration, real Temporal, fake Stripe)', () => {
@@ -135,15 +139,43 @@ describe('POST /orders/:id/pay (integration, real Temporal, fake Stripe)', () =>
     await expectCleanLedger();
   });
 
-  it('answers 409 once too little of the payment window is left to pay in', async () => {
+  it('late in the window hands back the session already open, and opens no new one', async () => {
+    const [paying, idle] = [await placed(), await placed()];
+    const first = await openSession(app, paying.token, paying.orderId).expect(201);
+    const { paymentDeadlineAt } = await readOrder(app, idle.orderId);
+    await sleep((paymentDeadlineAt as Date).getTime() - SHORT_DEADLINE_SESSION_FLOOR_MS - Date.now() + 250);
+
+    const again = await openSession(app, paying.token, paying.orderId).expect(201);
+    const refused = await openSession(app, idle.token, idle.orderId).expect(409);
+
+    expect(again.body).toMatchObject({
+      paymentId: first.body.paymentId,
+      providerSessionId: first.body.providerSessionId,
+    });
+    expect(refused.body.message).toBe('Order is no longer payable');
+    expect(await readPaymentOrder(app, idle.orderId)).toBeUndefined();
+  });
+
+  it('answers 422 with a code when Stripe will never take the charge', async () => {
     const { token, orderId } = await placed();
-    const { paymentDeadlineAt } = await readOrder(app, orderId);
-    await sleep((paymentDeadlineAt as Date).getTime() - PAY_CUTOFF_MS - Date.now() + 250);
+    payment.stripeRefusesSession(orderId);
 
-    await openSession(app, token, orderId).expect(409);
+    const res = await openSession(app, token, orderId).expect(422);
 
-    expect(await readPaymentOrder(app, orderId)).toBeUndefined();
-    expect(payment.calls('session')).toBe(0);
+    expect(res.body.message).toEqual({ code: 'PAYMENT_REFUSED', reason: 'amount_too_small' });
+    expect(await readPayment(app, orderId)).toBeUndefined();
+  });
+
+  it('refuses to place an order too cheap to be paid, holding no stock for it', async () => {
+    const sku = await seedSellableSku(app, { onHand: 5, priceMinor: 19_999 });
+    const { user, accessToken } = await createTestPrincipal(app);
+    await addToCart(app, accessToken, sku.variantId);
+
+    const res = await checkout(app, accessToken).expect(422);
+
+    expect(res.body.message).toEqual({ code: 'ORDER_TOTAL_TOO_LOW', minTotalMinor: 20_000, currency: 'VND' });
+    expect(await db.select().from(schema.orders).where(eq(schema.orders.userId, user.id))).toEqual([]);
+    expect(await readStock(app, sku.variantId)).toMatchObject({ quantityOnHand: 5, quantityReserved: 0 });
   });
 
   it('answers 409 when payment has already closed the order to new sessions', async () => {

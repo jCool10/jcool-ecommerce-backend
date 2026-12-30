@@ -38,14 +38,13 @@ const IDLE_WAIT_TIMEOUT_MS = 10_000;
  */
 export const SHORT_DEADLINE_CHECKOUT_ENV = {
   CHECKOUT_PAYMENT_DEADLINE_SEC: '12',
-  CHECKOUT_PAY_CUTOFF_SEC: '6',
   CHECKOUT_HOLD_SAFETY_SEC: '30',
   SAGA_AUTH_GRACE_SEC: '3',
   SAGA_RETRY_BASE_MS: '100',
   SAGA_RETRY_CAP_MS: '1000',
 } as const;
 
-/** The payment-service's session floor that fits under the short cutoff, as the RUNBOOK rule asks. */
+/** The payment-service's session floor that fits inside the short window, as the RUNBOOK rule asks. */
 export const SHORT_DEADLINE_SESSION_FLOOR_MS = 3_000;
 
 /** Registered after the database reset, which puts the stub back on the production floor. */

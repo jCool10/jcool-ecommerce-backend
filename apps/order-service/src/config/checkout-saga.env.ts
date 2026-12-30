@@ -20,8 +20,8 @@ export function CheckoutSagaEnv<TBase extends EnvBase>(Base: TBase) {
     @IsOptional()
     @StrictInt()
     @IsInt()
-    @Min(0)
-    CHECKOUT_PAY_CUTOFF_SEC?: number;
+    @Min(1)
+    CHECKOUT_MIN_TOTAL_MINOR?: number;
 
     @IsOptional()
     @StrictInt()
@@ -307,11 +307,7 @@ export function assertCheckoutSagaEnv(env: CrossRuleEnv): void {
     v(
       'REFUND_PENDING_POLL_BASE_MS',
     ), `${shown('REFUND_PENDING_POLL_MAX_MS')} must be at least ${shown('REFUND_PENDING_POLL_BASE_MS')}`);
-  require(v('CHECKOUT_PAYMENT_DEADLINE_SEC') >
-    v(
-      'CHECKOUT_PAY_CUTOFF_SEC',
-    ), `${shown('CHECKOUT_PAYMENT_DEADLINE_SEC')} must exceed ${shown('CHECKOUT_PAY_CUTOFF_SEC')}`);
-  // CHECKOUT_PAY_CUTOFF_SEC against the payment-service's session floor spans two processes: RUNBOOK.
+  // CHECKOUT_PAYMENT_DEADLINE_SEC against the payment-service's session floor spans two processes: RUNBOOK.
 
   if (violations.length > 0) {
     throw new Error(`Environment validation failed -> ${violations.join('; ')}`);

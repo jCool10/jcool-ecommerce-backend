@@ -14,7 +14,7 @@ const TABLE: Record<PaymentOrderStatus | 'none', Row> = {
   CANCELLED: { open_session: 'closed', capture: 'not_capturable', cancel: 'rescan', refund: 'not_refundable' },
   FENCED: { open_session: 'closed', capture: 'not_capturable', cancel: 'rescan', refund: 'not_refundable' },
   REFUNDING: { ...AFTER_CAPTURE, refund: 'resume' },
-  REFUNDED: { ...AFTER_CAPTURE, refund: 'idempotent' },
+  REFUNDED: { ...AFTER_CAPTURE, cancel: 'rescan', refund: 'idempotent' },
   REFUND_FAILED: { ...AFTER_CAPTURE, refund: 'failed' },
 };
 

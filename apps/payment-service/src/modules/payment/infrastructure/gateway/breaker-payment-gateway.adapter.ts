@@ -1,4 +1,5 @@
 import { DownstreamUnavailableError, type OutboundCall } from '@jcool/platform/resilience';
+import type { ReportedCharge, ReportedDispute } from '../../domain/charge-standing';
 import {
   PaymentGatewayError,
   type CaptureIntentResult,
@@ -81,6 +82,14 @@ export class BreakerPaymentGateway implements PaymentGatewayPort {
 
   retrieveRefund(refundId: string): Promise<ProviderRefund> {
     return this.guard(this.captureBreaker, 'read a refund', () => this.inner.retrieveRefund(refundId));
+  }
+
+  retrieveDispute(disputeId: string): Promise<ReportedDispute> {
+    return this.guard(this.captureBreaker, 'read a dispute', () => this.inner.retrieveDispute(disputeId));
+  }
+
+  readCharge(intentId: string): Promise<ReportedCharge> {
+    return this.guard(this.captureBreaker, 'read a charge', () => this.inner.readCharge(intentId));
   }
 
   private async guard<T>(breaker: OutboundCall, what: string, call: () => Promise<T>): Promise<T> {

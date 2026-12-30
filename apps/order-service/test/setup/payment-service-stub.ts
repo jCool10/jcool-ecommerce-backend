@@ -6,18 +6,22 @@ import { isRoutableId } from '@jcool/id-codec';
 import {
   CANCEL_OUTCOME_STATUS,
   CAPTURE_OUTCOME_STATUS,
+  MAX_SETTLEMENT_NOTE,
   MAX_STATUS_BATCH,
   PAYMENTS_PREFIX,
   PROVIDER_UNAVAILABLE,
   PROVIDER_UNAVAILABLE_STATUS,
   REFUND_OUTCOME_STATUS,
   SESSION_OUTCOME_STATUS,
+  SETTLE_REFUND_OUTCOME_STATUS,
   type CancelOutcome,
   type CaptureOutcome,
   type OpenSessionResponse,
   type PaymentOrderStatus,
   type PaymentStatusEntry,
   type RefundResponse,
+  type SettleRefundBody,
+  type SettleRefundResponse,
 } from '@jcool/internal-contracts';
 import {
   PAYMENT_AUTHORIZED_EVENT,
@@ -28,12 +32,13 @@ import { type DomainEventJob, buildJobOptions, jobIdFor } from '@jcool/messaging
 import { testId } from './id-service-stub';
 import { workerRedisUrl } from './worker-resources';
 
-export type PaymentStubRoute = 'session' | 'capture' | 'cancel' | 'refund' | 'status';
+export type PaymentStubRoute = 'session' | 'capture' | 'cancel' | 'refund' | 'refund-settlement' | 'status';
 
 /** How Stripe answers the order's next refund, when not with success. */
 type RefundArrangement = 'pending' | 'fails';
 
 const STUB_REFUND_FAILURE = 'expired_or_canceled_card';
+const STUB_SESSION_REFUSAL = 'amount_too_small';
 
 export type StubAttemptStatus = 'PENDING' | 'AUTHORIZED' | 'SUCCEEDED' | 'FAILED' | 'EXPIRED' | 'VOIDED';
 
@@ -85,10 +90,14 @@ export class PaymentServiceStub {
   private readonly captures = new Map<string, number>();
   private readonly statusOverrides = new Map<string, PaymentStatusEntry>();
   private readonly droppedHolds = new Set<string>();
+  private readonly refusedSessions = new Set<string>();
+  private readonly capturedBehindSaga = new Set<string>();
   private readonly refundArrangements = new Map<string, RefundArrangement>();
   private readonly refundedOutOfBand = new Set<string>();
   private readonly refunds = new Map<string, number>();
   private readonly refundRequesters = new Map<string, string[]>();
+  private readonly settlements = new Map<string, SettleRefundBody>();
+  private readonly disputes = new Map<string, 'open' | 'lost'>();
   private readonly published = new Map<string, DomainEventJob>();
   private readonly faults = new Map<PaymentStubRoute, Fault>();
   private readonly counts = new Map<PaymentStubRoute, number>();
@@ -227,6 +236,16 @@ export class PaymentServiceStub {
     this.droppedHolds.add(orderId);
   }
 
+  /** Stripe refuses the order's charge the next time a session is opened for it. */
+  stripeRefusesSession(orderId: string): void {
+    this.refusedSessions.add(orderId);
+  }
+
+  /** Someone captures the order's hold in Stripe's dashboard: the next cancel finds the money already taken. */
+  captureInDashboard(orderId: string): void {
+    this.capturedBehindSaga.add(orderId);
+  }
+
   /** Stripe holds the order's next refund as pending, and nothing here settles it. */
   stripeRefundPending(orderId: string): void {
     this.refundArrangements.set(orderId, 'pending');
@@ -240,6 +259,21 @@ export class PaymentServiceStub {
   /** The whole charge is refunded outside the shop; the next refund adopts it instead of refunding again. */
   refundOutOfBand(orderId: string): void {
     this.refundedOutOfBand.add(orderId);
+  }
+
+  /** The buyer's bank disputes the order's whole charge. */
+  bankDisputes(orderId: string): void {
+    this.disputes.set(orderId, 'open');
+  }
+
+  /** The bank closes the dispute in the buyer's favour. */
+  bankReturnsCharge(orderId: string): void {
+    this.disputes.set(orderId, 'lost');
+  }
+
+  /** The one settlement by hand the order's failed refund has, as the first call recorded it. */
+  settlementOf(orderId: string): SettleRefundBody | undefined {
+    return this.settlements.get(orderId);
   }
 
   /** Stripe's webhook settles a pending refund: the next ask finds it done. */
@@ -297,10 +331,14 @@ export class PaymentServiceStub {
     this.captures.clear();
     this.statusOverrides.clear();
     this.droppedHolds.clear();
+    this.refusedSessions.clear();
+    this.capturedBehindSaga.clear();
     this.refundArrangements.clear();
     this.refundedOutOfBand.clear();
     this.refunds.clear();
     this.refundRequesters.clear();
+    this.settlements.clear();
+    this.disputes.clear();
     this.published.clear();
     this.faults.clear();
     this.counts.clear();
@@ -311,11 +349,12 @@ export class PaymentServiceStub {
   }
 
   openSession(orderId: string, amountMinor: number, currency: string, expiresAt: Date): OpenSessionResponse {
-    if (expiresAt.getTime() < Date.now() + this.options.sessionFloorMs) return { outcome: 'CLOSED' };
+    const tooLate = expiresAt.getTime() < Date.now() + this.options.sessionFloorMs;
     const charge = { amountMinor, currency: currency.toUpperCase() };
 
     let header = this.headers.get(orderId);
     if (!header) {
+      if (tooLate) return { outcome: 'CLOSED' };
       header = { orderId, status: 'OPEN', ...charge };
       this.headers.set(orderId, header);
     }
@@ -324,7 +363,7 @@ export class PaymentServiceStub {
 
     // A resend while the session is still open gets the same attempt back, without a fresh client secret.
     const current = this.attempts.get(orderId)?.at(-1);
-    if (current?.status === 'PENDING') {
+    if (current?.status === 'PENDING' && current.expiresAt.getTime() > Date.now()) {
       return {
         outcome: 'OPENED',
         paymentId: current.paymentId,
@@ -332,6 +371,9 @@ export class PaymentServiceStub {
         redirectUrl: redirectUrlOf(current.providerSessionId),
       };
     }
+    if (tooLate) return { outcome: 'CLOSED' };
+    if (this.refusedSessions.delete(orderId)) return { outcome: 'REFUSED', reason: STUB_SESSION_REFUSAL };
+    if (current?.status === 'PENDING') current.status = 'EXPIRED';
 
     const paymentId = testId();
     const providerSessionId = `cs_stub_${paymentId}`;
@@ -381,18 +423,24 @@ export class PaymentServiceStub {
       case undefined:
         this.headers.set(orderId, { orderId, status: 'FENCED', amountMinor: null, currency: null });
         return 'FENCED';
+      case 'REFUND_FAILED':
+        return this.settlements.has(orderId) || this.returnedElsewhere(orderId) ? 'IDEMPOTENT' : 'CAPTURED_CONFLICT';
       case 'CAPTURED':
       case 'REFUNDING':
-      case 'REFUNDED':
-      case 'REFUND_FAILED':
         return 'CAPTURED_CONFLICT';
       // A repeat still lets go of anything left open under the header, as the real rescan does.
+      case 'REFUNDED':
       case 'CANCELLED':
       case 'FENCED':
         this.release(orderId);
         return 'IDEMPOTENT';
       case 'OPEN':
       case 'AUTHORIZED':
+        if (this.capturedBehindSaga.delete(orderId)) {
+          this.attemptIn(orderId, header.status === 'OPEN' ? 'PENDING' : 'AUTHORIZED').status = 'SUCCEEDED';
+          header.status = 'CAPTURED';
+          return 'CAPTURED_CONFLICT';
+        }
         this.release(orderId);
         header.status = 'CANCELLED';
         return 'CANCELLED';
@@ -434,6 +482,22 @@ export class PaymentServiceStub {
         header.status = 'REFUNDED';
         return { outcome: 'REFUNDED' };
     }
+  }
+
+  recordSettlement(orderId: string, settlement: SettleRefundBody): SettleRefundResponse {
+    const header = this.headers.get(orderId);
+    if (header?.status !== 'REFUND_FAILED') return { outcome: 'NOT_OWED' };
+    if (this.settlements.has(orderId)) return { outcome: 'IDEMPOTENT' };
+    if (this.disputes.get(orderId) === 'open') return { outcome: 'DISPUTED' };
+    if (this.returnedElsewhere(orderId)) return { outcome: 'NOT_OWED' };
+    const owedMinor = header.amountMinor as number;
+    if (settlement.amountMinor < owedMinor) return { outcome: 'UNDERPAID', owedMinor };
+    this.settlements.set(orderId, settlement);
+    return { outcome: 'SETTLED' };
+  }
+
+  private returnedElsewhere(orderId: string): boolean {
+    return this.refundedOutOfBand.has(orderId) || this.disputes.get(orderId) === 'lost';
   }
 
   private release(orderId: string): void {
@@ -527,6 +591,11 @@ export class PaymentServiceStub {
         const answer = this.refund(route.orderId);
         return void reply(res, REFUND_OUTCOME_STATUS[answer.outcome], answer);
       }
+      case 'refund-settlement': {
+        if (!isSettlementBody(body)) return void badRequest(res);
+        const answer = this.recordSettlement(route.orderId, body);
+        return void reply(res, SETTLE_REFUND_OUTCOME_STATUS[answer.outcome], answer);
+      }
     }
   }
 }
@@ -536,7 +605,9 @@ type Route = { name: 'status' } | { name: OrderRoute; orderId: string };
 
 function routeOf(path: string): Route | null {
   if (path === `/${PAYMENTS_PREFIX}/status`) return { name: 'status' };
-  const match = new RegExp(`^/${PAYMENTS_PREFIX}/([^/]+)/(session|capture|cancel|refund)$`).exec(path);
+  const match = new RegExp(`^/${PAYMENTS_PREFIX}/([^/]+)/(session|capture|cancel|refund|refund-settlement)$`).exec(
+    path,
+  );
   if (!match) return null;
   return { name: match[2] as OrderRoute, orderId: decodeURIComponent(match[1]) };
 }
@@ -608,6 +679,22 @@ function isRefundBody(body: unknown): body is { requestedBy: string } {
     Object.keys(body).every((key) => key === 'requestedBy') &&
     typeof body.requestedBy === 'string' &&
     isRoutableId(body.requestedBy)
+  );
+}
+
+function isSettlementBody(body: unknown): body is SettleRefundBody {
+  if (!isRecord(body) || Object.keys(body).some((key) => !['settledBy', 'amountMinor', 'note'].includes(key))) {
+    return false;
+  }
+  const { settledBy, amountMinor, note } = body;
+  return (
+    typeof settledBy === 'string' &&
+    isRoutableId(settledBy) &&
+    Number.isInteger(amountMinor) &&
+    (amountMinor as number) >= 1 &&
+    typeof note === 'string' &&
+    note.trim() !== '' &&
+    note.length <= MAX_SETTLEMENT_NOTE
   );
 }
 

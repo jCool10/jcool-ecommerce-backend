@@ -9,9 +9,16 @@ import type {
   PaymentOrderRepositoryPort,
 } from '../application/ports/payment-order-repository.port';
 import { DuplicateActivePaymentError, type PaymentRepositoryPort } from '../application/ports/payment-repository.port';
-import type { PaymentRefund, PaymentRefundRepositoryPort } from '../application/ports/payment-refund-repository.port';
+import type {
+  PaymentRefund,
+  PaymentRefundRepositoryPort,
+  RefundSettledByHand,
+} from '../application/ports/payment-refund-repository.port';
 import type { TransactionRunnerPort } from '../application/ports/transaction-runner.port';
+import type { DisputeStage } from '../domain/charge-standing';
 import { PaymentRefundStatus } from '../domain/payment-refund-status';
+
+type StoredRefund = PaymentRefund & Partial<Pick<RefundSettledByHand, 'settlementNote'>>;
 
 const TX = { __tx: true } as unknown as DrizzleTx;
 const RETIRED = new Set<PaymentStatus>([PaymentStatus.FAILED, PaymentStatus.EXPIRED]);
@@ -27,7 +34,9 @@ export class InMemoryParticipantStore {
   readonly headers = new Map<string, PaymentOrderHeader>();
   readonly payments = new Map<string, Payment>();
   /** Keyed by order: one refund per order, as `uq_payment_refunds_order`. */
-  readonly refunds = new Map<string, PaymentRefund>();
+  readonly refunds = new Map<string, StoredRefund>();
+  /** `dispute_stage` and `charge_read_at`, keyed by payment. */
+  readonly chargeReadings = new Map<string, { stage: DisputeStage | null; readAt: Date }>();
   readonly outbox: Array<{ id?: string; record: OutboxRecord }> = [];
   /** Stand-in for `updated_at`: every write to a payment moves it to the back. */
   readonly touchedAt = new Map<string, number>();
@@ -118,6 +127,21 @@ export class InMemoryParticipantStore {
       this.write(rehydrate(current, { stripeKeyGen: expectedGen + 1 }));
       return Promise.resolve(true);
     },
+    findChargesToReread: ({ readBefore, limit }) => {
+      const due = [...this.payments.values()].filter((p) => {
+        const reading = this.chargeReadings.get(p.id as string);
+        const refund = this.refunds.get(p.orderId);
+        const owed = refund?.status === PaymentRefundStatus.FAILED && !refund.settledAt && refund.owedMinor !== 0;
+        return (reading?.stage || owed) && (!reading || reading.readAt < readBefore);
+      });
+      return Promise.resolve(due.slice(0, limit));
+    },
+    recordDisputeStage: (_tx, id, reading) => {
+      const known = this.chargeReadings.get(id);
+      if (!this.payments.has(id) || (known && known.readAt > reading.readAt)) return Promise.resolve(false);
+      this.chargeReadings.set(id, reading);
+      return Promise.resolve(true);
+    },
   };
 
   readonly refundRepo: PaymentRefundRepositoryPort = {
@@ -129,6 +153,10 @@ export class InMemoryParticipantStore {
         coveredRefundIds: [],
         status: PaymentRefundStatus.PENDING,
         failureReason: null,
+        owedMinor: null,
+        settledAt: null,
+        settledBy: null,
+        settledMinor: null,
       });
       return Promise.resolve(true);
     },
@@ -141,6 +169,11 @@ export class InMemoryParticipantStore {
       this.refunds.set(current.orderId, { ...current, ...patch });
       return Promise.resolve(true);
     },
+    recordOwed: (_tx, id, owedMinor) => {
+      this.patchUnsettled(id, { owedMinor });
+      return Promise.resolve();
+    },
+    settle: (_tx, id, settlement) => Promise.resolve(this.patchUnsettled(id, { ...settlement, settledAt: new Date() })),
   };
 
   seedRefund(refund: Partial<PaymentRefund> & Pick<PaymentRefund, 'orderId' | 'paymentId'>): PaymentRefund {
@@ -152,6 +185,10 @@ export class InMemoryParticipantStore {
       ...CHARGE,
       status: PaymentRefundStatus.PENDING,
       failureReason: null,
+      owedMinor: null,
+      settledAt: null,
+      settledBy: null,
+      settledMinor: null,
       ...refund,
     };
     this.refunds.set(row.orderId, row);
@@ -214,6 +251,13 @@ export class InMemoryParticipantStore {
     return [...this.payments.values()].filter((p) => p.orderId === orderId);
   }
 
+  private patchUnsettled(id: string, patch: Partial<StoredRefund>): boolean {
+    const current = [...this.refunds.values()].find((r) => r.id === id);
+    if (current?.status !== PaymentRefundStatus.FAILED || current.settledAt !== null) return false;
+    this.refunds.set(current.orderId, { ...current, ...patch });
+    return true;
+  }
+
   private copyOf(refund: PaymentRefund | undefined): PaymentRefund | null {
     return refund ? { ...refund, coveredRefundIds: [...refund.coveredRefundIds] } : null;
   }
@@ -236,6 +280,7 @@ export class InMemoryParticipantStore {
     const headers = new Map(this.headers);
     const payments = new Map(this.payments);
     const refunds = new Map(this.refunds);
+    const chargeReadings = new Map(this.chargeReadings);
     const outboxLength = this.outbox.length;
     this.inTransaction = true;
     this.transactions++;
@@ -245,6 +290,7 @@ export class InMemoryParticipantStore {
       replace(this.headers, headers);
       replace(this.payments, payments);
       replace(this.refunds, refunds);
+      replace(this.chargeReadings, chargeReadings);
       this.outbox.length = outboxLength;
       throw error;
     } finally {

@@ -3,6 +3,7 @@ import { fakeMetricsPort } from '@jcool/testing/fake-metrics-port';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import { PaymentStatus } from '../../domain/payment-status';
 import { PaymentOrderStatus } from '../../domain/payment-order-status';
+import { PaymentRefundStatus } from '../../domain/payment-refund-status';
 import { PaymentGatewayError, type PaymentGatewayPort } from '../ports/payment-gateway.port';
 import { fakePaymentGateway } from '../../testing/payment-port.doubles';
 import { InMemoryParticipantStore } from '../../testing/in-memory-participant-store';
@@ -23,6 +24,7 @@ function setup() {
     store.txRunner,
     store.headerRepo,
     store.paymentRepo,
+    store.refundRepo,
     fakePaymentGateway({ expireSession, retrieveAuthorization, voidIntent }),
     metrics,
     fakePinoLogger(),
@@ -180,6 +182,73 @@ describe('CancelPaymentUseCase', () => {
     expect(store.payment(PAYMENT_ID).status).toBe(PaymentStatus.SUCCEEDED);
     expect(store.header(ORDER_ID)?.status).toBe(PaymentOrderStatus.CAPTURED);
     expect(metrics.recordCaptureConflict).toHaveBeenCalledOnce();
+  });
+
+  // The refund that follows has only this row to learn the intent from.
+  it('keeps the intent of a session that completed and captured before the cancel reached it', async () => {
+    const { store, useCase, retrieveAuthorization, expireSession, voidIntent } = setup();
+    seed(store, PaymentOrderStatus.OPEN, PaymentStatus.PENDING);
+    expireSession.mockResolvedValueOnce('already_completed');
+    retrieveAuthorization.mockResolvedValueOnce({ ...HELD, intentStatus: 'succeeded', amountCapturableMinor: 0 });
+
+    await expect(useCase.execute(ORDER_ID)).resolves.toBe('CAPTURED_CONFLICT');
+
+    expect(voidIntent).not.toHaveBeenCalled();
+    expect(store.payment(PAYMENT_ID)).toMatchObject({ status: PaymentStatus.SUCCEEDED, providerIntentId: INTENT_ID });
+  });
+
+  it('keeps the intent when the void of a just-completed session finds it captured', async () => {
+    const { store, useCase, retrieveAuthorization, expireSession, voidIntent } = setup();
+    seed(store, PaymentOrderStatus.OPEN, PaymentStatus.PENDING);
+    expireSession.mockResolvedValueOnce('already_completed');
+    retrieveAuthorization.mockResolvedValueOnce(HELD);
+    voidIntent.mockResolvedValueOnce('already_captured');
+
+    await expect(useCase.execute(ORDER_ID)).resolves.toBe('CAPTURED_CONFLICT');
+
+    expect(store.payment(PAYMENT_ID)).toMatchObject({ status: PaymentStatus.SUCCEEDED, providerIntentId: INTENT_ID });
+  });
+
+  it.each([PaymentOrderStatus.REFUNDING, PaymentOrderStatus.REFUNDED, PaymentOrderStatus.REFUND_FAILED])(
+    'leaves a header that reads %s alone when a slower cancel finds the money captured',
+    async (moved) => {
+      const { store, useCase, voidIntent } = setup();
+      seed(store, PaymentOrderStatus.AUTHORIZED, PaymentStatus.AUTHORIZED);
+      // Another cancel booked the capture, and an admin refunded it, while this one waited on Stripe.
+      voidIntent.mockImplementationOnce(() => {
+        seed(store, moved, PaymentStatus.SUCCEEDED);
+        return Promise.resolve('already_captured');
+      });
+
+      await expect(useCase.execute(ORDER_ID)).resolves.toBe('CAPTURED_CONFLICT');
+
+      expect(store.header(ORDER_ID)?.status).toBe(moved);
+    },
+  );
+
+  it('answers IDEMPOTENT once the captured money went back, so the saga can close', async () => {
+    const { store, useCase, voidIntent, metrics } = setup();
+    seed(store, PaymentOrderStatus.REFUNDED, PaymentStatus.SUCCEEDED);
+
+    await expect(useCase.execute(ORDER_ID)).resolves.toBe('IDEMPOTENT');
+
+    expect(voidIntent).not.toHaveBeenCalled();
+    expect(metrics.recordCaptureConflict).not.toHaveBeenCalled();
+    expect(store.header(ORDER_ID)?.status).toBe(PaymentOrderStatus.REFUNDED);
+  });
+
+  it.each([
+    ['nobody returned the money', { owedMinor: 150_000 }, 'CAPTURED_CONFLICT'],
+    ['the debt was never read back', { owedMinor: null }, 'CAPTURED_CONFLICT'],
+    ['an admin paid the buyer by hand', { owedMinor: 150_000, settledAt: new Date() }, 'IDEMPOTENT'],
+    ['the bank or the dashboard returned it all', { owedMinor: 0 }, 'IDEMPOTENT'],
+  ] as const)('after a failed refund where %s, answers by what is still owed', async (_case, debt, answer) => {
+    const { store, useCase, metrics } = setup();
+    seed(store, PaymentOrderStatus.REFUND_FAILED, PaymentStatus.SUCCEEDED);
+    store.seedRefund({ orderId: ORDER_ID, paymentId: PAYMENT_ID, status: PaymentRefundStatus.FAILED, ...debt });
+
+    await expect(useCase.execute(ORDER_ID)).resolves.toBe(answer);
+    expect(metrics.recordCaptureConflict).toHaveBeenCalledTimes(answer === 'IDEMPOTENT' ? 0 : 1);
   });
 
   it('rotates the void key after a 5xx Stripe provably did not apply', async () => {

@@ -5,6 +5,7 @@ import {
   PROVIDER_UNAVAILABLE_STATUS,
   REFUND_OUTCOME_STATUS,
   SESSION_OUTCOME_STATUS,
+  SETTLE_REFUND_OUTCOME_STATUS,
 } from './routes';
 import {
   CANCEL_OUTCOMES,
@@ -20,11 +21,14 @@ import {
   type PaymentStatusResponse,
   REFUND_OUTCOMES,
   type RefundResponse,
+  SETTLE_REFUND_OUTCOMES,
+  type SettleRefundResponse,
 } from './types';
 
 const isCaptureOutcome = isOneOf(CAPTURE_OUTCOMES);
 const isCancelOutcome = isOneOf(CANCEL_OUTCOMES);
 const isRefundOutcome = isOneOf(REFUND_OUTCOMES);
+const isSettleRefundOutcome = isOneOf(SETTLE_REFUND_OUTCOMES);
 const isPaymentOrderStatus = isOneOf(PAYMENT_ORDER_STATUSES);
 
 const isOptionalString = (value: unknown) => value === undefined || typeof value === 'string';
@@ -32,6 +36,7 @@ const isOptionalString = (value: unknown) => value === undefined || typeof value
 export function isOpenSessionResponse(body: unknown): body is OpenSessionResponse {
   if (!isRecord(body)) return false;
   if (body.outcome === 'CLOSED') return true;
+  if (body.outcome === 'REFUSED') return isNonEmptyString(body.reason);
   return (
     body.outcome === 'OPENED' &&
     isNonEmptyString(body.paymentId) &&
@@ -71,6 +76,7 @@ export function isPaymentStatusResponse(body: unknown): body is PaymentStatusRes
 export function sessionOutcomeOf(status: number, body: unknown): OpenSessionResponse | undefined {
   if (!isOpenSessionResponse(body) || SESSION_OUTCOME_STATUS[body.outcome] !== status) return undefined;
   if (body.outcome === 'CLOSED') return { outcome: 'CLOSED' };
+  if (body.outcome === 'REFUSED') return { outcome: 'REFUSED', reason: body.reason };
   const { paymentId, providerSessionId, redirectUrl, clientSecret } = body;
   return {
     outcome: 'OPENED',
@@ -92,6 +98,16 @@ export function cancelOutcomeOf(status: number, body: unknown): CancelOutcome | 
 export function refundOutcomeOf(status: number, body: unknown): RefundResponse | undefined {
   if (!isRefundResponse(body) || REFUND_OUTCOME_STATUS[body.outcome] !== status) return undefined;
   return body.reason === undefined ? { outcome: body.outcome } : { outcome: body.outcome, reason: body.reason };
+}
+
+export function isSettleRefundResponse(body: unknown): body is SettleRefundResponse {
+  if (!isRecord(body) || !isSettleRefundOutcome(body.outcome)) return false;
+  return body.outcome !== 'UNDERPAID' || (Number.isSafeInteger(body.owedMinor) && Number(body.owedMinor) > 0);
+}
+
+export function settleRefundOutcomeOf(status: number, body: unknown): SettleRefundResponse | undefined {
+  if (!isSettleRefundResponse(body) || SETTLE_REFUND_OUTCOME_STATUS[body.outcome] !== status) return undefined;
+  return body.outcome === 'UNDERPAID' ? { outcome: 'UNDERPAID', owedMinor: body.owedMinor } : { outcome: body.outcome };
 }
 
 export function isProviderUnavailable(status: number, body: unknown): boolean {

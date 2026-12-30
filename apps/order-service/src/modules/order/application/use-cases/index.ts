@@ -5,5 +5,6 @@ export * from './pay-order.use-case';
 export * from './reap-reserving-orders.use-case';
 export * from './refund-order.use-case';
 export * from './run-checkout-invariants.use-case';
+export * from './settle-refund-debt.use-case';
 export * from './sweep-idempotency-keys.use-case';
 export * from './sweep-rejected-orders.use-case';
