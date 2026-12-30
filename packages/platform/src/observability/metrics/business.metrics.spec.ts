@@ -70,6 +70,11 @@ describe('BusinessMetrics', () => {
     metrics.recordStockReserveStatement('optimistic', 'cas_lost');
     metrics.observeStockReserveDuration('conditional', 0.004);
     metrics.observeTryTransaction('pessimistic', 0.012);
+    metrics.recordStockGateDecision('enforce', 'sold_out');
+    metrics.observeStockGateDuration(0.003);
+    metrics.recordStockGateVerdict('shadow', 'sold_out', 'held');
+    metrics.recordStockGateRefusalCheck('wrong');
+    metrics.recordStockGateWriteFailure('settle');
     metrics.recordCaptureConflict();
     metrics.recordRefundOwed('refund_failed');
     metrics.recordRefundUntracked();
@@ -113,6 +118,11 @@ describe('BusinessMetrics', () => {
       'inventory_reserve_statements_total{strategy="optimistic",outcome="cas_lost"} 1',
       'inventory_reserve_duration_seconds_count{strategy="conditional"} 1',
       'inventory_try_transaction_seconds_count{strategy="pessimistic"} 1',
+      'stock_gate_decisions_total{mode="enforce",decision="sold_out"} 1',
+      'stock_gate_duration_seconds_count 1',
+      'stock_gate_verdicts_total{mode="shadow",decision="sold_out",result="held"} 1',
+      'stock_gate_refusal_checks_total{result="wrong"} 1',
+      'stock_gate_write_failures_total{op="settle"} 1',
       'payment_capture_conflict_total 1',
       'payment_refund_owed_total{source="refund_failed"} 1',
       'payment_refund_untracked_total 1',

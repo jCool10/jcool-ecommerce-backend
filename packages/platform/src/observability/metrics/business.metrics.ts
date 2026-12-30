@@ -22,6 +22,11 @@ import type {
   SagaStep,
   SagaStepOutcome,
   SessionEpochLookupResult,
+  StockGateActiveMode,
+  StockGateDecisionLabel,
+  StockGateRefusalCheck,
+  StockGateTryResult,
+  StockGateWriteOp,
   StockReserveOutcome,
   StockReserveStrategy,
   TccBranchOutcome,
@@ -59,6 +64,11 @@ import {
   SAGA_COMPENSATION_TOTAL,
   SAGA_STEP_TOTAL,
   SESSION_EPOCH_LOOKUPS_TOTAL,
+  STOCK_GATE_DECISIONS_TOTAL,
+  STOCK_GATE_DURATION_SECONDS,
+  STOCK_GATE_REFUSAL_CHECKS_TOTAL,
+  STOCK_GATE_VERDICTS_TOTAL,
+  STOCK_GATE_WRITE_FAILURES_TOTAL,
   TCC_BRANCH_TOTAL,
 } from './metric-definitions';
 
@@ -103,6 +113,11 @@ export class BusinessMetrics implements MetricsPort {
     @InjectMetric(INVENTORY_RESERVE_STATEMENTS_TOTAL) private readonly reserveStatements: Counter<string>,
     @InjectMetric(INVENTORY_RESERVE_DURATION_SECONDS) private readonly reserveDuration: Histogram<string>,
     @InjectMetric(INVENTORY_TRY_TRANSACTION_SECONDS) private readonly tryTransaction: Histogram<string>,
+    @InjectMetric(STOCK_GATE_DECISIONS_TOTAL) private readonly gateDecisions: Counter<string>,
+    @InjectMetric(STOCK_GATE_DURATION_SECONDS) private readonly gateDuration: Histogram<string>,
+    @InjectMetric(STOCK_GATE_REFUSAL_CHECKS_TOTAL) private readonly gateRefusalChecks: Counter<string>,
+    @InjectMetric(STOCK_GATE_VERDICTS_TOTAL) private readonly gateVerdicts: Counter<string>,
+    @InjectMetric(STOCK_GATE_WRITE_FAILURES_TOTAL) private readonly gateWriteFailures: Counter<string>,
     @InjectMetric(PAYMENT_CAPTURE_CONFLICT_TOTAL) private readonly captureConflicts: Counter<string>,
     @InjectMetric(PAYMENT_REFUND_UNTRACKED_TOTAL) private readonly untrackedRefunds: Counter<string>,
     private readonly logger: PinoLogger,
@@ -229,6 +244,30 @@ export class BusinessMetrics implements MetricsPort {
 
   observeTryTransaction(strategy: StockReserveStrategy, seconds: number): void {
     this.safely('inventory_try_transaction', () => this.tryTransaction.observe({ strategy }, seconds));
+  }
+
+  recordStockGateDecision(mode: StockGateActiveMode, decision: StockGateDecisionLabel): void {
+    this.safely('stock_gate_decision', () => this.gateDecisions.inc({ mode, decision }));
+  }
+
+  observeStockGateDuration(seconds: number): void {
+    this.safely('stock_gate_duration', () => this.gateDuration.observe(seconds));
+  }
+
+  recordStockGateVerdict(
+    mode: StockGateActiveMode,
+    decision: StockGateDecisionLabel,
+    result: StockGateTryResult,
+  ): void {
+    this.safely('stock_gate_verdict', () => this.gateVerdicts.inc({ mode, decision, result }));
+  }
+
+  recordStockGateRefusalCheck(result: StockGateRefusalCheck, count = 1): void {
+    this.safely('stock_gate_refusal_check', () => this.gateRefusalChecks.inc({ result }, count));
+  }
+
+  recordStockGateWriteFailure(op: StockGateWriteOp): void {
+    this.safely('stock_gate_write_failure', () => this.gateWriteFailures.inc({ op }));
   }
 
   recordCaptureConflict(): void {

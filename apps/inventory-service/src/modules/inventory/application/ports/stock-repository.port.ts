@@ -7,11 +7,20 @@ export type { ReservationLine };
 
 export const STOCK_REPOSITORY = Symbol('STOCK_REPOSITORY');
 
+/** A variant's units left for sale as of `version`, which goes up with every write to its stock row. */
+export interface StockStamp {
+  variantId: string;
+  available: number;
+  version: number;
+}
+
 /** Both false = the order had no lines in the source status at all. */
 export interface StockResolveResult {
   applied: boolean;
   alreadyResolved: boolean;
   count: number;
+  /** One per stock row written. */
+  levels: StockStamp[];
 }
 
 /** `available` is derived, never stored. */
@@ -45,8 +54,16 @@ export interface ReservationOrderHeader {
 export interface StockRepositoryPort {
   transaction<T>(work: (tx: DrizzleTx) => Promise<T>, options?: StockTransactionOptions): Promise<T>;
 
-  /** Locks the stock rows; throws `InsufficientStockError` on a shortfall, rolling back `tx`. */
-  reservePessimistic(tx: DrizzleTx, orderId: string, lines: ReservationLine[], options: HoldOptions): Promise<void>;
+  /**
+   * Locks the stock rows; throws `InsufficientStockError` on a shortfall, rolling back `tx`. Like the two
+   * below, answers the level of every row it wrote, which holds only once `tx` commits.
+   */
+  reservePessimistic(
+    tx: DrizzleTx,
+    orderId: string,
+    lines: ReservationLine[],
+    options: HoldOptions,
+  ): Promise<StockStamp[]>;
 
   /**
    * Version-CAS with a bounded retry budget; throws `InsufficientStockError` on a real shortfall and
@@ -54,7 +71,12 @@ export interface StockRepositoryPort {
    * pessimistic path, concurrent duplicates of one order included when they run the same strategy. On the
    * participant path the order's header lock already serializes duplicates before they reach this.
    */
-  reserveOptimistic(tx: DrizzleTx, orderId: string, lines: ReservationLine[], options: HoldOptions): Promise<void>;
+  reserveOptimistic(
+    tx: DrizzleTx,
+    orderId: string,
+    lines: ReservationLine[],
+    options: HoldOptions,
+  ): Promise<StockStamp[]>;
 
   /**
    * One UPDATE per line guarded by the available quantity alone, so a concurrent writer makes it wait on
@@ -62,7 +84,12 @@ export interface StockRepositoryPort {
    * Idempotent per (order, SKU), concurrent duplicates of one order on this strategy included: a duplicate
    * on another strategy can deadlock with it (40P01), which the participant's header rules out.
    */
-  reserveConditional(tx: DrizzleTx, orderId: string, lines: ReservationLine[], options: HoldOptions): Promise<void>;
+  reserveConditional(
+    tx: DrizzleTx,
+    orderId: string,
+    lines: ReservationLine[],
+    options: HoldOptions,
+  ): Promise<StockStamp[]>;
 
   /** HELD → COMMITTED, dropping both `onHand` and `reserved`. Guarded on HELD, so a re-run is a no-op. */
   commitReservations(tx: DrizzleTx, orderId: string): Promise<StockResolveResult>;

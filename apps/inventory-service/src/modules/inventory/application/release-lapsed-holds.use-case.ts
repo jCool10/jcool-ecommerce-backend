@@ -6,6 +6,7 @@ import { METRICS, type MetricsPort } from '@jcool/metrics-port';
 import { requireIntConfig } from '@jcool/platform/config';
 import { ReservationOrderStatus } from '../domain/reservation-order-status';
 import { STOCK_REPOSITORY, type StockRepositoryPort } from './ports/stock-repository.port';
+import { StockGateService } from './stock-gate.service';
 
 const LOG_CONTEXT = 'ReleaseLapsedHolds';
 
@@ -29,6 +30,7 @@ export class ReleaseLapsedHoldsUseCase {
 
   constructor(
     @Inject(STOCK_REPOSITORY) private readonly stockRepo: StockRepositoryPort,
+    private readonly gate: StockGateService,
     @Inject(METRICS) private readonly metrics: MetricsPort,
     config: ConfigService,
     private readonly logger: PinoLogger,
@@ -46,15 +48,16 @@ export class ReleaseLapsedHoldsUseCase {
         const released = await this.stockRepo.transaction(
           async (tx) => {
             if (!(await this.stockRepo.lockLapsedHeader(tx, orderId))) {
-              return false;
+              return null;
             }
-            await this.stockRepo.releaseReservations(tx, orderId);
+            const { levels } = await this.stockRepo.releaseReservations(tx, orderId);
             await this.stockRepo.setHeaderStatus(tx, orderId, ReservationOrderStatus.RELEASED);
-            return true;
+            return levels;
           },
           { deadline: Date.now() + this.budgetMs },
         );
         if (released) {
+          await this.gate.settle(released);
           summary.released += 1;
           this.metrics.recordTccBranch('inventory', 'lapse_release', 'applied');
         } else {

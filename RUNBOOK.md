@@ -138,11 +138,12 @@ Conventions used below:
   - [The api depends on the user-service](#the-api-depends-on-the-user-service)
   - [The inventory-service](#the-inventory-service)
     - [Seed stock](#seed-stock)
+    - [The stock gate](#the-stock-gate)
   - [The payment-service](#the-payment-service)
   - [The order-service](#the-order-service)
     - [Checkout answers 503 with the api up](#checkout-answers-503-with-the-api-up)
-    - [`order.paid` waits for the user-service](#orderpaid-waits-for-the-user-service)
     - [Checkouts pile up in the order-service](#checkouts-pile-up-in-the-order-service)
+    - [`order.paid` waits for the user-service](#orderpaid-waits-for-the-user-service)
   - [Standing exceptions](#standing-exceptions)
 
 ---
@@ -227,6 +228,8 @@ pg_restore --dbname="postgres://…/jcool_restore" --no-owner --no-privileges ba
 ```
 
 A user-service dump then needs the service booted against it by a build with the **id layout that dump was taken under**; the api's carries no pin.
+
+After restoring the inventory database, delete the [stock gate](#the-stock-gate)'s Redis keys.
 
 After restoring the api's database, [rebuild the search index](#rebuild-the-search-index) before
 catalog writes resume. A restore rewinds `products.search_version`, so the engine holds versions the
@@ -1722,11 +1725,11 @@ No process sees both values of a rule below, so nothing checks it at boot, with 
 | `TEMPORAL_NAMESPACE_RETENTION` on `temporal` (7d) > order-service `CHECKOUT_INVARIANT_WINDOW_SEC` (86400)                                                                                                                         | A shorter retention deletes a closed run's history while the checker can still flag its order ([Retention and the checker window](#retention-and-the-checker-window)). The order-service checks the window against its settle time, not against Temporal                                                                                                                                                                                                                                        |
 | `METRICS_TOKEN` equal on the api, the order-service, the inventory-service and the payment-service                                                                                                                                | Prometheus sends one token to every target; the three services reference the api's                                                                                                                                                                                                                                                                                                                                                                                                              |
 
+**Before deploying the order-service's 10 + 10 saga slots,** look for an environment that sets `DB_POOL_MAX` itself: below 30 the service refuses to boot. Raise or unset it first, or lower the two `SAGA_*_CONCURRENCY` variables with it. The pool is per replica, and a deploy runs old and new replicas side by side, so keep `replicas × DB_POOL_MAX × 2` under the `max_connections` of `order-postgres`. One replica at 32 needs 64 of Postgres's default 100; two need 128, so raise `max_connections` before the second replica.
+
 ### Per-caller internal tokens
 
 Every internal API admits each caller by a token of its own, and each route lists the callers it admits ([decision record](./docs/system-architecture.md#internal-apis-admit-callers-by-a-token-each)). A pair is one (caller, target), and it rotates alone:
-**Before deploying the order-service's 10 + 10 saga slots,** look for an environment that sets `DB_POOL_MAX` itself: below 30 the service refuses to boot. Raise or unset it first, or lower the two `SAGA_*_CONCURRENCY` variables with it. The pool is per replica, and a deploy runs old and new replicas side by side, so keep `replicas × DB_POOL_MAX × 2` under the `max_connections` of `order-postgres`. One replica at 32 needs 64 of Postgres's default 100; two need 128, so raise `max_connections` before the second replica.
-
 
 | Callee            | Caller            | Callee's variable                                         | Caller's variable                     | Routes                                                               |
 | ----------------- | ----------------- | --------------------------------------------------------- | ------------------------------------- | -------------------------------------------------------------------- |
@@ -2312,7 +2315,7 @@ The order-service and the inventory-service verify tokens the same way, with var
 
 ## The inventory-service
 
-`apps/inventory-service` owns stock: `stock_levels`, the holds in `reservations` and their per-order headers in `reservation_orders`, on its own Postgres (`inventory-postgres`). The order-service's checkout saga calls `/internal/v1/reservations` and the api reads `/internal/v1/stock/availability`, each with its own `INVENTORY_SERVICE_TOKEN`, and the gateway routes `/admin/inventory` and `/admin/inventory/*` to it; it has no public domain. CD deploys it after the user-service and before the payment-service. Its routes and variables are in its [README](./apps/inventory-service/README.md).
+`apps/inventory-service` owns stock: `stock_levels`, the holds in `reservations` and their per-order headers in `reservation_orders`, on its own Postgres (`inventory-postgres`). The order-service calls `/internal/v1/reservations` and `/internal/v1/stock/gate` and the api reads `/internal/v1/stock/availability`, each with its own `INVENTORY_SERVICE_TOKEN`, and the gateway routes `/admin/inventory` and `/admin/inventory/*` to it; it has no public domain. CD deploys it after the user-service and before the payment-service. Its routes and variables are in its [README](./apps/inventory-service/README.md).
 
 It depends on the id-service for every row it writes (`ID_SERVICE_URL`, `x-caller: inventory-service`), on the shared Redis for the admin routes' denylist and session epochs, and on the user-service for an epoch missing from Redis (`USER_SERVICE_TOKEN`). Its readiness covers its Postgres and Redis only.
 
@@ -2333,6 +2336,23 @@ node dist/database/seed-stock.js        # without --best-effort: exit 1 on a cat
 ```
 
 A new variant gets no stock until the next seed: run it after adding products, or set the level through `PUT /admin/inventory/:variantId`.
+
+### The stock gate
+
+The gate turns sold-out checkouts away in Redis before an order is written. Postgres stays the truth: with the gate wrong, stale or gone, nothing is oversold. It has a switch on each side, and the order matters.
+
+- **Turn it on:** `STOCK_GATE_ENABLED=true` on the inventory-service, then `STOCK_GATE_MODE=shadow` on the order-service, and `enforce` once `(sum(increase(stock_gate_refusal_checks_total{result="wrong"}[1d])) or vector(0)) / sum(increase(stock_gate_refusal_checks_total{result=~"right|wrong"}[1d]))` stays under 0.001. The denominator is the gate's `SOLD_OUT` decisions that were checked, not all checkouts: wait for at least 2,000 of them, from a real sell-out. In `shadow` a `SOLD_OUT` is compared with Postgres at that moment, so stock that comes back between the decision and the Try is not held against the gate; `stock_gate_verdicts_total` does include that stock and cannot stand in for this ratio. Two more readings belong to it. `stock_gate_write_failures_total` must stay flat, because each failure is a level the gate was not told. `result="unknown"` must stay small beside `right`: it includes refusals within 200 ms of a unit coming back whose answer a later write hid. `result="skipped"` is only load: at most three checks run at once per replica. `shadow` makes each checkout wait for the gate as `enforce` does, up to `STOCK_GATE_TIMEOUT_MS` while it hangs, so switch it off again once the numbers are in.
+- **Turn it off:** `STOCK_GATE_MODE=off` on the order-service. That alone puts checkout back as it was; `STOCK_GATE_ENABLED=false` afterwards stops the writes to Redis. The other way round is safe too, but fires `StockGateBypassed`.
+- **After restoring the inventory database:** delete the gate's keys. A restored row has an older `version` than its copy in Redis, so the gate would hold on to the newer number and ignore every write until the row caught up. The keys come back by themselves on the next checkout.
+
+```sh
+# local; in production run the same against the shared Redis
+docker exec jcool-redis sh -c "redis-cli --scan --pattern 'inv:gate:*' | xargs -r redis-cli del"
+```
+
+`StockGateBypassed` (a ticket): more than a tenth of checkouts got no answer from the gate for 5 minutes. Buyers are served, but a sold-out sale costs an order and a saga per attempt again. Look at `STOCK_GATE_ENABLED` on the inventory-service, then its Redis (`stock gate unavailable` in its log), then the order-service's `stock_gate` breaker.
+
+`StockGateStale` (a ticket): the inventory-service's reconcile keeps failing, so the gate may refuse stock that came back. `stock gate reconcile failed` in its log says whether Redis or `inventory-postgres` did; once that is fixed, the next reconcile, within `STOCK_GATE_RECONCILE_MS`, puts the levels right. If buyers are being refused stock that exists meanwhile, set `STOCK_GATE_MODE=off`.
 
 ---
 
@@ -2384,6 +2404,16 @@ node -e "fetch(process.env.API_SERVICE_URL + '/internal/v1/catalog/sku-views', {
 
 `400` is right; `404`, `401` and `403` read as above.
 
+### Checkouts pile up in the order-service
+
+A checkout waits up to `CHECKOUT_RESERVE_WAIT_MS` (6000) for its saga. When sagas fall behind, waiting checkouts can take every `HTTP_MAX_IN_FLIGHT` slot of the process, and `/pay` and order reads are then refused with them. `CHECKOUT_MAX_IN_FLIGHT` caps `POST /orders` alone, per replica: past it a checkout gets `503` with `Retry-After: CHECKOUT_RETRY_AFTER_SEC` (5) and `"message": "Checkout is overloaded, retry later"`, before anything is written, and the same `Idempotency-Key` can be sent again.
+
+It is `0`, off, by default. Set it when `http_requests_shed_total{job="jcool-order"}` rises while the api is fine, to a value well below `HTTP_MAX_IN_FLIGHT` so that payments and reads keep the difference. It limits how many wait, not how fast sagas run: a refusal rate that holds means the sagas need capacity.
+
+```promql
+sum(rate(checkout_admission_refused_total{job="jcool-order"}[5m]))   # refused per second
+```
+
 ### `order.paid` waits for the user-service
 
 The order confirmation reads the buyer's address from the user-service before its transaction opens, with a 500 ms timeout (`USER_SERVICE_TIMEOUT_MS`) behind the `user-service` breaker. A failure goes back on a ladder of its own: `ORDER_PAID_CONSUMER_ATTEMPTS` (15) deliveries, doubling from `QUEUE_CONSUMER_BACKOFF_MS` up to `ORDER_PAID_CONSUMER_BACKOFF_CAP_MS` (5 minutes). That rides out about 33 minutes of outage. `payment.authorized` and `order.refunded`, whose consumer reads the same address for the refund mail, share this ladder, so tuning the order-service's `ORDER_PAID_CONSUMER_*` moves all three; the api's `catalog.*` events ride a ladder of the same name, set on the api.
@@ -2401,13 +2431,3 @@ Anything here that suppresses a gate must carry an expiry date and an owner. An 
 | Gate | Exception | Expires | Reason                                                           |
 | ---- | --------- | ------- | ---------------------------------------------------------------- |
 | —    | none      | —       | `pnpm audit --prod --audit-level high` is clean as of 2026-09-18 |
-### Checkouts pile up in the order-service
-
-A checkout waits up to `CHECKOUT_RESERVE_WAIT_MS` (6000) for its saga. When sagas fall behind, waiting checkouts can take every `HTTP_MAX_IN_FLIGHT` slot of the process, and `/pay` and order reads are then refused with them. `CHECKOUT_MAX_IN_FLIGHT` caps `POST /orders` alone, per replica: past it a checkout gets `503` with `Retry-After: CHECKOUT_RETRY_AFTER_SEC` (5) and `"message": "Checkout is overloaded, retry later"`, before anything is written, and the same `Idempotency-Key` can be sent again.
-
-It is `0`, off, by default. Set it when `http_requests_shed_total{job="jcool-order"}` rises while the api is fine, to a value well below `HTTP_MAX_IN_FLIGHT` so that payments and reads keep the difference. It limits how many wait, not how fast sagas run: a refusal rate that holds means the sagas need capacity.
-
-```promql
-sum(rate(checkout_admission_refused_total{job="jcool-order"}[5m]))   # refused per second
-```
-

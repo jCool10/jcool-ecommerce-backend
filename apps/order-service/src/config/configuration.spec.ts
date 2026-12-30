@@ -34,6 +34,8 @@ describe('configuration', () => {
     'INVENTORY_SERVICE_URL',
     'INVENTORY_SERVICE_TOKEN',
     'INVENTORY_COMMAND_TIMEOUT_MS',
+    'STOCK_GATE_MODE',
+    'STOCK_GATE_TIMEOUT_MS',
     'PAYMENT_SERVICE_URL',
     'PAYMENT_SERVICE_TOKEN',
     'PAYMENT_COMMAND_TIMEOUT_MS',
@@ -54,6 +56,10 @@ describe('configuration', () => {
     process.env.API_SERVICE_TOKEN = 'a-token';
 
     expect(configuration().apiService).toEqual({ url: 'http://api:8080', token: 'a-token', timeoutMs: 2_000 });
+  });
+
+  it('leaves the stock gate off by default, with half a second to answer', () => {
+    expect(configuration().stockGate).toEqual({ mode: 'off', timeoutMs: 500 });
   });
 
   it('reads the inventory-service address and token, and gives a command 5s by default', () => {

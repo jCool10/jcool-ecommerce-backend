@@ -29,7 +29,9 @@ import {
   type HoldOptions,
   type ReservationLine,
   type StockRepositoryPort,
+  type StockStamp,
 } from './ports/stock-repository.port';
+import { StockGateService } from './stock-gate.service';
 
 const LOG_CONTEXT = 'InventoryParticipant';
 
@@ -60,6 +62,7 @@ export class InventoryParticipantService implements InventoryParticipant {
   constructor(
     @Inject(STOCK_REPOSITORY) private readonly stockRepo: StockRepositoryPort,
     @Inject(ID_GENERATOR) private readonly idGenerator: IdGeneratorPort,
+    private readonly gate: StockGateService,
     @Inject(METRICS) private readonly metrics: MetricsPort,
     config: ConfigService,
     private readonly logger: PinoLogger,
@@ -76,11 +79,13 @@ export class InventoryParticipantService implements InventoryParticipant {
       // Started after the mint, so a slow id-service cannot spend the lock budget.
       const deadline = Date.now() + this.budgetMs;
       let begunAt: number | undefined;
+      let levels: StockStamp[] = [];
+      let outcome: TryReserveOutcome;
       try {
-        return await this.inTransaction(deadline, async (tx): Promise<TryReserveOutcome> => {
+        outcome = await this.inTransaction(deadline, async (tx): Promise<TryReserveOutcome> => {
           begunAt = performance.now();
           if (await this.stockRepo.insertHeader(tx, { orderId, holdUntil })) {
-            await this.reserve(tx, orderId, lines, { expiresAt: holdUntil, reservationIds });
+            levels = await this.reserve(tx, orderId, lines, { expiresAt: holdUntil, reservationIds });
             return 'RESERVED';
           }
 
@@ -105,17 +110,25 @@ export class InventoryParticipantService implements InventoryParticipant {
           this.metrics.observeTryTransaction(this.strategy, secondsSince(begunAt));
         }
       }
+      // A repeated Try too: the first one may have died before it settled.
+      if (outcome === 'RESERVED') await this.gate.settle(levels, orderId);
+      return outcome;
     });
   }
 
-  private async reserve(tx: DrizzleTx, orderId: string, lines: ReservationLine[], hold: HoldOptions): Promise<void> {
+  private async reserve(
+    tx: DrizzleTx,
+    orderId: string,
+    lines: ReservationLine[],
+    hold: HoldOptions,
+  ): Promise<StockStamp[]> {
     const options: HoldOptions = {
       ...hold,
       onStatement: (outcome) => this.metrics.recordStockReserveStatement(this.strategy, outcome),
     };
     const startedAt = performance.now();
     try {
-      await this.stockRepo[RESERVE_METHOD[this.strategy]](tx, orderId, lines, options);
+      return await this.stockRepo[RESERVE_METHOD[this.strategy]](tx, orderId, lines, options);
     } finally {
       this.metrics.observeStockReserveDuration(this.strategy, secondsSince(startedAt));
     }
@@ -150,8 +163,10 @@ export class InventoryParticipantService implements InventoryParticipant {
   }
 
   private runCommand(op: CommandOp, orderId: string): Promise<ParticipantCommandOutcome> {
-    return this.observe(op, () =>
-      this.inTransaction(Date.now() + this.budgetMs, async (tx): Promise<ParticipantCommandOutcome> => {
+    return this.observe(op, async () => {
+      let levels: StockStamp[] = [];
+      const deadline = Date.now() + this.budgetMs;
+      const outcome = await this.inTransaction(deadline, async (tx): Promise<ParticipantCommandOutcome> => {
         let header = await this.stockRepo.findHeaderForUpdate(tx, orderId);
         if (!header && op === 'release') {
           if (await this.stockRepo.insertFencedHeader(tx, orderId)) {
@@ -165,11 +180,13 @@ export class InventoryParticipantService implements InventoryParticipant {
         if (decision.kind !== 'apply') {
           return decision.kind === 'idempotent' ? 'IDEMPOTENT' : 'CONFLICT';
         }
-        await this.moveLines(op, tx, orderId);
+        ({ levels } = await this.moveLines(op, tx, orderId));
         await this.stockRepo.setHeaderStatus(tx, orderId, decision.next);
         return 'APPLIED';
-      }),
-    );
+      });
+      await this.gate.settle(levels);
+      return outcome;
+    });
   }
 
   private moveLines(op: CommandOp, tx: DrizzleTx, orderId: string) {

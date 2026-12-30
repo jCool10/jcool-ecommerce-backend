@@ -77,6 +77,10 @@ describe('validate', () => {
       ['INVENTORY_HOLD_SWEEP_ENABLED', 'false', true],
       ['STOCK_LOW_THRESHOLD', '-1', false],
       ['STOCK_LOW_THRESHOLD', '0', true],
+      ['STOCK_GATE_ENABLED', 'yes', false],
+      ['STOCK_GATE_ENABLED', 'true', true],
+      ['STOCK_GATE_RECONCILE_MS', '999', false],
+      ['STOCK_GATE_RECONCILE_MS', '60001', false],
     ];
 
     const wrong = cases.filter(([key, value, valid]) => (refusal({ ...BASE, [key]: value }) === null) !== valid);
@@ -109,6 +113,8 @@ describe('configuration', () => {
     'INTERNAL_CALLER_TOKEN_API',
     'INTERNAL_CALLER_TOKEN_API_PREVIOUS',
     'STOCK_LOW_THRESHOLD',
+    'STOCK_GATE_ENABLED',
+    'STOCK_GATE_RECONCILE_MS',
     'USER_SERVICE_URL',
     'USER_SERVICE_TOKEN',
     'USER_SERVICE_TIMEOUT_MS',
@@ -136,6 +142,7 @@ describe('configuration', () => {
       optimisticMaxRetries: 3,
       tryLockTimeoutMs: 2_000,
       lowStockThreshold: 5,
+      stockGate: { enabled: false, reconcileMs: 30_000 },
       holdSweep: { enabled: true, intervalMs: 60_000, batchSize: 50 },
     });
   });

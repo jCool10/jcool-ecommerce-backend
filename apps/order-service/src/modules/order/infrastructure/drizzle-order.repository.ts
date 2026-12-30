@@ -15,6 +15,7 @@ import {
   type ApplyOrderChangeInput,
   type ApplyRefundChangeInput,
   type ApplyTryResultInput,
+  type CreateReservingInput,
   type OrderKeysetPage,
   type OrderKeysetQuery,
   type OrderPage,
@@ -68,15 +69,9 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
     @Inject(IDEMPOTENCY_STORE) private readonly idempotencyStore: IdempotencyStorePort,
   ) {}
 
-  async createReserving({
-    order,
-    idempotencyKey,
-  }: {
-    order: Order;
-    idempotencyKey: string | null;
-  }): Promise<ReservingCreateResult> {
+  async createReserving({ order, idempotencyKey, ids }: CreateReservingInput): Promise<ReservingCreateResult> {
     // Before the transaction, so no lock waits on the id service. A replayed key wastes them.
-    const [orderId, ...itemIds] = await this.idGenerator.mint(1 + order.items.length);
+    const [orderId, ...itemIds] = ids ?? (await this.idGenerator.mint(1 + order.items.length));
     return this.db.transaction(async (tx) => {
       // One checkout per user at a time, so the in-flight count below is race-safe.
       await tx.execute(sql`select pg_advisory_xact_lock(${order.userId}::bigint)`);
@@ -94,10 +89,7 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
         }
       }
 
-      const [{ value: inFlight }] = await tx
-        .select({ value: count() })
-        .from(orders)
-        .where(and(eq(orders.userId, order.userId), inArray(orders.status, IN_FLIGHT_STATUSES)));
+      const inFlight = await this.countInFlight(order.userId, tx);
       if (inFlight >= MAX_PENDING_ORDERS_PER_USER) {
         throw new TooManyPendingOrdersError(order.userId, inFlight);
       }
@@ -124,6 +116,23 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
       );
       return { created: true, order: withId(order, orderId) };
     });
+  }
+
+  async countInFlight(userId: string, db: DrizzleDB | DrizzleTx = this.db): Promise<number> {
+    const [{ value }] = await db
+      .select({ value: count() })
+      .from(orders)
+      .where(and(eq(orders.userId, userId), inArray(orders.status, IN_FLIGHT_STATUSES)));
+    return value;
+  }
+
+  async findByIdempotencyKey(userId: string, idempotencyKey: string): Promise<Order | null> {
+    const [row] = await this.db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.userId, userId), eq(orders.idempotencyKey, idempotencyKey)))
+      .limit(1);
+    return row ? toDomainOrder(row, await this.itemRowsOf(row.id, this.db)) : null;
   }
 
   async applyTryResult(input: ApplyTryResultInput): Promise<TryWriteResult> {
@@ -245,8 +254,8 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
     return { order: toDomainOrder(row, await this.itemRowsOf(orderId, tx)), idempotencyKey: row.idempotencyKey };
   }
 
-  private itemRowsOf(orderId: string, tx: DrizzleTx): Promise<OrderItemRow[]> {
-    return tx
+  private itemRowsOf(orderId: string, db: DrizzleDB | DrizzleTx): Promise<OrderItemRow[]> {
+    return db
       .select()
       .from(orderItems)
       .where(eq(orderItems.orderId, orderId))

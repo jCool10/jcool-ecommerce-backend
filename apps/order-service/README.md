@@ -38,6 +38,8 @@ The whole checkout saga is drawn in [engineering-highlights.md → Distributed s
 3. The workflow is the only writer of the order's status from there: `PENDING` while it waits for `payment.authorized` or the payment deadline, then commit and capture, or compensation. The payment-service's relay puts `payment.authorized` on `order-events`, and this service's worker signals the saga with it.
 4. `order.paid` sends the confirmation mail, with the buyer's address read from the user-service.
 
+With `STOCK_GATE_MODE` set, step 2 first asks the inventory-service's stock gate for a place. `enforce` answers a sold-out cart `409` before an order or a workflow exists, with the same body a refused Try gives; `shadow` refuses nobody and counts what the gate would have said, but waits for its answer all the same. A retry under a key that already placed an order returns that order without asking, and a user at the pending cap is refused before taking a place. Whenever the checkout ends without a hold its place is given back at once. A gate that is off, down or slower than `STOCK_GATE_TIMEOUT_MS` lets the checkout through, and the Try decides as it always did. `stock_gate_decisions_total` counts the answers and `stock_gate_verdicts_total` sets each beside what its Try did. A `sold_out` whose Try then `held` is not always a mistake, since stock can come back in between; in `shadow` the inventory-service also checks each `SOLD_OUT` against Postgres at that moment and counts the mistakes in `stock_gate_refusal_checks_total`.
+
 The reaper hands a `RESERVING` order whose start never reached Temporal back to its saga, and the invariant checker compares settled orders with both participants and only reports; it skips an order whose status or `updated_at` moved while it read them, and judges it on the next run. A `lateAuthorization` run voids an authorization that arrives after its order closed, except on a `PAID`, `REFUNDING` or `REFUNDED` order, whose money was captured once; an order this database does not hold counts as not `PAID`, so such a run never captures; an authorization for an order the database does not hold at all is voided through the payment-service at once, since no saga exists to do it.
 
 ## How a refund runs
@@ -68,6 +70,8 @@ Besides the platform variables (`NODE_ENV`, `PORT`, `DATABASE_URL`, `DB_*`, `RED
 | `API_SERVICE_TIMEOUT_MS` | `2000` | Per call; its breaker allows 1000 more. |
 | `INVENTORY_SERVICE_URL`, `INVENTORY_SERVICE_TOKEN` | required | The token is the inventory-service's `INTERNAL_CALLER_TOKEN_ORDER_SERVICE`. |
 | `INVENTORY_COMMAND_TIMEOUT_MS` | `5000` | Commit, release, restock and status; a Try is bounded by `CHECKOUT_TRY_TIMEOUT_MS`. |
+| `STOCK_GATE_MODE` | `off` | Or `shadow` or `enforce`. The inventory-service's `STOCK_GATE_ENABLED` comes first. |
+| `STOCK_GATE_TIMEOUT_MS` | `500` | 50 to 5000. Past it the checkout goes on without the gate. The inventory-service can take 450 ms to answer, and under that a place granted late can keep a unit from others for 15 s. |
 | `PAYMENT_SERVICE_URL`, `PAYMENT_SERVICE_TOKEN` | required | The token is the payment-service's `INTERNAL_CALLER_TOKEN_ORDER_SERVICE`. |
 | `PAYMENT_COMMAND_TIMEOUT_MS` | `45000` | A cancel there chains up to four Stripe calls. |
 | `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE` | `localhost:7233`, `jcool`, `checkout-saga` | Required in production. |

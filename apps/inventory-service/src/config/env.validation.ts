@@ -111,6 +111,18 @@ export class EnvironmentVariables extends PlatformEnv {
 
   @IsOptional()
   @IsStrictBoolean()
+  STOCK_GATE_ENABLED?: string;
+
+  @IsOptional()
+  @StrictInt()
+  @IsInt()
+  @Min(1000)
+  // StockGateStale counts failed reconciles over ten minutes, so they must not be rarer than this.
+  @Max(60_000)
+  STOCK_GATE_RECONCILE_MS?: number;
+
+  @IsOptional()
+  @IsStrictBoolean()
   INVENTORY_HOLD_SWEEP_ENABLED?: string;
 
   // Min 1000 so a typo can't turn the sweep into a busy loop opening transactions.

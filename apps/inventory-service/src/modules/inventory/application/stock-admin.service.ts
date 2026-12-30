@@ -1,6 +1,7 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { PinoLogger } from 'nestjs-pino';
 import { STOCK_ADMIN, type StockAdminPort, type StockView } from './ports/stock-admin.port';
+import { StockGateService } from './stock-gate.service';
 
 const LOG_CONTEXT = 'StockAdminService';
 
@@ -14,6 +15,7 @@ const LOG_CONTEXT = 'StockAdminService';
 export class StockAdminService {
   constructor(
     @Inject(STOCK_ADMIN) private readonly stockAdmin: StockAdminPort,
+    private readonly gate: StockGateService,
     private readonly logger: PinoLogger,
   ) {
     logger.setContext(LOG_CONTEXT);
@@ -30,6 +32,7 @@ export class StockAdminService {
   async setOnHand(variantId: string, quantity: number): Promise<StockView> {
     const level = await this.stockAdmin.setOnHand(variantId, quantity);
     this.logger.info({ variantId, quantityOnHand: quantity }, 'stock level set by admin');
+    await this.gate.refresh([variantId]);
     return level;
   }
 
@@ -39,6 +42,7 @@ export class StockAdminService {
       throw new NotFoundException(`No stock level for variant: ${variantId}`);
     }
     this.logger.info({ variantId, delta }, 'stock adjusted by admin');
+    await this.gate.refresh([variantId]);
     return level;
   }
 }

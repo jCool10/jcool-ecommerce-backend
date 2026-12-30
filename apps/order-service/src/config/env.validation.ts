@@ -1,4 +1,4 @@
-import { IsInt, IsNotEmpty, IsOptional, IsString, IsUrl, Matches, Max, Min, MinLength } from 'class-validator';
+import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, IsUrl, Matches, Max, Min, MinLength } from 'class-validator';
 import { MIN_INBOX_RETENTION_DAYS } from '@jcool/messaging';
 import {
   AppEnv,
@@ -16,6 +16,7 @@ import {
   validateEnv,
 } from '@jcool/platform/config';
 import { CheckoutSagaEnv, assertCheckoutSagaEnv } from './checkout-saga.env';
+import { STOCK_GATE_MODES, type StockGateMode } from './stock-gate.config';
 
 const PlatformEnv = RetentionEnv(
   MailEnv(ResilienceEnv(ObservabilityEnv(RedisEnv(DatabaseEnv(ThrottleEnv(AppEnv(EmptyEnv))))))),
@@ -180,6 +181,17 @@ export class EnvironmentVariables extends CheckoutSagaEnv(PlatformEnv) {
   @IsInt()
   @Min(100)
   INVENTORY_COMMAND_TIMEOUT_MS?: number;
+
+  @IsOptional()
+  @IsIn(STOCK_GATE_MODES)
+  STOCK_GATE_MODE?: StockGateMode;
+
+  @IsOptional()
+  @StrictInt()
+  @IsInt()
+  @Min(50)
+  @Max(5000)
+  STOCK_GATE_TIMEOUT_MS?: number;
 
   @IsUrl(HTTP_URL)
   PAYMENT_SERVICE_URL!: string;

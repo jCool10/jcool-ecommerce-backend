@@ -24,7 +24,7 @@ const ORDER_B = testId();
 // On the last unit a blind write shows up as an oversell rather than an extra hold.
 const LAST_UNIT = 1;
 
-type Hold = (tx: DrizzleTx, orderId: string) => Promise<void>;
+type Hold = (tx: DrizzleTx, orderId: string) => Promise<unknown>;
 const STRATEGIES = ['pessimistic', 'optimistic', 'conditional'] as const;
 type Strategy = (typeof STRATEGIES)[number];
 
@@ -76,7 +76,7 @@ describe('Inventory reserve across a mixed-strategy fleet (integration, real Pos
   resetDatabaseBeforeEach(() => pool);
 
   // The loser must lose in the domain, not at the ck_stock_no_oversell backstop.
-  async function expectSoldOutWithoutOverselling(result: PromiseSettledResult<void>): Promise<void> {
+  async function expectSoldOutWithoutOverselling(result: PromiseSettledResult<unknown>): Promise<void> {
     expect(result.status).toBe('rejected');
     expect(result.status === 'rejected' ? result.reason : undefined).toBeInstanceOf(InsufficientStockError);
 

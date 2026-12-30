@@ -153,6 +153,22 @@ export type StockReserveStrategy = 'pessimistic' | 'optimistic' | 'conditional';
  */
 export type StockReserveOutcome = 'won' | 'cas_lost' | 'shortfall' | 'held';
 
+/** `unavailable` let the order through unchecked. */
+export type StockGateDecisionLabel = 'admitted' | 'sold_out' | 'user_limit' | 'unavailable';
+
+export type StockGateActiveMode = 'shadow' | 'enforce';
+
+/** `unanswered` is a Try with no definite outcome. */
+export type StockGateTryResult = 'held' | 'refused' | 'unanswered';
+
+/**
+ * `unknown`: the database or the gate could not be read, or a later write hid the answer. `skipped`: enough
+ * checks were already running.
+ */
+export type StockGateRefusalCheck = 'right' | 'wrong' | 'unknown' | 'skipped';
+
+export type StockGateWriteOp = 'settle' | 'cancel' | 'reconcile';
+
 /**
  * Every `string` parameter below is a Prometheus LABEL: callers pass only bounded values, never an
  * id/email/sku/concrete path (those belong on logs and spans).
@@ -203,6 +219,15 @@ export interface MetricsPort {
   observeStockReserveDuration(strategy: StockReserveStrategy, seconds: number): void;
   /** A Try's transaction from its first statement to COMMIT or ROLLBACK: how long it can hold a stock row. */
   observeTryTransaction(strategy: StockReserveStrategy, seconds: number): void;
+  recordStockGateDecision(mode: StockGateActiveMode, decision: StockGateDecisionLabel): void;
+  /** The checkout's wait for the decision, failures included. */
+  observeStockGateDuration(seconds: number): void;
+  /** One per order written through the gate: what the gate had said, against what the Try did. */
+  recordStockGateVerdict(mode: StockGateActiveMode, decision: StockGateDecisionLabel, result: StockGateTryResult): void;
+  /** One per audited `SOLD_OUT`: whether the database had the units at that moment. A `count` of 0 creates the series. */
+  recordStockGateRefusalCheck(result: StockGateRefusalCheck, count?: number): void;
+  /** The gate's copy of the stock, or an order's place in it, was not updated. */
+  recordStockGateWriteFailure(op: StockGateWriteOp): void;
   /** Money was captured on a payment the order had already cancelled. Each one needs a human. */
   recordCaptureConflict(): void;
   /** A refund the shop did not issue landed on a captured order; the order still reads paid. */

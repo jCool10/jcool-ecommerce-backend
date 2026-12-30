@@ -51,6 +51,12 @@ export default () => ({
     tryLockTimeoutMs: parseIntOr(process.env.INVENTORY_TRY_LOCK_TIMEOUT_MS, 2_000),
     // At or below this many units left the storefront says LOW_STOCK; 0 never says it.
     lowStockThreshold: parseIntOr(process.env.STOCK_LOW_THRESHOLD, 5),
+    // Off, no level is kept in Redis and the order-service is told to go ahead. Switch it on here before
+    // setting STOCK_GATE_MODE there.
+    stockGate: {
+      enabled: process.env.STOCK_GATE_ENABLED === 'true',
+      reconcileMs: parseIntOr(process.env.STOCK_GATE_RECONCILE_MS, 30_000),
+    },
     holdSweep: {
       enabled: process.env.INVENTORY_HOLD_SWEEP_ENABLED !== 'false',
       intervalMs: parseIntOr(process.env.INVENTORY_HOLD_SWEEP_INTERVAL_MS, 60_000),

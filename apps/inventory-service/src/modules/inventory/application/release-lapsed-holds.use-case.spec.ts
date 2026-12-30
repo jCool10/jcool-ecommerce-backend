@@ -8,6 +8,7 @@ import { ReservationTimeoutError } from '../domain/errors/reservation-timeout.er
 import { FAKE_TX, fakeStockRepository } from '../testing/stock-port.doubles';
 import type { StockRepositoryPort, StockTransactionOptions } from './ports/stock-repository.port';
 import { ReleaseLapsedHoldsUseCase } from './release-lapsed-holds.use-case';
+import type { StockGateService } from './stock-gate.service';
 
 const NOW = new Date('2026-10-20T10:00:00.000Z');
 const BUDGET_MS = 2_000;
@@ -18,23 +19,26 @@ function build(repo: Partial<StockRepositoryPort>) {
   );
   const metrics = fakeMetricsPort();
   const warn = vi.fn();
+  const settle = vi.fn<StockGateService['settle']>().mockResolvedValue(undefined);
   const useCase = new ReleaseLapsedHoldsUseCase(
     fakeStockRepository({ transaction: transaction as StockRepositoryPort['transaction'], ...repo }),
+    { settle } as unknown as StockGateService,
     metrics,
     fakeConfigService({ 'inventory.tryLockTimeoutMs': BUDGET_MS }),
     fakePinoLogger({ warn }),
   );
-  return { useCase, transaction, metrics, warn };
+  return { useCase, transaction, metrics, warn, settle };
 }
 
 describe('ReleaseLapsedHoldsUseCase', () => {
   useFakeClock(NOW);
 
   it('releases the lines and the header of every lapsed order it still finds HELD', async () => {
-    const releaseReservations = vi.fn().mockResolvedValue({ applied: true, alreadyResolved: false, count: 1 });
+    const levels = [{ variantId: '9', available: 5, version: 3 }];
+    const releaseReservations = vi.fn().mockResolvedValue({ applied: true, alreadyResolved: false, count: 1, levels });
     const setHeaderStatus = vi.fn().mockResolvedValue(undefined);
     const findLapsedHeaderIds = vi.fn().mockResolvedValue(['1', '2']);
-    const { useCase, metrics } = build({ findLapsedHeaderIds, releaseReservations, setHeaderStatus });
+    const { useCase, metrics, settle } = build({ findLapsedHeaderIds, releaseReservations, setHeaderStatus });
 
     const summary = await useCase.execute({ batchSize: 50 });
 
@@ -49,6 +53,7 @@ describe('ReleaseLapsedHoldsUseCase', () => {
       [FAKE_TX, '2', 'RELEASED'],
     ]);
     expect(metrics.recordTccBranch).toHaveBeenCalledWith('inventory', 'lapse_release', 'applied');
+    expect(settle.mock.calls).toEqual([[levels], [levels]]);
   });
 
   // Committed, released or locked by a command between the read and this lock: someone else's to settle.
@@ -69,7 +74,7 @@ describe('ReleaseLapsedHoldsUseCase', () => {
       .fn()
       .mockRejectedValueOnce(new ReservationTimeoutError())
       .mockRejectedValueOnce(new Error('deadlock detected'))
-      .mockResolvedValue({ applied: true, alreadyResolved: false, count: 1 });
+      .mockResolvedValue({ applied: true, alreadyResolved: false, count: 1, levels: [] });
     const { useCase, metrics, warn } = build({
       findLapsedHeaderIds: () => Promise.resolve(['1', '2', '3']),
       releaseReservations,

@@ -134,6 +134,94 @@ tests:
         alertname: StockLevelsUnknown
         exp_alerts: []
 
+  # A gate without its Redis for ten minutes, then healthy: a ticket that clears, and never the page.
+  - interval: 1m
+    input_series:
+      - series: 'stock_gate_decisions_total{mode="enforce", decision="unavailable"}'
+        values: '0+30x10 300x30'
+      - series: 'stock_gate_decisions_total{mode="enforce", decision="admitted"}'
+        values: '0+30x40'
+      - series: 'circuit_breaker_state{breaker="stock_gate", job="jcool-order"}'
+        values: '2x10 0x30'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: StockGateBypassed
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: StockGateBypassed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: 'Checkouts are passing the stock gate unchecked'
+              description: 'More than a tenth of checkouts got no answer from the stock gate for 5 minutes. Nothing is oversold and buyers are still served, but a sold-out sale now costs an order and a saga per attempt. Check STOCK_GATE_ENABLED on the inventory-service, its Redis, and circuit_breaker_state{breaker="stock_gate"}. RUNBOOK → The stock gate.'
+      - eval_time: 9m
+        alertname: CircuitBreakerOpen
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: StockGateBypassed
+        exp_alerts: []
+
+  # The odd slow answer, and a shop with no checkouts at all.
+  - interval: 1m
+    input_series:
+      - series: 'stock_gate_decisions_total{mode="enforce", decision="unavailable"}'
+        values: '0+1x20 20x20'
+      - series: 'stock_gate_decisions_total{mode="enforce", decision="admitted"}'
+        values: '0+30x20 600x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: StockGateBypassed
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: StockGateBypassed
+        exp_alerts: []
+
+  # A quiet shop: a slow answer every two minutes is a third of its checkouts.
+  - interval: 1m
+    input_series:
+      - series: 'stock_gate_decisions_total{mode="enforce", decision="unavailable"}'
+        values: '0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10'
+      - series: 'stock_gate_decisions_total{mode="enforce", decision="admitted"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: StockGateBypassed
+        exp_alerts: []
+
+  # Every reconcile fails for ten minutes, then they work again.
+  - interval: 30s
+    input_series:
+      - series: 'stock_gate_write_failures_total{op="reconcile", job="jcool-inventory"}'
+        values: '0+1x20 20x60'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: StockGateStale
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: StockGateStale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: 'The stock gate is working from old stock levels'
+              description: 'The inventory-service has kept failing to copy stock levels from Postgres to Redis. The gate may turn buyers away from stock that came back, or let them through to a Try that refuses them; it never oversells. Its log names which of the two failed; once that is fixed, the next reconcile puts the levels right. If buyers are being refused stock that exists, set STOCK_GATE_MODE=off on the order-service. RUNBOOK → The stock gate.'
+      - eval_time: 25m
+        alertname: StockGateStale
+        exp_alerts: []
+
+  # A Redis restart loses many settles at once; the next reconcile heals them. A cancel heals by lapsing.
+  - interval: 30s
+    input_series:
+      - series: 'stock_gate_write_failures_total{op="settle", job="jcool-inventory"}'
+        values: '0 0 50x40'
+      - series: 'stock_gate_write_failures_total{op="cancel", job="jcool-inventory"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: StockGateStale
+        exp_alerts: []
+
   # The stampede itself: every waiter behind one hot key times out at once, then it is over. This is
   # the shape a `rate[5m]` held `for: 5m` could not catch — the burst leaves the rate window at the
   # same evaluation the `for` timer completes.

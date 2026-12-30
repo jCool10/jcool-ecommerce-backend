@@ -531,6 +531,7 @@ services:
       INTERNAL_CALLER_TOKEN_ORDER_SERVICE: local-order-to-inventory-token-not-a-secret
       INTERNAL_CALLER_TOKEN_API: local-api-to-inventory-token-not-a-secret-000
       CATALOG_PUBLIC_URL: http://gateway:8080
+      STOCK_GATE_ENABLED:
       # Taken from .env, like the app's, so infra/prometheus/secrets/metrics-token matches both.
       METRICS_TOKEN:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
@@ -712,6 +713,7 @@ services:
       API_SERVICE_TOKEN: local-order-to-api-token-not-a-secret-000000
       INVENTORY_SERVICE_URL: http://inventory-service:3000
       INVENTORY_SERVICE_TOKEN: local-order-to-inventory-token-not-a-secret
+      STOCK_GATE_MODE:
       PAYMENT_SERVICE_URL: http://payment-service:3000
       PAYMENT_SERVICE_TOKEN: local-order-to-payment-token-not-a-secret-0
       TEMPORAL_ADDRESS: temporal:7233

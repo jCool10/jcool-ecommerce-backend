@@ -84,7 +84,7 @@ describe('env validation', () => {
     }
   });
 
-  it('bounds every outbound timeout', () => {
+  it('bounds every outbound timeout and names the stock gate modes', () => {
     const cases: Array<[string, string, boolean]> = [
       ['API_SERVICE_TIMEOUT_MS', '99', false],
       ['API_SERVICE_TIMEOUT_MS', '100', true],
@@ -95,6 +95,10 @@ describe('env validation', () => {
       ['INVENTORY_COMMAND_TIMEOUT_MS', '5000', true],
       ['PAYMENT_COMMAND_TIMEOUT_MS', '999', false],
       ['PAYMENT_COMMAND_TIMEOUT_MS', '1000', true],
+      ['STOCK_GATE_TIMEOUT_MS', '49', false],
+      ['STOCK_GATE_TIMEOUT_MS', '500', true],
+      ['STOCK_GATE_MODE', 'on', false],
+      ['STOCK_GATE_MODE', 'shadow', true],
     ];
 
     const wrong = cases.filter(([key, value, valid]) => {

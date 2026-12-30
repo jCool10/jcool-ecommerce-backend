@@ -11,6 +11,7 @@ import {
   throttleConfig,
 } from '@jcool/platform/config';
 import { ORDER_DB_POOL_MAX_DEFAULT, checkoutSagaConfig } from './checkout-saga.config';
+import { stockGateConfig } from './stock-gate.config';
 
 export default () => ({
   ...appConfig(),
@@ -88,4 +89,5 @@ export default () => ({
   },
   ...resilienceConfig(),
   ...checkoutSagaConfig(),
+  ...stockGateConfig(),
 });

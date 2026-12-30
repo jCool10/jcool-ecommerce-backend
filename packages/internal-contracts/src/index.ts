@@ -5,6 +5,7 @@ export * from './common/batch';
 export * from './inventory/availability';
 export * from './inventory/guards';
 export * from './inventory/routes';
+export * from './inventory/stock-gate';
 export * from './inventory/types';
 export * from './payment/guards';
 export * from './payment/routes';

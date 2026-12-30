@@ -18,9 +18,9 @@ groups:
       # is already the incident.
       - alert: CircuitBreakerOpen
         expr: |
-          max by (breaker) (circuit_breaker_state{breaker!~"throttler_redis|stock_availability"}) >= 1
+          max by (breaker) (circuit_breaker_state{breaker!~"throttler_redis|stock_availability|stock_gate"}) >= 1
           and
-          max by (breaker) (max_over_time(circuit_breaker_state{breaker!~"throttler_redis|stock_availability"}[5m])) >= 2
+          max by (breaker) (max_over_time(circuit_breaker_state{breaker!~"throttler_redis|stock_availability|stock_gate"}[5m])) >= 2
         for: 1m
         labels:
           severity: page
@@ -59,6 +59,35 @@ groups:
         annotations:
           summary: 'Product pages show no stock level'
           description: 'The api has had no answer from the inventory-service within INVENTORY_SERVICE_TIMEOUT_MS for 2 minutes, so availability reads UNKNOWN. Everything else serves as before, and it recovers by itself. If CircuitBreakerOpen or InventoryScrapeDown fires too, work on that one; alone, the inventory-service is slow for the api or unreachable from it.'
+
+      # Not a page: checkout goes on without the gate and the Try still refuses what is gone. The share
+      # rather than the breaker's state, because the gate also answers "unavailable" with a 200 when it is
+      # switched off in the inventory-service or cannot reach its Redis. No checkouts divide to NaN, which
+      # never fires; the count keeps two slow answers in a quiet hour from being a tenth of it.
+      - alert: StockGateBypassed
+        expr: |
+          sum(rate(stock_gate_decisions_total{decision="unavailable"}[5m]))
+          /
+          sum(rate(stock_gate_decisions_total[5m])) > 0.1
+          and
+          sum(increase(stock_gate_decisions_total{decision="unavailable"}[5m])) > 5
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'Checkouts are passing the stock gate unchecked'
+          description: 'More than a tenth of checkouts got no answer from the stock gate for 5 minutes. Nothing is oversold and buyers are still served, but a sold-out sale now costs an order and a saga per attempt. Check STOCK_GATE_ENABLED on the inventory-service, its Redis, and circuit_breaker_state{breaker="stock_gate"}. RUNBOOK → The stock gate.'
+
+      # Only the reconcile: it heals every settle that was lost, however many a Redis blip cost. Its
+      # interval is a minute at most, so one replica failing them all is about ten in the window.
+      - alert: StockGateStale
+        expr: sum(increase(stock_gate_write_failures_total{op="reconcile"}[10m])) > 5
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'The stock gate is working from old stock levels'
+          description: 'The inventory-service has kept failing to copy stock levels from Postgres to Redis. The gate may turn buyers away from stock that came back, or let them through to a Try that refuses them; it never oversells. Its log names which of the two failed; once that is fixed, the next reconcile puts the levels right. If buyers are being refused stock that exists, set STOCK_GATE_MODE=off on the order-service. RUNBOOK → The stock gate.'
 
       # Threshold is a placeholder over the ~21 req/s k6 baseline recorded in slo-burn-rate.yml's
       # header — one rejection per

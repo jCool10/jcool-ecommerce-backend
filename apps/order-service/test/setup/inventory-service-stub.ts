@@ -5,11 +5,17 @@ import {
   COMMAND_OUTCOME_STATUS,
   LOCK_BUDGET_EXHAUSTED,
   LOCK_BUDGET_EXHAUSTED_STATUS,
+  MAX_GATE_HOLD_MS,
   MAX_STATUS_BATCH,
+  MIN_GATE_HOLD_MS,
   RESERVATIONS_PREFIX,
   RESERVATION_COMMANDS,
   TRY_OUTCOME_STATUS,
+  stockGateRoutes,
   type CommandOutcome,
+  type GateAdmitBody,
+  type GateAdmitResponse,
+  type GateCancelBody,
   type LockBudgetExhausted,
   type ReservationCommand,
   type ReservationLineBody,
@@ -17,7 +23,8 @@ import {
   type TryOutcome,
 } from '@jcool/internal-contracts';
 
-export type InventoryStubRoute = 'try' | ReservationCommand | 'status';
+type GateRoute = 'gate-admit' | 'gate-cancel';
+export type InventoryStubRoute = 'try' | ReservationCommand | 'status' | GateRoute;
 
 export type StubHoldStatus = 'HELD' | 'COMMITTED' | 'RELEASED' | 'RESTOCKED';
 
@@ -51,13 +58,14 @@ type Fault = { remaining: number } & (
 
 /**
  * Stands in for the inventory-service's internal API. Stock and the per-order fence live in memory
- * and follow the shared case table in `@jcool/internal-contracts`; `inventory-stub-contract` keeps
- * the two from drifting. One per worker process, wiped with the database before every test.
+ * and follow the shared case tables in `@jcool/internal-contracts`; `inventory-stub-contract` keeps
+ * the two from drifting. A place in the stock gate never lapses here. One per worker process, wiped with the database before every test.
  */
 export class InventoryServiceStub {
   private readonly stock = new Map<string, StubStockLevel>();
   private readonly headers = new Map<string, StubHeader>();
   private readonly holds = new Map<string, StubHold[]>();
+  private readonly gatePlaces = new Map<string, Pick<GateAdmitBody, 'userId' | 'lines'>>();
   private readonly locked = new Set<string>();
   private readonly faults = new Map<InventoryStubRoute, Fault>();
   private readonly counts = new Map<InventoryStubRoute, number>();
@@ -157,6 +165,7 @@ export class InventoryServiceStub {
     this.stock.clear();
     this.headers.clear();
     this.holds.clear();
+    this.gatePlaces.clear();
     this.locked.clear();
     this.faults.clear();
     this.counts.clear();
@@ -165,7 +174,39 @@ export class InventoryServiceStub {
     this.hanging.clear();
   }
 
+  /** Orders the gate is keeping a place for. */
+  gatePlacesCount(): number {
+    return this.gatePlaces.size;
+  }
+
+  admit({ orderId, userId, lines, userLimit }: GateAdmitBody): GateAdmitResponse {
+    this.gatePlaces.delete(orderId);
+    const places = [...this.gatePlaces.values()];
+    if (places.filter((place) => place.userId === userId).length >= userLimit) {
+      return { decision: 'USER_LIMIT', soldOut: [] };
+    }
+    const pending = (variantId: string) =>
+      places
+        .flatMap((place) => place.lines)
+        .reduce((sum, line) => (line.variantId === variantId ? sum + line.quantity : sum), 0);
+    const soldOut = lines
+      .filter(({ variantId, quantity }) => {
+        const level = this.stock.get(variantId);
+        return level !== undefined && level.onHand - level.reserved - pending(variantId) < quantity;
+      })
+      .map(({ variantId }) => variantId);
+    if (soldOut.length > 0) return { decision: 'SOLD_OUT', soldOut };
+    this.gatePlaces.set(orderId, { userId, lines });
+    return { decision: 'ADMITTED', soldOut: [] };
+  }
+
   tryReserve(orderId: string, lines: ReservationLineBody[], holdUntil: Date): TryOutcome | LockBudgetExhausted {
+    const outcome = this.hold(orderId, lines, holdUntil);
+    if (outcome === 'RESERVED') this.gatePlaces.delete(orderId);
+    return outcome;
+  }
+
+  private hold(orderId: string, lines: ReservationLineBody[], holdUntil: Date): TryOutcome | LockBudgetExhausted {
     const header = this.headers.get(orderId);
     if (header) return header.status === 'HELD' ? 'RESERVED' : 'CONFLICT';
     // The real Try waits on the row before it can read what is left, so a shortfall answers busy too.
@@ -265,8 +306,17 @@ export class InventoryServiceStub {
     if (req.headers.authorization !== `Bearer ${requiredEnv('INVENTORY_SERVICE_TOKEN')}`) {
       return void reply(res, 401, { statusCode: 401, message: 'Unauthorized' });
     }
-    if (route.name !== 'status' && !isRoutableId(route.orderId)) return void badRequest(res);
+    if ('orderId' in route && !isRoutableId(route.orderId)) return void badRequest(res);
     const body = parse(raw);
+
+    if (route.name === 'gate-admit') {
+      return void (isAdmitBody(body) ? reply(res, 200, this.admit(body)) : badRequest(res));
+    }
+    if (route.name === 'gate-cancel') {
+      if (!isCancelBody(body)) return void badRequest(res);
+      this.gatePlaces.delete(body.orderId);
+      return void res.writeHead(204).end();
+    }
 
     if (route.name === 'status') {
       if (!isStatusBody(body)) return void badRequest(res);
@@ -284,9 +334,15 @@ export class InventoryServiceStub {
   }
 }
 
-type Route = { name: 'status' } | { name: 'try' | ReservationCommand; orderId: string };
+type Route =
+  | { name: 'status' }
+  | { name: 'gate-admit' }
+  | { name: 'gate-cancel' }
+  | { name: 'try' | ReservationCommand; orderId: string };
 
 function routeOf(path: string): Route | null {
+  if (path === stockGateRoutes.admit) return { name: 'gate-admit' };
+  if (path === stockGateRoutes.cancel) return { name: 'gate-cancel' };
   if (path === `/${RESERVATIONS_PREFIX}/status`) return { name: 'status' };
   const match = new RegExp(`^/${RESERVATIONS_PREFIX}/([^/]+)/([a-z]+)$`).exec(path);
   if (!match) return null;
@@ -318,9 +374,23 @@ function isStatusBody(body: unknown): body is { orderIds: string[] } {
 }
 
 function isTryBody(body: unknown): body is { lines: ReservationLineBody[]; holdUntil: string } {
-  if (!isRecord(body) || !Array.isArray(body.lines) || body.lines.length === 0) return false;
-  if (typeof body.holdUntil !== 'string' || !(Date.parse(body.holdUntil) > Date.now())) return false;
-  const lines = body.lines as unknown[];
+  if (!isRecord(body) || !areLines(body.lines)) return false;
+  return typeof body.holdUntil === 'string' && Date.parse(body.holdUntil) > Date.now();
+}
+
+function isAdmitBody(body: unknown): body is GateAdmitBody {
+  if (!isRecord(body) || !areLines(body.lines)) return false;
+  const { orderId, userId, userLimit, holdMs, audit } = body;
+  if (!isRoutableId(orderId) || !isRoutableId(userId)) return false;
+  if (audit !== undefined && typeof audit !== 'boolean') return false;
+  if (!Number.isInteger(userLimit) || !Number.isInteger(holdMs)) return false;
+  return (userLimit as number) >= 1 && (holdMs as number) >= MIN_GATE_HOLD_MS && (holdMs as number) <= MAX_GATE_HOLD_MS;
+}
+
+const isCancelBody = (body: unknown): body is GateCancelBody => isRecord(body) && isRoutableId(body.orderId);
+
+function areLines(lines: unknown): lines is ReservationLineBody[] {
+  if (!Array.isArray(lines) || lines.length === 0) return false;
   const valid = lines.every(
     (line) =>
       isRecord(line) &&

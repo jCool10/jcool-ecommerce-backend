@@ -12,6 +12,8 @@ Owns stock and the checkout's TCC holds, from its own Postgres (`inventory-postg
 | `POST /internal/v1/reservations/:orderId/restock` | `COMMITTED` to `RESTOCKED`: on-hand comes back. |
 | `POST /internal/v1/reservations/status` | Body `{ orderIds }`, 1 to 200 ids. `200 { statuses: { [orderId]: status or null } }`. |
 | `POST /internal/v1/stock/availability` | Body `{ variantIds }`, 1 to 100 ids. `200 { levels: { [variantId]: level } }` with `IN_STOCK`, `LOW_STOCK` (at most `STOCK_LOW_THRESHOLD` available) or `OUT_OF_STOCK`, which is also the answer for a variant with no level. One query, no lock, never a quantity. |
+| `POST /internal/v1/stock/gate/admit` | Body `{ orderId, userId, lines, userLimit, holdMs }`, `holdMs` 1000 to 120000. `200 { decision, soldOut }`: `ADMITTED` keeps a place for the order until its Try or for `holdMs`, `SOLD_OUT` names the variants short, `USER_LIMIT` means the user already holds places for `userLimit` orders, `UNAVAILABLE` means the gate is off or has no Redis. Asking again for the same order replaces its place. An optional `audit: true` has a `SOLD_OUT` checked against Postgres after the answer. |
+| `POST /internal/v1/stock/gate/cancel` | Body `{ orderId }`. `204`: the order's place, if it has one, is given back. |
 | `GET /admin/inventory/:variantId` | `{ variantId, quantityOnHand, quantityReserved, available }`, `404` with no level. |
 | `PUT /admin/inventory/:variantId` | Body `{ quantityOnHand }`, 0 to 1,000,000,000. Creates or restates the level; `409` below what is reserved. |
 | `POST /admin/inventory/:variantId/adjust` | Body `{ delta }`, non-zero and within 1,000,000,000 either way. `404` for a level never set, `409` when it would oversell, go below zero or pass 1,000,000,000. |
@@ -19,7 +21,7 @@ Owns stock and the checkout's TCC holds, from its own Postgres (`inventory-postg
 
 A command answers `200 { outcome }` with `APPLIED` or `IDEMPOTENT` (the header was already where it leads), and `409 CONFLICT` from a state it cannot move from. Every route is idempotent per order through `reservation_orders`, so retrying after a lost answer is safe. Anything the participant throws is `503` with `Retry-After: 1` and writes nothing, and the `code` says whose fault it was. `LOCK_BUDGET_EXHAUSTED` means rows another transaction held outlasted `INVENTORY_TRY_LOCK_TIMEOUT_MS`: that is contention on a hot SKU, logged at warn, and the caller's breaker does not count it. `ID_SERVICE_UNAVAILABLE` means a Try could not get its ids from the id-service; only a Try mints, so the breaker that Commit and Release share does not count it either. A bare `503` (a database fault, a pool wait, a statement that ran long without waiting on a lock) is a fault and counts. The lock budget starts after the ids are minted, so a slow id-service cannot spend it.
 
-`/internal/*` takes a bearer token per caller: `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` opens `/internal/v1/reservations` alone and `INTERNAL_CALLER_TOKEN_API` opens `/internal/v1/stock/availability` alone; the other route answers `403`. Each `_PREVIOUS` is also accepted while rotating. It is unthrottled: every call comes from a private address. `/admin/*` takes an `ADMIN` access token signed by the user-service, checked against its JWKS, the denylist and the session epoch in Redis; an epoch missing from Redis is read from the user-service with `USER_SERVICE_TOKEN`. An admin write that would break a `CHECK` answers `409`, not `500`: the constraint is the authority on what a level may become, and a violation is a fact about stock rather than a malformed request.
+`/internal/*` takes a bearer token per caller: `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` opens `/internal/v1/reservations` and `/internal/v1/stock/gate`, `INTERNAL_CALLER_TOKEN_API` opens `/internal/v1/stock/availability` alone; a caller on another's route gets `403`. Each `_PREVIOUS` is also accepted while rotating. It is unthrottled: every call comes from a private address. `/admin/*` takes an `ADMIN` access token signed by the user-service, checked against its JWKS, the denylist and the session epoch in Redis; an epoch missing from Redis is read from the user-service with `USER_SERVICE_TOKEN`. An admin write that would break a `CHECK` answers `409`, not `500`: the constraint is the authority on what a level may become, and a violation is a fact about stock rather than a malformed request.
 
 ## Stock
 
@@ -28,6 +30,14 @@ The three CHECKs on `stock_levels` (`on_hand >= 0`, `reserved >= 0`, `reserved <
 `/metrics` labels the reserve by strategy: `inventory_reserve_statements_total` counts each stock `UPDATE` by outcome (`won`, `cas_lost`, `shortfall`, `held`), `inventory_reserve_duration_seconds` times the reserve call and `inventory_try_transaction_seconds` the whole Try transaction, which is how long it can hold a stock row. A statement that timed out on a lock counts nowhere in the first; the Try's `error` outcome in `tcc_branch_total` does.
 
 A sweep releases `HELD` headers whose `hold_until` passed, every `INVENTORY_HOLD_SWEEP_INTERVAL_MS`. It only gives stock back; whether the order is over stays the order-service's call.
+
+### The stock gate
+
+With `STOCK_GATE_ENABLED=true` the service keeps a copy of each asked-for variant's available units in Redis (`inv:gate:*`), beside the places of orders admitted but not yet tried, and a Lua script decides one admission over all of an order's lines at once. Postgres still decides who gets the units: the gate only spares a sold-out checkout its order and its saga, so an admitted order can still be refused by its Try, and a Redis without the keys loads them from Postgres on the next question, one query for all the checkouts waiting.
+
+Every Try, commit, release, restock, lapsed-hold sweep and admin write copies the levels it left to Redis after its transaction commits. Each level carries the row's `version`, so a write that arrives late never overwrites a newer one. A copy that fails is counted in `stock_gate_write_failures_total` and does not fail the command; a reconcile re-reads every known variant at boot and every `STOCK_GATE_RECONCILE_MS`, which also picks up stock changed by hand in SQL. Redis gets 150 ms to answer.
+
+An audited `SOLD_OUT` is counted in `stock_gate_refusal_checks_total`. It is `wrong` when Postgres had the units for every line refused, beyond those other orders had places for, and either they had been there for over 200 ms, longer than a settle takes, or the gate still did not know 200 ms later. A level whose copy was only on its way is `right`, and so is a refusal caused by a place that never became a hold. `unknown` means that Postgres or Redis could not be read, or that a later write hid whether the gate had been told. At most three checks run at once, to leave the connections to the Trys, and the rest are `skipped`. The order-service asks for it in `shadow` alone, because the check costs the Postgres read the gate is there to save.
 
 ## Ids
 
@@ -49,6 +59,8 @@ Besides the platform variables (`NODE_ENV`, `PORT`, `DATABASE_URL`, `DB_*`, `RED
 | `INTERNAL_CALLER_TOKEN_API` | required | The api's `INVENTORY_SERVICE_TOKEN`, at least 32 characters. Without it the service boots and the api shows every stock level as `UNKNOWN`. |
 | `INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS`, `INTERNAL_CALLER_TOKEN_API_PREVIOUS` | unset | Also accepted, while that caller moves to a new token. |
 | `STOCK_LOW_THRESHOLD` | `5` | Available units at or below which a variant reads `LOW_STOCK`. |
+| `STOCK_GATE_ENABLED` | `false` | Off, nothing is written to Redis and every admission answers `UNAVAILABLE`. Turn it on before the order-service's `STOCK_GATE_MODE`. |
+| `STOCK_GATE_RECONCILE_MS` | `30000` | 1000 to 60000. |
 | `CATALOG_PUBLIC_URL` | required | Public catalog the stock seed lists variants from. |
 | `INVENTORY_LOCK_STRATEGY` | `pessimistic` | Or `optimistic` or `conditional`. |
 | `INVENTORY_OPTIMISTIC_MAX_RETRIES` | `3` | 0 to 10. |

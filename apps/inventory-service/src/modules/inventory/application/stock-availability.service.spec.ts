@@ -6,7 +6,10 @@ import { StockAvailabilityService } from './stock-availability.service';
 function build(available: Record<string, number>, lowThreshold = 5) {
   const availableOf = vi.fn<StockReaderPort['availableOf']>(() => Promise.resolve(new Map(Object.entries(available))));
   const config = fakeConfigService({ 'inventory.lowStockThreshold': lowThreshold });
-  return { service: new StockAvailabilityService({ availableOf }, config), availableOf };
+  return {
+    service: new StockAvailabilityService({ availableOf, stampsOf: vi.fn(), agedStampsOf: vi.fn() }, config),
+    availableOf,
+  };
 }
 
 describe('StockAvailabilityService', () => {

@@ -4,10 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { fakeMetricsPort } from '@jcool/testing/fake-metrics-port';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
+import type { StockGateMode } from '../../../../config/stock-gate.config';
 import type { ReserveOutcome } from '../../domain/checkout-saga';
 import { Order } from '../../domain/order.entity';
 import { OrderItem } from '../../domain/order-item.entity';
 import { OrderStatus } from '../../domain/order-status';
+import { CheckoutStockGate } from '../checkout-stock-gate';
 import { CheckoutUnavailableError } from '../checkout-unavailable.error';
 import type { CartSnapshotReaderPort, OrderCartLine } from '../ports/cart-snapshot.port';
 import type { CatalogQueryPort, OrderSkuView } from '../ports/catalog-query.port';
@@ -17,7 +19,12 @@ import {
   type CheckoutSagaEnginePort,
 } from '../ports/checkout-saga-engine.port';
 import type { IdempotencyStorePort } from '../ports/idempotency-store.port';
-import { TooManyPendingOrdersError, type OrderRepositoryPort } from '../ports/order-repository.port';
+import {
+  TooManyPendingOrdersError,
+  type CreateReservingInput,
+  type OrderRepositoryPort,
+} from '../ports/order-repository.port';
+import type { StockGateDecision, StockGatePort } from '../ports/stock-gate.port';
 import { CheckoutOrderUseCase } from './checkout-order.use-case';
 
 const SKU = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -59,14 +66,26 @@ function build(
     /** The order as a re-read after the engine answers sees it. */
     reread?: Order;
     noContext?: boolean;
+    gateMode?: StockGateMode;
+    decision?: StockGateDecision;
+    /** What the unlocked reads ahead of the gate see. */
+    placedUnderKey?: Order;
+    inFlight?: number;
   } = {},
 ) {
-  const createReserving = vi.fn(({ order }: { order: Order }) =>
+  const createReserving = vi.fn(({ order, ids }: CreateReservingInput) =>
     Promise.resolve(
       opts.existing
         ? { created: false, order: opts.existing }
-        : { created: true, order: Order.rehydrate({ ...order, id: 'order-1', items: [...order.items] }) },
+        : { created: true, order: Order.rehydrate({ ...order, id: ids?.[0] ?? 'order-1', items: [...order.items] }) },
     ),
+  );
+  const findByIdempotencyKey = vi.fn().mockResolvedValue(opts.placedUnderKey ?? null);
+  const countInFlight = vi.fn().mockResolvedValue(opts.inFlight ?? 0);
+  const admit = vi.fn<StockGatePort['admit']>().mockResolvedValue(opts.decision ?? 'ADMITTED');
+  const cancel = vi.fn<StockGatePort['cancel']>().mockResolvedValue(undefined);
+  const mint = vi.fn<(count?: number) => Promise<string[]>>((count = 1) =>
+    Promise.resolve(Array.from({ length: count }, (_, i) => `minted-${i + 1}`)),
   );
   const findById = vi.fn().mockResolvedValue(opts.reread ?? null);
   const outcome = opts.outcome ?? 'HELD';
@@ -74,10 +93,14 @@ function build(
   const markCompleted = vi.fn().mockResolvedValue(undefined);
   const metrics = fakeMetricsPort();
 
-  const repo = { createReserving, findById } as unknown as OrderRepositoryPort;
-  const cart: CartSnapshotReaderPort = {
-    getLines: vi.fn().mockResolvedValue(opts.lines ?? [{ skuId: SKU, quantity: 2 }]),
-  };
+  const repo = {
+    createReserving,
+    findById,
+    findByIdempotencyKey,
+    countInFlight,
+  } as unknown as OrderRepositoryPort;
+  const getLines = vi.fn().mockResolvedValue(opts.lines ?? [{ skuId: SKU, quantity: 2 }]);
+  const cart: CartSnapshotReaderPort = { getLines };
   const catalog: CatalogQueryPort = { getSkuViews: vi.fn().mockResolvedValue(opts.views ?? [skuView()]) };
   const engine = { reserve } as unknown as CheckoutSagaEnginePort;
   const store = { markCompleted } as unknown as IdempotencyStorePort;
@@ -85,10 +108,26 @@ function build(
     isActive: () => !opts.noContext,
     get: () => ({ scope: SCOPE, key: KEY }),
   } as unknown as ClsService;
-  const config = fakeConfigService({ checkoutSaga: { paymentDeadlineSec: DEADLINE_SEC } });
+  const config = fakeConfigService({
+    checkoutSaga: { paymentDeadlineSec: DEADLINE_SEC, tryTimeoutMs: 3_000, reserveWaitMs: 6_000 },
+    'stockGate.mode': opts.gateMode ?? 'off',
+  });
 
-  const useCase = new CheckoutOrderUseCase(repo, cart, catalog, engine, store, metrics, config, cls, fakePinoLogger());
-  return { useCase, spies: { createReserving, findById, reserve, markCompleted }, metrics };
+  const useCase = new CheckoutOrderUseCase(
+    repo,
+    cart,
+    catalog,
+    engine,
+    store,
+    new CheckoutStockGate({ admit, cancel }, metrics, config),
+    { mint },
+    metrics,
+    config,
+    cls,
+    fakePinoLogger(),
+  );
+  const spies = { createReserving, findById, findByIdempotencyKey, countInFlight, getLines, mint, admit, cancel };
+  return { useCase, spies: { ...spies, reserve, markCompleted }, metrics };
 }
 
 const statusOf = (promise: Promise<unknown>) =>
@@ -326,5 +365,125 @@ describe('CheckoutOrderUseCase', () => {
     const { useCase } = build({ outcome: boom });
 
     await expect(useCase.execute('u1')).rejects.toBe(boom);
+  });
+
+  describe('through the stock gate', () => {
+    it('asks nothing of the gate, nor reads anything for it, when it is off', async () => {
+      const { useCase, spies } = build();
+
+      await useCase.execute('u1');
+
+      for (const spy of [spies.admit, spies.cancel, spies.findByIdempotencyKey, spies.countInFlight, spies.mint]) {
+        expect(spy).not.toHaveBeenCalled();
+      }
+    });
+
+    it('takes a place under the id the order is then written with, and leaves it to the Try', async () => {
+      const { useCase, spies, metrics } = build({ gateMode: 'enforce' });
+
+      const view = await useCase.execute('u1');
+
+      expect(view).toMatchObject({ id: 'minted-1', status: OrderStatus.PENDING });
+      expect(spies.admit).toHaveBeenCalledExactlyOnceWith({
+        orderId: 'minted-1',
+        userId: 'u1',
+        lines: [{ skuId: SKU, quantity: 2 }],
+        userLimit: 3,
+        holdMs: 15_000,
+        audit: false,
+      });
+      expect(spies.createReserving).toHaveBeenCalledWith(expect.objectContaining({ ids: ['minted-1', 'minted-2'] }));
+      expect(spies.cancel).not.toHaveBeenCalled();
+      expect(metrics.recordStockGateDecision).toHaveBeenCalledExactlyOnceWith('enforce', 'admitted');
+      expect(metrics.recordStockGateVerdict).toHaveBeenCalledExactlyOnceWith('enforce', 'admitted', 'held');
+    });
+
+    it('refuses with the answers a refusal already had, writing no order and starting no saga', async () => {
+      const refusals: [StockGateDecision, string][] = [
+        ['SOLD_OUT', 'Insufficient stock'],
+        ['USER_LIMIT', 'Too many pending orders'],
+      ];
+
+      for (const [decision, message] of refusals) {
+        const { useCase, spies } = build({ gateMode: 'enforce', decision });
+        const error: unknown = await useCase.execute('u1').catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ConflictException);
+        expect((error as ConflictException).message).toContain(message);
+        expect(spies.createReserving).not.toHaveBeenCalled();
+        expect(spies.reserve).not.toHaveBeenCalled();
+        // A refusal takes no place, and the sold-out path is the one to keep short.
+        expect(spies.cancel).not.toHaveBeenCalled();
+      }
+    });
+
+    it('counts a saga whose engine never answered', async () => {
+      const { useCase, metrics } = build({ gateMode: 'enforce', outcome: new CheckoutEngineUnavailableError() });
+
+      await expect(useCase.execute('u1')).rejects.toThrow();
+
+      expect(metrics.recordStockGateVerdict).toHaveBeenCalledExactlyOnceWith('enforce', 'admitted', 'unanswered');
+    });
+
+    it('lets the checkout through when the gate has no answer', async () => {
+      const { useCase } = build({ gateMode: 'enforce', decision: 'UNAVAILABLE' });
+
+      await expect(useCase.execute('u1')).resolves.toMatchObject({ status: OrderStatus.PENDING });
+    });
+
+    it('lets a refusal through in shadow, and asks for it to be audited', async () => {
+      const { useCase, spies, metrics } = build({ gateMode: 'shadow', decision: 'SOLD_OUT' });
+
+      await expect(useCase.execute('u1')).resolves.toMatchObject({ status: OrderStatus.PENDING });
+
+      expect(spies.admit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ audit: true }));
+      expect(metrics.recordStockGateVerdict).toHaveBeenCalledExactlyOnceWith('shadow', 'sold_out', 'held');
+    });
+
+    // A retry of the last unit's own order would otherwise be told it is sold out.
+    it('returns the order the key already placed without asking the gate or reading the cart', async () => {
+      const { useCase, spies } = build({
+        gateMode: 'enforce',
+        decision: 'SOLD_OUT',
+        placedUnderKey: savedOrder(OrderStatus.PENDING, 'order-earlier'),
+      });
+
+      await expect(useCase.execute('u1')).resolves.toMatchObject({ id: 'order-earlier' });
+
+      expect(spies.admit).not.toHaveBeenCalled();
+      expect(spies.getLines).not.toHaveBeenCalled();
+    });
+
+    it('turns away a user at the cap before they take a place', async () => {
+      const { useCase, spies } = build({ gateMode: 'enforce', inFlight: 3 });
+
+      expect(await statusOf(useCase.execute('u1'))).toBe(409);
+
+      expect(spies.admit).not.toHaveBeenCalled();
+    });
+
+    it('gives the place back whenever the checkout ends without a hold', async () => {
+      const endings: Record<string, ReturnType<typeof build>> = {
+        refused: build({ gateMode: 'enforce', outcome: 'CONTENDED' }),
+        timeout: build({ gateMode: 'enforce', outcome: 'TIMEOUT' }),
+        'engine down': build({ gateMode: 'enforce', outcome: new CheckoutEngineUnavailableError() }),
+        // The answer was lost, but the gate may have taken the place.
+        'no answer, then refused': build({
+          gateMode: 'enforce',
+          decision: 'UNAVAILABLE',
+          outcome: 'OUT_OF_STOCK',
+        }),
+        'the key had placed an order': build({ gateMode: 'enforce', existing: savedOrder(OrderStatus.PENDING) }),
+        'at the cap': build({ gateMode: 'enforce' }),
+        'write failed': build({ gateMode: 'enforce' }),
+      };
+      endings['at the cap'].spies.createReserving.mockRejectedValueOnce(new TooManyPendingOrdersError('u1', 3));
+      endings['write failed'].spies.createReserving.mockRejectedValueOnce(new Error('connection terminated'));
+
+      for (const [ending, { useCase, spies }] of Object.entries(endings)) {
+        await useCase.execute('u1').catch(() => undefined);
+        expect(spies.cancel, ending).toHaveBeenCalledExactlyOnceWith('minted-1');
+      }
+    });
   });
 });

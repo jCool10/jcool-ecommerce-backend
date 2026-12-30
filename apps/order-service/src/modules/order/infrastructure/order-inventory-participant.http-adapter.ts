@@ -69,6 +69,36 @@ export function isInventoryServiceFault(error: unknown): boolean {
   return error.status >= 500 && error.code !== LOCK_BUDGET_EXHAUSTED && error.code !== ID_SERVICE_UNAVAILABLE;
 }
 
+interface InventoryServiceCall<T> {
+  path: string;
+  body: unknown;
+  /** undefined: not an answer the contract names. */
+  read: (status: number, body: unknown) => T | undefined;
+  signal?: AbortSignal;
+}
+
+export async function postToInventoryService<T>(
+  { url, token, timeoutMs }: { url: string; token: string; timeoutMs: number },
+  cls: ClsService,
+  { path, body, read, signal }: InventoryServiceCall<T>,
+): Promise<T> {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const response = await fetch(new URL(path, url), {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      ...correlationHeaders(cls),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: signal ? AbortSignal.any([deadline, signal]) : deadline,
+  });
+  const parsed: unknown = await response.json().catch(unparsedAsNull);
+  const answer = read(response.status, parsed);
+  if (answer !== undefined) return answer;
+  throw new InventoryServiceRejection(response.status, path, unfaultedCodeOf(response.status, parsed));
+}
+
 /**
  * Stock over the inventory-service's internal API. Anything but a contract outcome is thrown and the
  * activity's retry policy is the retry, which is safe because every route is idempotent per order.
@@ -126,23 +156,10 @@ export class OrderInventoryParticipantHttpAdapter implements OrderInventoryParti
     signal: AbortSignal | undefined,
     read: (status: number, body: unknown) => T | undefined,
   ): Promise<T> {
-    return this.breaker.run(async () => {
-      const deadline = AbortSignal.timeout(timeoutMs);
-      const response = await fetch(new URL(path, this.options.url), {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${this.options.token}`,
-          'content-type': 'application/json',
-          ...correlationHeaders(this.cls),
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: signal ? AbortSignal.any([deadline, signal]) : deadline,
-      });
-      const parsed: unknown = await response.json().catch(unparsedAsNull);
-      const answer = read(response.status, parsed);
-      if (answer !== undefined) return answer;
-      throw new InventoryServiceRejection(response.status, path, unfaultedCodeOf(response.status, parsed));
-    });
+    const { url, token } = this.options;
+    return this.breaker.run(() =>
+      postToInventoryService({ url, token, timeoutMs }, this.cls, { path, body, read, signal }),
+    );
   }
 }
 

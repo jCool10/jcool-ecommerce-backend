@@ -12,12 +12,14 @@ import { PinoLogger } from 'nestjs-pino';
 import { METRICS, type MetricsPort } from '@jcool/metrics-port';
 import type { CheckoutSagaConfig } from '../../../../config/checkout-saga.config';
 import { getIdempotencyContext, type IdempotencyContext } from '../../../../shared/idempotency';
+import { ID_GENERATOR, type IdGeneratorPort } from '../../../../shared/identity/id-generator.port';
 import { MAX_PENDING_ORDERS_PER_USER, MAX_QUANTITY_PER_ORDER_LINE } from '../../order.constants';
 import type { ReserveOutcome } from '../../domain/checkout-saga';
 import { Order } from '../../domain/order.entity';
 import { OrderItem } from '../../domain/order-item.entity';
 import { OrderStatus } from '../../domain/order-status';
 import { toCheckoutSagaStart } from '../checkout-saga-start';
+import { CheckoutStockGate } from '../checkout-stock-gate';
 import { CheckoutUnavailableError } from '../checkout-unavailable.error';
 import { CART_SNAPSHOT_READER, type CartSnapshotReaderPort } from '../ports/cart-snapshot.port';
 import { CATALOG_QUERY, type CatalogQueryPort, type OrderSkuView } from '../ports/catalog-query.port';
@@ -28,7 +30,14 @@ import {
   type CheckoutSagaEnginePort,
 } from '../ports/checkout-saga-engine.port';
 import { IDEMPOTENCY_STORE, type IdempotencyStorePort } from '../ports/idempotency-store.port';
-import { ORDER_REPOSITORY, TooManyPendingOrdersError, type OrderRepositoryPort } from '../ports/order-repository.port';
+import {
+  ORDER_REPOSITORY,
+  TooManyPendingOrdersError,
+  type CreateReservingInput,
+  type OrderRepositoryPort,
+  type ReservingCreateResult,
+} from '../ports/order-repository.port';
+import type { StockGateDecision } from '../ports/stock-gate.port';
 import { toView, type OrderView } from '../order-view.mapper';
 
 const LOG_CONTEXT = 'CheckoutOrder';
@@ -51,6 +60,8 @@ export class CheckoutOrderUseCase {
     @Inject(CATALOG_QUERY) private readonly catalogQuery: CatalogQueryPort,
     @Inject(CHECKOUT_SAGA_ENGINE) private readonly engine: CheckoutSagaEnginePort,
     @Inject(IDEMPOTENCY_STORE) private readonly idempotencyStore: IdempotencyStorePort,
+    private readonly gate: CheckoutStockGate,
+    @Inject(ID_GENERATOR) private readonly idGenerator: IdGeneratorPort,
     @Inject(METRICS) private readonly metrics: MetricsPort,
     config: ConfigService,
     private readonly cls: ClsService,
@@ -61,7 +72,6 @@ export class CheckoutOrderUseCase {
   }
 
   async execute(userId: string): Promise<OrderView> {
-    const { currency, items } = await this.snapshotCart(userId);
     const idempotency = getIdempotencyContext(this.cls);
     if (!idempotency) {
       // POST /orders always runs behind the idempotency guard + interceptor. Without the key a retry
@@ -69,10 +79,56 @@ export class CheckoutOrderUseCase {
       throw new InternalServerErrorException('Missing idempotency context for checkout');
     }
 
+    // A retry must reach the order it already placed: the gate could refuse it over that order's own unit.
+    const earlier = this.gate.active ? await this.orderRepo.findByIdempotencyKey(userId, idempotency.key) : null;
+    if (earlier) {
+      return this.settle({ created: false, order: earlier }, idempotency);
+    }
+
+    const { currency, items } = await this.snapshotCart(userId);
     const now = new Date();
     const draft = Order.create(userId, currency, items).reserve(now, new Date(now.getTime() + this.paymentDeadlineMs));
-    const { created, order } = await this.createReserving(draft, idempotency.key);
+    if (this.gate.active) {
+      return this.placeThroughGate(draft, idempotency);
+    }
+    return this.settle(await this.createReserving({ order: draft, idempotencyKey: idempotency.key }), idempotency);
+  }
 
+  private async placeThroughGate(draft: Order, idempotency: IdempotencyContext): Promise<OrderView> {
+    // First, so a user at the cap never takes a place another buyer could have used.
+    const inFlight = await this.orderRepo.countInFlight(draft.userId);
+    if (inFlight >= MAX_PENDING_ORDERS_PER_USER) {
+      throw this.tooManyPending(draft.userId, inFlight);
+    }
+
+    const ids = await this.idGenerator.mint(1 + draft.items.length);
+    const [orderId] = ids;
+    const decision = await this.gate.admit(orderId, draft);
+    if (this.gate.enforced && decision === 'SOLD_OUT') {
+      this.logger.info({ userId: draft.userId }, 'checkout refused by the stock gate: insufficient stock');
+      throw new ConflictException('Insufficient stock');
+    }
+    if (this.gate.enforced && decision === 'USER_LIMIT') {
+      throw this.tooManyPending(draft.userId, inFlight);
+    }
+
+    let held = false;
+    try {
+      const placed = await this.createReserving({ order: draft, idempotencyKey: idempotency.key, ids });
+      const view = await this.settle(placed, idempotency, decision);
+      held = placed.created;
+      return view;
+    } finally {
+      // However it ended without a hold, the place goes to the next buyer now rather than when it lapses.
+      if (!held) await this.gate.cancel(orderId);
+    }
+  }
+
+  private async settle(
+    { created, order }: ReservingCreateResult,
+    idempotency: IdempotencyContext,
+    decision?: StockGateDecision,
+  ): Promise<OrderView> {
     if (order.status === OrderStatus.REJECTED) {
       throw new CheckoutUnavailableError(order.id as string, 'order already rejected');
     }
@@ -83,7 +139,12 @@ export class CheckoutOrderUseCase {
 
     // Stamped after the id mint and the per-user lock wait, which the Try's budget must not pay for.
     // A reused order keeps its placedAt budget, so a stale one is still abandoned.
-    const outcome = await this.reserve(order, created ? new Date() : undefined);
+    let outcome: ReserveOutcome | null = null;
+    try {
+      outcome = await this.reserve(order, created ? new Date() : undefined);
+    } finally {
+      if (created && decision) this.gate.recordOutcome(decision, outcome);
+    }
     if (outcome === null) {
       return this.replayAfterClose(order.id as string, idempotency);
     }
@@ -105,27 +166,33 @@ export class CheckoutOrderUseCase {
     this.metrics.recordOrderCreated(view.status);
     this.metrics.observeOrderValue(view.totalAmountMinor);
     this.logger.info(
-      { orderId: view.id, itemCount: items.length, totalAmountMinor: view.totalAmountMinor, currency },
+      {
+        orderId: view.id,
+        itemCount: view.items.length,
+        totalAmountMinor: view.totalAmountMinor,
+        currency: view.currency,
+      },
       'order placed',
     );
     return view;
   }
 
-  private async createReserving(draft: Order, idempotencyKey: string) {
+  private async createReserving(input: CreateReservingInput): Promise<ReservingCreateResult> {
     try {
-      return await this.orderRepo.createReserving({ order: draft, idempotencyKey });
+      return await this.orderRepo.createReserving(input);
     } catch (error) {
       if (error instanceof TooManyPendingOrdersError) {
-        this.logger.warn(
-          { userId: draft.userId, pendingCount: error.pendingCount },
-          'checkout refused: too many pending orders',
-        );
-        throw new ConflictException(
-          `Too many pending orders (max ${MAX_PENDING_ORDERS_PER_USER}); pay, cancel, or wait for one to expire before checking out again`,
-        );
+        throw this.tooManyPending(error.userId, error.pendingCount);
       }
       throw error;
     }
+  }
+
+  private tooManyPending(userId: string, pendingCount: number): ConflictException {
+    this.logger.warn({ userId, pendingCount }, 'checkout refused: too many pending orders');
+    return new ConflictException(
+      `Too many pending orders (max ${MAX_PENDING_ORDERS_PER_USER}); pay, cancel, or wait for one to expire before checking out again`,
+    );
   }
 
   /** null: the run has already closed, so only the order row can tell what happened. */

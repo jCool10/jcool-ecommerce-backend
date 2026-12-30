@@ -55,6 +55,11 @@ export const TCC_BRANCH_TOTAL = 'tcc_branch_total';
 export const INVENTORY_RESERVE_STATEMENTS_TOTAL = 'inventory_reserve_statements_total';
 export const INVENTORY_RESERVE_DURATION_SECONDS = 'inventory_reserve_duration_seconds';
 export const INVENTORY_TRY_TRANSACTION_SECONDS = 'inventory_try_transaction_seconds';
+export const STOCK_GATE_DECISIONS_TOTAL = 'stock_gate_decisions_total';
+export const STOCK_GATE_DURATION_SECONDS = 'stock_gate_duration_seconds';
+export const STOCK_GATE_REFUSAL_CHECKS_TOTAL = 'stock_gate_refusal_checks_total';
+export const STOCK_GATE_VERDICTS_TOTAL = 'stock_gate_verdicts_total';
+export const STOCK_GATE_WRITE_FAILURES_TOTAL = 'stock_gate_write_failures_total';
 export const PAYMENT_CAPTURE_CONFLICT_TOTAL = 'payment_capture_conflict_total';
 export const PAYMENT_REFUND_UNTRACKED_TOTAL = 'payment_refund_untracked_total';
 
@@ -236,6 +241,31 @@ export const BUSINESS_METRIC_PROVIDERS: Provider[] = [
     help: 'Inventory Try transactions from their first statement to COMMIT or ROLLBACK, by strategy: the longest a Try can hold a stock row lock. The pool wait before the first statement is not in it.',
     labelNames: ['strategy'],
     buckets: STOCK_RESERVE_BUCKETS,
+  }),
+  makeCounterProvider({
+    name: STOCK_GATE_DECISIONS_TOTAL,
+    help: 'What the stock gate told a checkout before its order was written, by mode and decision. In shadow the answer is only counted. unavailable = no answer, so the checkout went on unchecked.',
+    labelNames: ['mode', 'decision'],
+  }),
+  makeHistogramProvider({
+    name: STOCK_GATE_DURATION_SECONDS,
+    help: 'Time a checkout waited for the stock gate, failures included.',
+    buckets: STOCK_RESERVE_BUCKETS,
+  }),
+  makeCounterProvider({
+    name: STOCK_GATE_REFUSAL_CHECKS_TOTAL,
+    help: 'Sold-out decisions of the stock gate checked against Postgres at that moment, by result. Only shadow asks for the check. wrong = Postgres had the units, beyond those other orders had places for, and the gate had not been told in the time a settle takes; unknown = one of the two could not be read, or a later write hid the answer; skipped = enough checks were already running. A refusal caused by a place that never became a hold counts as right.',
+    labelNames: ['result'],
+  }),
+  makeCounterProvider({
+    name: STOCK_GATE_VERDICTS_TOTAL,
+    help: 'Orders written through the gate, by what it had said and what the Try then did (held, refused, unanswered). decision="sold_out" with result="held" is not a mistake of the gate by itself, since stock can come back before the Try: stock_gate_refusal_checks_total counts the mistakes. In enforce only the orders the gate let through get here.',
+    labelNames: ['mode', 'decision', 'result'],
+  }),
+  makeCounterProvider({
+    name: STOCK_GATE_WRITE_FAILURES_TOTAL,
+    help: 'Updates of the stock gate that failed, by op: settle = a level the stock moved to, cancel = the place of an order that will not be held, reconcile = a whole periodic refresh. The gate is off by that much until the next settle, the place lapsing, or the next reconcile.',
+    labelNames: ['op'],
   }),
   makeCounterProvider({
     name: PAYMENT_CAPTURE_CONFLICT_TOTAL,

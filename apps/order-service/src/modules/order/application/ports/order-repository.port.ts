@@ -112,6 +112,13 @@ export interface ApplyOrderChangeInput {
   paymentRef?: string | null;
 }
 
+export interface CreateReservingInput {
+  order: Order;
+  idempotencyKey: string | null;
+  /** The order's id, then one per item, when the caller has already minted them. */
+  ids?: string[];
+}
+
 export interface OrderRepositoryPort {
   /**
    * The saga's first transaction: the order alone, RESERVING, with no hold, event or key flip. An
@@ -119,7 +126,13 @@ export interface OrderRepositoryPort {
    * `pg_advisory_xact_lock`, then throws `TooManyPendingOrdersError` once the user has the cap of
    * orders still in flight (RESERVING, PENDING, CONFIRMING).
    */
-  createReserving(input: { order: Order; idempotencyKey: string | null }): Promise<ReservingCreateResult>;
+  createReserving(input: CreateReservingInput): Promise<ReservingCreateResult>;
+
+  /** Orders the cap counts. Unlocked, so only a hint: `createReserving` counts again under the lock. */
+  countInFlight(userId: string): Promise<number>;
+
+  /** The order this key placed, in any status. A rejected order has given its key up. */
+  findByIdempotencyKey(userId: string, idempotencyKey: string): Promise<Order | null>;
 
   /**
    * The saga's second transaction, after the Try answered. HELD moves the order to PENDING, appends

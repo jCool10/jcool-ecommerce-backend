@@ -25,5 +25,7 @@ export const E2E_BASE_ENV: Record<string, string> = {
   CATALOG_PUBLIC_URL: NOTHING_LISTENS,
   // A suite that needs the sweep drives the use case directly.
   INVENTORY_HOLD_SWEEP_ENABLED: 'false',
+  // The longest allowed: no tick may read stock behind a test that counts the reads.
+  STOCK_GATE_RECONCILE_MS: '60000',
   SHUTDOWN_GRACE_PERIOD_MS: '0',
 };

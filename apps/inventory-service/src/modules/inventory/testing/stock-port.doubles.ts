@@ -3,15 +3,15 @@ import type { StockRepositoryPort } from '../application/ports/stock-repository.
 
 export const FAKE_TX = {} as DrizzleTx;
 
-const NOTHING_RESOLVED = { applied: false, alreadyResolved: false, count: 0 };
+const NOTHING_RESOLVED = { applied: false, alreadyResolved: false, count: 0, levels: [] };
 
 /** Whole-port double: `transaction` runs the work on `FAKE_TX`, every other method answers empty. */
 export function fakeStockRepository(overrides: Partial<StockRepositoryPort> = {}): StockRepositoryPort {
   return {
     transaction: (work) => work(FAKE_TX),
-    reservePessimistic: () => Promise.resolve(),
-    reserveOptimistic: () => Promise.resolve(),
-    reserveConditional: () => Promise.resolve(),
+    reservePessimistic: () => Promise.resolve([]),
+    reserveOptimistic: () => Promise.resolve([]),
+    reserveConditional: () => Promise.resolve([]),
     commitReservations: () => Promise.resolve(NOTHING_RESOLVED),
     releaseReservations: () => Promise.resolve(NOTHING_RESOLVED),
     restockReservations: () => Promise.resolve(NOTHING_RESOLVED),

@@ -13,9 +13,11 @@ import type {
   ReservationOrderHeader,
   StockRepositoryPort,
   StockResolveResult,
+  StockStamp,
   StockTransactionOptions,
 } from '../application/ports/stock-repository.port';
 import { reservationOrders, reservations, stockLevels } from './schema/stock.schema';
+import { STOCK_STAMP } from './stock-stamp.columns';
 import { TransactionDeadlines } from './transaction-deadlines';
 
 type LineTransition =
@@ -71,7 +73,8 @@ export class StockRepository implements StockRepositoryPort {
     orderId: string,
     lines: ReservationLine[],
     { expiresAt, reservationIds: ids, onStatement = ignoreStatement }: HoldOptions,
-  ): Promise<void> {
+  ): Promise<StockStamp[]> {
+    const levels: StockStamp[] = [];
     for (const [index, { variantId, quantity }] of byVariant(lines).entries()) {
       await this.deadlines.limit(tx);
       const [stock] = await tx.select().from(stockLevels).where(eq(stockLevels.variantId, variantId)).for('update');
@@ -93,11 +96,17 @@ export class StockRepository implements StockRepositoryPort {
         throw new InsufficientStockError(variantId, quantity, available);
       }
 
-      await tx.update(stockLevels).set(reserveDelta(quantity)).where(eq(stockLevels.id, stock.id));
+      const written = await tx
+        .update(stockLevels)
+        .set(reserveDelta(quantity))
+        .where(eq(stockLevels.id, stock.id))
+        .returning(STOCK_STAMP);
+      levels.push(...written);
       onStatement('won');
 
       await this.insertHold(tx, { id: ids[index], orderId, variantId, quantity, expiresAt });
     }
+    return levels;
   }
 
   async reserveOptimistic(
@@ -105,12 +114,16 @@ export class StockRepository implements StockRepositoryPort {
     orderId: string,
     lines: ReservationLine[],
     { expiresAt, reservationIds: ids, onStatement = ignoreStatement }: HoldOptions,
-  ): Promise<void> {
+  ): Promise<StockStamp[]> {
+    const levels: StockStamp[] = [];
     for (const [index, { variantId, quantity }] of byVariant(lines).entries()) {
-      if (await this.casReserve(tx, orderId, variantId, quantity, onStatement)) {
+      const level = await this.casReserve(tx, orderId, variantId, quantity, onStatement);
+      if (level) {
+        levels.push(level);
         await this.insertHold(tx, { id: ids[index], orderId, variantId, quantity, expiresAt });
       }
     }
+    return levels;
   }
 
   async reserveConditional(
@@ -118,9 +131,10 @@ export class StockRepository implements StockRepositoryPort {
     orderId: string,
     lines: ReservationLine[],
     { expiresAt, reservationIds: ids, onStatement = ignoreStatement }: HoldOptions,
-  ): Promise<void> {
+  ): Promise<StockStamp[]> {
     const ordered = byVariant(lines);
-    if (ordered.length === 0) return;
+    if (ordered.length === 0) return [];
+    const levels: StockStamp[] = [];
 
     // Every hold first and the stock rows last, so a hot row stays locked only from its UPDATE to COMMIT.
     // A duplicate of this order waits on the unique key here and then finds the line held, which is why
@@ -141,8 +155,9 @@ export class StockRepository implements StockRepositoryPort {
         .update(stockLevels)
         .set(reserveDelta(quantity))
         .where(and(eq(stockLevels.variantId, variantId), hasAvailable(quantity)))
-        .returning({ id: stockLevels.id });
+        .returning(STOCK_STAMP);
       if (won.length === 1) {
+        levels.push(...won);
         onStatement('won');
         continue;
       }
@@ -150,6 +165,7 @@ export class StockRepository implements StockRepositoryPort {
       onStatement('shortfall');
       throw new InsufficientStockError(variantId, quantity, await this.availableOf(tx, variantId));
     }
+    return levels;
   }
 
   /** The SKUs this call newly holds; one the order already holds is left out. */
@@ -197,7 +213,7 @@ export class StockRepository implements StockRepositoryPort {
 
   // Hold one SKU via compare-and-swap: read the current version unlocked, then UPDATE only
   // if that version and the available quantity still hold and this (order, SKU) is still
-  // unheld. Returns false, raising nothing, when a hold for it already exists.
+  // unheld. Returns null, raising nothing, when a hold for it already exists.
   // The retry never backs off: under READ COMMITTED a lost CAS is only visible once the
   // conflicting writer has committed and dropped its row lock, so sleeping relieves no
   // contention while extending the write locks this transaction already holds on earlier lines.
@@ -207,13 +223,13 @@ export class StockRepository implements StockRepositoryPort {
     variantId: string,
     quantity: number,
     onStatement: NonNullable<HoldOptions['onStatement']>,
-  ): Promise<boolean> {
+  ): Promise<StockStamp | null> {
     for (let attempt = 0; ; attempt++) {
       // Before the shortfall and budget checks: the writer this CAS lost to may be a duplicate of
       // this order, and the stock it took is this order's own hold, not a shortfall.
       if (await this.isHeld(tx, orderId, variantId)) {
         onStatement('held');
-        return false;
+        return null;
       }
 
       const [row] = await tx
@@ -252,10 +268,10 @@ export class StockRepository implements StockRepositoryPort {
             notExists(this.holdOf(tx, orderId, variantId)),
           ),
         )
-        .returning({ id: stockLevels.id });
+        .returning(STOCK_STAMP);
       if (won.length === 1) {
         onStatement('won');
-        return true;
+        return won[0];
       }
       onStatement('cas_lost');
     }
@@ -283,13 +299,14 @@ export class StockRepository implements StockRepositoryPort {
       .where(eq(reservations.orderId, orderId));
 
     if (rows.length === 0) {
-      return { applied: false, alreadyResolved: false, count: 0 };
+      return { applied: false, alreadyResolved: false, count: 0, levels: [] };
     }
     const pending = byVariant(rows.filter((r) => r.status === from));
     if (pending.length === 0) {
-      return { applied: false, alreadyResolved: true, count: 0 };
+      return { applied: false, alreadyResolved: true, count: 0, levels: [] };
     }
 
+    const levels: StockStamp[] = [];
     let count = 0;
     for (const { variantId, quantity } of pending) {
       const flipped = await tx
@@ -304,18 +321,20 @@ export class StockRepository implements StockRepositoryPort {
       }
 
       await this.deadlines.limit(tx);
-      await tx
+      const written = await tx
         .update(stockLevels)
         .set({ ...STOCK_DELTA[to](quantity), version: sql`${stockLevels.version} + 1` })
-        .where(eq(stockLevels.variantId, variantId));
+        .where(eq(stockLevels.variantId, variantId))
+        .returning(STOCK_STAMP);
+      levels.push(...written);
       count += 1;
     }
 
     // Every pending row lost the CAS to a concurrent resolver → nothing for us to apply.
     if (count === 0) {
-      return { applied: false, alreadyResolved: true, count: 0 };
+      return { applied: false, alreadyResolved: true, count: 0, levels: [] };
     }
-    return { applied: true, alreadyResolved: false, count };
+    return { applied: true, alreadyResolved: false, count, levels };
   }
 
   // First statement of a Try: a concurrent Release of the same order blocks on this uncommitted row

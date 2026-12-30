@@ -40,7 +40,7 @@ describe('Inventory reserve (integration, real Postgres)', () => {
       outcomes = [];
     });
 
-    const reserve = (orderId: string, lines: ReservationLine[]): Promise<void> =>
+    const reserve = (orderId: string, lines: ReservationLine[]) =>
       db.transaction((tx) =>
         repo[method](tx, orderId, lines, {
           expiresAt: HOLD_UNTIL,

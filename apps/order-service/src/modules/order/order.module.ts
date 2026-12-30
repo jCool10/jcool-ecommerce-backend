@@ -17,6 +17,7 @@ import {
   SweepIdempotencyKeysUseCase,
   SweepRejectedOrdersUseCase,
 } from './application/use-cases';
+import { CheckoutStockGate } from './application/checkout-stock-gate';
 import { OrderQueryService } from './application/order-query.service';
 import { ORDER_REPOSITORY } from './application/ports/order-repository.port';
 import { CHECKOUT_SAGA_ENGINE } from './application/ports/checkout-saga-engine.port';
@@ -26,6 +27,7 @@ import { CATALOG_QUERY } from './application/ports/catalog-query.port';
 import { IDEMPOTENCY_STORE } from './application/ports/idempotency-store.port';
 import { ORDER_INVENTORY_PARTICIPANT } from './application/ports/order-inventory-participant.port';
 import { ORDER_PAYMENT_PARTICIPANT } from './application/ports/order-payment-participant.port';
+import { STOCK_GATE } from './application/ports/stock-gate.port';
 import { USER_CONTACT, type UserContactPort } from './application/ports/user-contact.port';
 import { DrizzleOrderRepository } from './infrastructure/drizzle-order.repository';
 import { RemoteUserContactAdapter } from './infrastructure/user-contact.adapters';
@@ -34,6 +36,7 @@ import { CartSnapshotHttpAdapter } from './infrastructure/cart-snapshot.http-ada
 import { CatalogQueryHttpAdapter } from './infrastructure/catalog-query.http-adapter';
 import { createInventoryServiceAdapter } from './infrastructure/order-inventory-participant.http-adapter';
 import { createPaymentServiceAdapter } from './infrastructure/order-payment-participant.http-adapter';
+import { createStockGateAdapter } from './infrastructure/stock-gate.http-adapter';
 import { DrizzleIdempotencyKeyRepository } from './infrastructure/drizzle-idempotency-key.repository';
 import { ORDER_OVERDUE_COLLECTOR_PROVIDERS } from './infrastructure/order-overdue.collector';
 import { ORDER_REFUNDING_COLLECTOR_PROVIDERS } from './infrastructure/order-refunding.collector';
@@ -64,6 +67,7 @@ import { RequireIdempotencyKeyGuard } from './interface/require-idempotency-key.
   controllers: [OrderController, AdminOrderController],
   providers: [
     CheckoutOrderUseCase,
+    CheckoutStockGate,
     PayOrderUseCase,
     CancelOrderUseCase,
     ForwardPaymentAuthorizationUseCase,
@@ -94,6 +98,11 @@ import { RequireIdempotencyKeyGuard } from './interface/require-idempotency-key.
       provide: ORDER_INVENTORY_PARTICIPANT,
       inject: [ConfigService, CircuitBreakerFactory, ClsService],
       useFactory: createInventoryServiceAdapter,
+    },
+    {
+      provide: STOCK_GATE,
+      inject: [ConfigService, CircuitBreakerFactory, ClsService, PinoLogger],
+      useFactory: createStockGateAdapter,
     },
     {
       provide: ORDER_PAYMENT_PARTICIPANT,

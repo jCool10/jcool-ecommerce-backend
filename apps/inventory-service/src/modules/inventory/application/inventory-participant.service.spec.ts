@@ -14,6 +14,7 @@ import { FAKE_TX, fakeStockRepository } from '../testing/stock-port.doubles';
 import type { IdGeneratorPort } from './ports/id-generator.port';
 import type { StockRepositoryPort, StockTransactionOptions } from './ports/stock-repository.port';
 import { InventoryParticipantService } from './inventory-participant.service';
+import type { StockGateService } from './stock-gate.service';
 
 const NOW = new Date('2026-10-20T10:00:00.000Z');
 const BUDGET_MS = 2_000;
@@ -33,14 +34,16 @@ function build(repo: Partial<StockRepositoryPort> = {}, strategy = 'pessimistic'
   const stockRepo = fakeStockRepository({ transaction: transaction as StockRepositoryPort['transaction'], ...repo });
   const metrics = fakeMetricsPort();
   const warn = vi.fn();
+  const settle = vi.fn<StockGateService['settle']>().mockResolvedValue(undefined);
   const service = new InventoryParticipantService(
     stockRepo,
     { mint },
+    { settle } as unknown as StockGateService,
     metrics,
     fakeConfigService({ 'inventory.lockStrategy': strategy, 'inventory.tryLockTimeoutMs': BUDGET_MS }),
     fakePinoLogger({ warn }),
   );
-  return { service, stockRepo, transaction, mint, metrics, warn };
+  return { service, stockRepo, transaction, mint, metrics, warn, settle };
 }
 
 const header = (status: ReservationOrderStatus) => Promise.resolve({ status, holdUntil: HOLD_UNTIL });
@@ -50,7 +53,7 @@ describe('InventoryParticipantService', () => {
 
   describe('tryReserve', () => {
     it('reserves with the minted ids and the hold deadline once the header is new', async () => {
-      const reservePessimistic = vi.fn().mockResolvedValue(undefined);
+      const reservePessimistic = vi.fn().mockResolvedValue([]);
       const insertHeader = vi.fn().mockResolvedValue(true);
       const { service, metrics } = build({ reservePessimistic, insertHeader });
 
@@ -74,9 +77,9 @@ describe('InventoryParticipantService', () => {
       ['conditional', 'reserveConditional'],
     ] as const)('takes the %s path when configured', async (strategy, method) => {
       const methods = {
-        reservePessimistic: vi.fn().mockResolvedValue(undefined),
-        reserveOptimistic: vi.fn().mockResolvedValue(undefined),
-        reserveConditional: vi.fn().mockResolvedValue(undefined),
+        reservePessimistic: vi.fn().mockResolvedValue([]),
+        reserveOptimistic: vi.fn().mockResolvedValue([]),
+        reserveConditional: vi.fn().mockResolvedValue([]),
       };
       const { service } = build(methods, strategy);
 
@@ -92,7 +95,7 @@ describe('InventoryParticipantService', () => {
       async (outcome) => {
         const reserveConditional = vi.fn<StockRepositoryPort['reserveConditional']>((_tx, _order, _lines, options) => {
           options.onStatement?.(outcome);
-          return Promise.resolve();
+          return Promise.resolve([]);
         });
         const { service, metrics } = build({ reserveConditional }, 'conditional');
 
@@ -103,7 +106,7 @@ describe('InventoryParticipantService', () => {
     );
 
     it.each([
-      ['a reserve that holds', () => Promise.resolve()],
+      ['a reserve that holds', () => Promise.resolve([])],
       ['a shortfall', () => Promise.reject(new InsufficientStockError(LINES[0].variantId, 2, 1))],
     ])('times the reserve and the whole transaction for %s', async (_case, reserveOptimistic) => {
       const { service, metrics } = build({ reserveOptimistic }, 'optimistic');
@@ -274,7 +277,7 @@ describe('InventoryParticipantService', () => {
       ['release', 'HELD', 'releaseReservations', 'RELEASED'],
       ['restock', 'COMMITTED', 'restockReservations', 'RESTOCKED'],
     ] as const)('%s moves the lines and the header off %s', async (op, from, linesMethod, next) => {
-      const moveLines = vi.fn().mockResolvedValue({ applied: true, alreadyResolved: false, count: 2 });
+      const moveLines = vi.fn().mockResolvedValue({ applied: true, alreadyResolved: false, count: 2, levels: [] });
       const setHeaderStatus = vi.fn().mockResolvedValue(undefined);
       const { service, metrics } = build({
         findHeaderForUpdate: () => header(from),
@@ -333,7 +336,9 @@ describe('InventoryParticipantService', () => {
         .fn()
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce({ status: 'HELD', holdUntil: HOLD_UNTIL });
-      const releaseReservations = vi.fn().mockResolvedValue({ applied: true, alreadyResolved: false, count: 1 });
+      const releaseReservations = vi
+        .fn()
+        .mockResolvedValue({ applied: true, alreadyResolved: false, count: 1, levels: [] });
       const setHeaderStatus = vi.fn().mockResolvedValue(undefined);
       const { service } = build({
         findHeaderForUpdate,
@@ -365,6 +370,64 @@ describe('InventoryParticipantService', () => {
 
       await expect(service.release(ORDER)).rejects.toBeInstanceOf(ReservationTimeoutError);
       expect(metrics.recordTccBranch).toHaveBeenCalledWith('inventory', 'release', 'error');
+    });
+  });
+
+  describe('the stock gate', () => {
+    const LEVELS = [{ variantId: LINES[0].variantId, available: 3, version: 8 }];
+    const attempt = { orderId: ORDER, lines: LINES, holdUntil: HOLD_UNTIL };
+
+    it('hears of a Try only after its transaction, with the levels it left', async () => {
+      const calls: string[] = [];
+      const { service, transaction, settle } = build({ reservePessimistic: () => Promise.resolve(LEVELS) });
+      transaction.mockImplementation(async (work) => {
+        const result = await work(FAKE_TX);
+        calls.push('committed');
+        return result;
+      });
+      settle.mockImplementation(() => {
+        calls.push('settled');
+        return Promise.resolve();
+      });
+
+      await service.tryReserve(attempt);
+
+      expect(calls).toEqual(['committed', 'settled']);
+      expect(settle).toHaveBeenCalledExactlyOnceWith(LEVELS, ORDER);
+    });
+
+    it('frees the place of a repeated Try, which moved no stock', async () => {
+      const { service, settle } = build({
+        insertHeader: () => Promise.resolve(false),
+        findHeaderForUpdate: () => header('HELD'),
+      });
+
+      await service.tryReserve(attempt);
+
+      expect(settle).toHaveBeenCalledExactlyOnceWith([], ORDER);
+    });
+
+    // The levels are read inside a transaction that then rolled back.
+    it('hears nothing of a Try that held nothing', async () => {
+      const refused = build({ reservePessimistic: () => Promise.reject(new InsufficientStockError('1', 2, 1)) });
+      const failed = build({ reservePessimistic: () => Promise.reject(new Error('connection terminated')) });
+
+      await refused.service.tryReserve(attempt);
+      await failed.service.tryReserve(attempt).catch(() => undefined);
+
+      expect(refused.settle).not.toHaveBeenCalled();
+      expect(failed.settle).not.toHaveBeenCalled();
+    });
+
+    it('hears the levels a command left', async () => {
+      const { service, settle } = build({
+        findHeaderForUpdate: () => header('HELD'),
+        releaseReservations: () => Promise.resolve({ applied: true, alreadyResolved: false, count: 1, levels: LEVELS }),
+      });
+
+      await service.release(ORDER);
+
+      expect(settle).toHaveBeenCalledExactlyOnceWith(LEVELS);
     });
   });
 

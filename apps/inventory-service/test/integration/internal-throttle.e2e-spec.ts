@@ -2,7 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { ThrottlerStorage } from '@nestjs/throttler';
 import request from 'supertest';
 import { type MockInstance, afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { reservationRoutes, stockRoutes } from '@jcool/internal-contracts';
+import { reservationRoutes, stockGateRoutes, stockRoutes } from '@jcool/internal-contracts';
 import { authHeader } from '../setup/bearer.helper';
 import { E2E_API_CALLER_TOKEN, E2E_CALLER_TOKEN } from '../setup/e2e-env';
 import { createTestAdminPrincipal } from '../setup/fixtures/principal.fixture';
@@ -39,7 +39,18 @@ describe('Throttling on the internal API (integration)', () => {
   it.each([
     { route: reservationRoutes.status, token: E2E_CALLER_TOKEN, body: () => ({ orderIds: [testId()] }) },
     { route: stockRoutes.availability, token: E2E_API_CALLER_TOKEN, body: () => ({ variantIds: [testId()] }) },
-  ])(`never counts, let alone refuses, ${BURST} rapid reads of $route from one address`, async (read) => {
+    {
+      route: stockGateRoutes.admit,
+      token: E2E_CALLER_TOKEN,
+      body: () => ({
+        orderId: testId(),
+        userId: testId(),
+        lines: [{ variantId: testId(), quantity: 1 }],
+        userLimit: 3,
+        holdMs: 15_000,
+      }),
+    },
+  ])(`never counts, let alone refuses, ${BURST} rapid calls of $route from one address`, async (read) => {
     const body = read.body();
 
     const refused: number[] = [];
