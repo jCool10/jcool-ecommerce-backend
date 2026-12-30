@@ -69,7 +69,10 @@ export class OrderController {
   @ApiCreatedResponse({ type: OrderResponseDto })
   @ApiBadRequestResponse({ description: 'Missing/invalid Idempotency-Key, or empty/unpurchasable cart' })
   @ApiConflictResponse({ description: 'Idempotency-Key already in progress, or insufficient stock' })
-  @ApiUnprocessableEntityResponse({ description: 'Idempotency-Key reused with a different request' })
+  @ApiUnprocessableEntityResponse({
+    description:
+      'Idempotency-Key reused with a different request, or a total under the shop minimum (`message: { code: "ORDER_TOTAL_TOO_LOW", minTotalMinor, currency }`)',
+  })
   @ApiCheckoutUnavailableResponse('Stock could not be confirmed in time; retry with the same Idempotency-Key')
   async create(@CurrentUser() user: AuthenticatedUser): Promise<OrderResponseDto> {
     return OrderResponseDto.fromView(await this.checkoutOrder.execute(user.userId));
@@ -95,7 +98,10 @@ export class OrderController {
   // moved here, so the published contract does not change.
   @ApiCreatedResponse({ type: CreatePaymentSessionResponseDto })
   @ApiNotFoundResponse({ description: 'Order not found (or not owned by the caller)' })
-  @ApiConflictResponse({ description: 'Order is not PENDING, or already has an active payment' })
+  @ApiConflictResponse({ description: 'Order is not PENDING, or its payment window is too short for a new session' })
+  @ApiUnprocessableEntityResponse({
+    description: 'The provider will never take this charge (`message: { code: "PAYMENT_REFUSED", reason }`)',
+  })
   async pay(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseSnowflakeIdPipe) id: string,

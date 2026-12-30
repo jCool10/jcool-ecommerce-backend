@@ -2,7 +2,7 @@
   "name": "@jcool/payment-service",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Owns payment headers, attempts and Stripe webhooks; serves /internal/v1/payments and POST /webhooks/payment, and publishes payment.authorized to order-events",
   "engines": {
     "node": ">=22.9"

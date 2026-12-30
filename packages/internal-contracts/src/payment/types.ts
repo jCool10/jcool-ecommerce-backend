@@ -11,7 +11,8 @@ export const PAYMENT_ORDER_STATUSES = [
 ] as const;
 export type PaymentOrderStatus = (typeof PAYMENT_ORDER_STATUSES)[number];
 
-export const SESSION_OUTCOMES = ['OPENED', 'CLOSED'] as const;
+/** `REFUSED`: Stripe will never take this charge, so asking again is pointless. */
+export const SESSION_OUTCOMES = ['OPENED', 'CLOSED', 'REFUSED'] as const;
 export type SessionOutcome = (typeof SESSION_OUTCOMES)[number];
 
 export const CAPTURE_OUTCOMES = ['CAPTURED', 'IDEMPOTENT', 'NOT_CAPTURABLE', 'CONFLICT'] as const;
@@ -39,7 +40,7 @@ export interface OpenSessionBody {
   /** The order total, locked in by the first open; a later open with another charge is CLOSED. */
   amountMinor: number;
   currency: string;
-  /** ISO-8601. Too close to now and the answer is CLOSED, not a 400. */
+  /** ISO-8601. Too close to now and no new session opens: CLOSED, not a 400. One still open is handed back. */
   expiresAt: string;
 }
 
@@ -52,7 +53,9 @@ export type OpenSessionResponse =
       redirectUrl?: string;
       clientSecret?: string;
     }
-  | { outcome: 'CLOSED' };
+  | { outcome: 'CLOSED' }
+  /** `reason` is Stripe's error code. */
+  | { outcome: 'REFUSED'; reason: string };
 
 export interface CaptureResponse {
   outcome: CaptureOutcome;
@@ -73,6 +76,27 @@ export interface RefundResponse {
   /** Stripe's failure reason or error code, on `REFUND_FAILED`. */
   reason?: string;
 }
+
+/**
+ * `DISPUTED`: the bank may still return the money. `NOT_OWED`: no failed refund, or the buyer has the
+ * whole charge back already.
+ */
+export const SETTLE_REFUND_OUTCOMES = ['SETTLED', 'IDEMPOTENT', 'NOT_OWED', 'DISPUTED', 'UNDERPAID'] as const;
+export type SettleRefundOutcome = (typeof SETTLE_REFUND_OUTCOMES)[number];
+
+export const MAX_SETTLEMENT_NOTE = 500;
+
+/** Recorded once: a repeat keeps the first admin, amount and note. */
+export interface SettleRefundBody {
+  settledBy: string;
+  /** What the buyer was paid outside Stripe; less than what is owed is refused. */
+  amountMinor: number;
+  /** 1 to `MAX_SETTLEMENT_NOTE` characters. May name the buyer, so no service logs it. */
+  note: string;
+}
+
+export type SettleRefundResponse =
+  { outcome: Exclude<SettleRefundOutcome, 'UNDERPAID'> } | { outcome: 'UNDERPAID'; owedMinor: number };
 
 export interface PaymentStatusBody {
   orderIds: string[];

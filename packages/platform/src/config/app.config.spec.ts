@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { AppEnv } from './app.config';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AppEnv, appConfig } from './app.config';
 import { EmptyEnv, validateEnv } from './validate-env';
 
 const Env = AppEnv(EmptyEnv);
@@ -18,5 +18,20 @@ describe('AppEnv', () => {
 
   it('accepts COOKIE_SECURE unset', () => {
     expect(validate({}).COOKIE_SECURE).toBeUndefined();
+  });
+});
+
+describe('appConfig', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  // Mailed links open an /auth page, which only the gateway routes to the user-service.
+  it('points mailed links at the gateway unless APP_PUBLIC_URL says otherwise', () => {
+    vi.stubEnv('APP_PUBLIC_URL', undefined);
+    expect(appConfig().app.publicUrl).toBe('http://localhost:8080');
+
+    vi.stubEnv('APP_PUBLIC_URL', 'https://shop.test');
+    expect(appConfig().app.publicUrl).toBe('https://shop.test');
   });
 });

@@ -36,6 +36,7 @@ function setup(lock: ReconcileSweepLockPort = freeLock) {
     store.txRunner,
     store.headerRepo,
     store.paymentRepo,
+    store.refundRepo,
     gateway,
     metrics,
     logger,

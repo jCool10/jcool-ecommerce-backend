@@ -246,6 +246,32 @@ describe('admin refunds across every service, under real faults', () => {
     await expectCheckoutInvariants(stack, [{ orderId: order.orderId, status: 'PAID', refundRuns: 1 }]);
   });
 
+  it('records the rest of a partly refunded charge as paid by hand once, moving no money and no stock', async () => {
+    const order = await paidForRefund();
+    const partial = Math.floor(order.amount / 2);
+    const owed = order.amount - partial;
+    await stack.stripe.refundOutOfBand(order.intentId, { amount: partial });
+    expect((await stack.refund(order.admin, order.orderId)).status).toBe(409);
+
+    const short = await stack.settleRefund(order.admin, order.orderId, owed - 1);
+    expect(short.status).toBe(409);
+    expect(short.body.message).toEqual({ code: 'SETTLEMENT_TOO_LOW', owedMinor: owed });
+    const settled = await Promise.all(
+      Array.from({ length: 5 }, () => stack.settleRefund(order.admin, order.orderId, owed)),
+    );
+
+    for (const res of settled) expect(expectStatus(res, 200).body.status).toBe('PAID');
+    expect(await stack.paymentRefund(order.orderId)).toMatchObject({
+      status: 'FAILED',
+      owed_minor: owed,
+      settled_by: order.admin.userId,
+      settled_minor: owed,
+    });
+    expect(await refundStats(order.intentId)).toMatchObject({ refundRequests: 1, refundedAmount: partial });
+    expect(await stack.inventoryHeader(order.orderId)).toBe('COMMITTED');
+    await expectCheckoutInvariants(stack, [{ orderId: order.orderId, status: 'PAID', refundRuns: 1 }]);
+  });
+
   // --- outages ---------------------------------------------------------------------------------
 
   it('finishes a refund whose admin call met Temporal going down, once Temporal is back', async () => {

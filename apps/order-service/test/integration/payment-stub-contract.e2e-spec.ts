@@ -23,6 +23,7 @@ describe('Payment-service stub against the shared contract', () => {
       authorize: async (orderId) => {
         await stub.authorize(orderId);
       },
+      stripeRefusesSession: (orderId) => Promise.resolve(stub.stripeRefusesSession(orderId)),
       // Per route on the stub, which is enough: a case drives one order at a time.
       stripeFailsCapture: () => {
         stub.providerDown('capture');
@@ -31,6 +32,8 @@ describe('Payment-service stub against the shared contract', () => {
       stripeRefundPending: (orderId) => Promise.resolve(stub.stripeRefundPending(orderId)),
       stripeFailsRefund: (orderId) => Promise.resolve(stub.stripeFailsRefund(orderId)),
       refundOutOfBand: (orderId) => Promise.resolve(stub.refundOutOfBand(orderId)),
+      bankDisputes: (orderId) => Promise.resolve(stub.bankDisputes(orderId)),
+      bankReturnsCharge: (orderId) => Promise.resolve(stub.bankReturnsCharge(orderId)),
     });
   });
   beforeEach(() => stub.reset());

@@ -129,30 +129,62 @@ groups:
           description: 'An authorization reached the saga after the order was already given up on, and a lateAuthorization run compensated it. One is handled; a steady stream means authorizations arrive later than the payment deadline allows. RUNBOOK → The checkout saga → CheckoutLateAuthorization.'
 
       # A refund held at Stripe for longer, as a real card refund can be, keeps this firing until it
-      # settles; an hour is past both a test-mode refund and the workflow's longest poll gap.
+      # settles; an hour is past both a test-mode refund and the workflow's longest poll gap. The refund
+      # of an order that had already closed has no run and never reads REFUNDING, hence the second arm.
       - alert: OrderRefundStuck
-        expr: max(order_refunding_oldest_seconds) > 3600
+        expr: max(order_refunding_oldest_seconds) > 3600 or max(payment_refund_pending_oldest_seconds) > 3600
         for: 5m
         labels:
           severity: ticket
         annotations:
           summary: 'A refund has been running for over an hour'
-          description: 'The oldest order still REFUNDING began its refund {{ $value | humanizeDuration }} ago. A test-mode refund settles at once, so the run is retrying a participant that keeps failing, conflicting, or gone; a refund Stripe holds as pending for longer, as a real card refund can, keeps this firing until Stripe settles it. The buyer sees REFUNDING meanwhile. RUNBOOK → Refunds → OrderRefundStuck.'
+          description: 'The oldest refund still open was asked for {{ $value | humanizeDuration }} ago. A test-mode refund settles at once, so either its run is retrying a participant that keeps failing, conflicting, or gone, or the order had already closed, so no run retries it and an admin has to ask again. A refund Stripe holds as pending for longer, as a real card refund can, keeps this firing until Stripe settles it. RUNBOOK → Refunds → OrderRefundStuck.'
 
-      # Same shape as CheckoutCompensationConflict, over 30m. Only refunds Stripe failed: an owed
-      # refund from a webhook that skipped the saga is counted without an alert, as before refunds.
+      # Read from the refunds, so it lasts exactly as long as the debt does. The counter behind it,
+      # payment_refund_owed_total, only says that a refund failed, not that nobody has paid it since.
       - alert: PaymentRefundFailed
-        expr: |
-          (
-            sum(payment_refund_owed_total{source="refund_failed"} unless payment_refund_owed_total{source="refund_failed"} offset 30m)
-            or
-            sum(increase(payment_refund_owed_total{source="refund_failed"}[30m]))
-          ) > 0
+        expr: max(payment_refund_owed_oldest_seconds) > 0
         labels:
           severity: ticket
         annotations:
           summary: 'Stripe failed a refund, and the money is owed to the buyer'
-          description: 'Stripe refused or failed a refund in the last 30 minutes, either when the shop asked for it or after it had succeeded. The order is PAID again, or still REFUNDED when the failure came late, and the buyer has not been paid back. Each order is in the payment-service logs at level error. RUNBOOK → Refunds → PaymentRefundFailed.'
+          description: 'The oldest refund Stripe refused or failed was asked for {{ $value | humanizeDuration }} ago and the buyer has not been paid back. This fires until the money went back through Stripe or an admin recorded paying it by hand; a charge under a dispute the shop or the bank has yet to answer is left out meanwhile. RUNBOOK → Refunds → PaymentRefundFailed.'
+
+      - alert: PaymentDisputeOpened
+        expr: max(payment_disputes_awaiting_response) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: 'A buyer disputed a charge, and Stripe waits for an answer'
+          description: '{{ $value }} dispute(s) are waiting for the shop to answer in the Stripe dashboard. Each has a deadline, and one left unanswered is lost. Do not pay the buyer by hand meanwhile: the bank may return the same money. RUNBOOK → Refunds → PaymentDisputeOpened.'
+
+      # Same shape as CheckoutCompensationConflict, over 30m.
+      - alert: PaymentAuthorizationMismatch
+        expr: |
+          (
+            sum(tcc_branch_total{op="record_authorization",outcome="amount_mismatch"} unless tcc_branch_total{op="record_authorization",outcome="amount_mismatch"} offset 30m)
+            or
+            sum(increase(tcc_branch_total{op="record_authorization",outcome="amount_mismatch"}[30m]))
+          ) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: 'Stripe authorized an amount the order did not ask for'
+          description: 'An authorization in the last 30 minutes had another amount or currency than its payment, so it was not recorded: the order cannot be paid, and the money is held on the card. Each one is in the payment-service logs at level error. RUNBOOK → The checkout saga → PaymentAuthorizationMismatch.'
+
+      # Not a counter of runs: a run that finds nothing to settle is a success too, and one that fails
+      # on every payment is not. Absent until the first success, hence the second arm.
+      - alert: PaymentReconcileStale
+        expr: |
+          time() - max(payment_reconcile_last_success_timestamp_seconds) > 300
+          or
+          (absent(payment_reconcile_last_success_timestamp_seconds) and on() (count(up{job="jcool-payment"} == 1) > 0))
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'Payments are not being reconciled with Stripe'
+          description: 'No payment-service replica has finished a reconcile run for over 5 minutes, though one runs every minute by default. Webhooks still settle payments, but one Stripe failed to deliver now goes unnoticed until its order expires. RUNBOOK → The checkout saga → PaymentReconcileStale.'
 
       - alert: PaymentRefundUntracked
         expr: |
@@ -179,12 +211,12 @@ groups:
           summary: 'Checkout saga, refund or overdue-order metrics are missing from the order-service'
           description: 'The order-service is being scraped but reports no checkout_saga_engine_up, no order_refunding_oldest_seconds or no order_overdue_oldest_seconds, so the saga alerts, OrderRefundStuck or OrderStuckPastDeadline are blind: a collector is not registered in the app that owns the metrics registry, or it has not read its database once since boot. RUNBOOK → The checkout saga → Saga metrics absent.'
 
-      # Joined to the payment-service's `up`, which owns the gauge; PaymentScrapeDown covers it down.
+      # Joined to the payment-service's `up`, which owns the gauges; PaymentScrapeDown covers it down.
       - alert: PaymentMetricsAbsent
-        expr: absent(payment_authorized_uncaptured_oldest_seconds) and on() (count(up{job="jcool-payment"} == 1) > 0)
+        expr: (absent(payment_authorized_uncaptured_oldest_seconds) or absent(payment_refund_owed_oldest_seconds) or absent(payment_refund_pending_oldest_seconds) or absent(payment_disputes_awaiting_response)) and on() (count(up{job="jcool-payment"} == 1) > 0)
         for: 10m
         labels:
           severity: ticket
         annotations:
-          summary: 'Payment authorization metrics are missing from the payment-service'
-          description: 'The payment-service is being scraped but reports no payment_authorized_uncaptured_oldest_seconds, so PaymentAuthorizationUncaptured cannot fire: the payment collector is not registered in the app that owns the metrics registry, or it has not read its database once since boot. RUNBOOK → The checkout saga → Saga metrics absent.'
+          summary: 'Authorization, refund or dispute metrics are missing from the payment-service'
+          description: 'The payment-service is being scraped but reports no payment_authorized_uncaptured_oldest_seconds, no payment_refund_owed_oldest_seconds, no payment_refund_pending_oldest_seconds or no payment_disputes_awaiting_response, so PaymentAuthorizationUncaptured, PaymentRefundFailed, OrderRefundStuck or PaymentDisputeOpened is blind: a collector is not registered in the app that owns the metrics registry, or it has not read its database once since boot. RUNBOOK → The checkout saga → Saga metrics absent.'

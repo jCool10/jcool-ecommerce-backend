@@ -8,7 +8,7 @@ Node ≥ 22.9, pnpm (any recent install switches itself to the version pinned in
 
 ## Setup notes
 
-- The env templates boot as-is against the Compose stack, once the user-service's `.env` has a signing key (`JWT_ES256_PRIVATE_KEYS`; the openssl one-liner is in its template). The api runs from `apps/api`, so `pnpm dev:link-env` links the root `.env` there.
+- The env templates boot as-is against the Compose stack, once the user-service's `.env` has a signing key (`JWT_ES256_PRIVATE_KEYS`; the Quick start appends one). Links in local mail open through the gateway on 8080, unless `APP_PUBLIC_URL` says otherwise. The api runs from `apps/api`, so `pnpm dev:link-env` links the root `.env` there.
 - The ports in the Compose commands are the host-mapped ones. The gateway fronts the host: its load balancer on 127.0.0.1:4000, where the apps mint ids, dials the id-service on 3003, and 8080 reaches the api and the four other services as in production.
 - Every service but the api migrates from its own build, so `pnpm build` comes before the migrations. A fresh etcd has no floors, and the id-service claims no node until `lease:lift-floors` has written them.
 - The inventory-service's stock seed walks the public catalog through the gateway (`CATALOG_PUBLIC_URL`), so it cannot run before `pnpm dev` serves the api.

@@ -49,7 +49,7 @@ packages/
 │                            #   one subpath export each
 └── testing/                 # @jcool/testing — test doubles, source-only, dev dependency only
 infra/                       # Prometheus rules + promtool tests, Grafana dashboard, OTel Collector; Railway images for Prometheus, Loki, Grafana, Elasticsearch, etcd, Temporal
-scripts/                     # repo tooling: CI's Railway flip-variable check, rollout wait, OpenAPI and doc diagram tooling
+scripts/                     # repo tooling: CI's Railway flip-variable check, rollout wait, e2e suite discovery, coverage merge and diff
 docs/                        # standards, architecture decisions, deployment
 .railway/railway.ts          # Railway deploy config (infrastructure as code)
 turbo.json  pnpm-workspace.yaml  Dockerfile  docker-compose.yml  .github/workflows/  RUNBOOK.md
@@ -161,13 +161,13 @@ Discover the current suite rather than trusting a count: `find apps -name '*.e2e
 
 | Where | What lives there |
 | --- | --- |
-| [`scripts/`](../scripts) | Repo tooling: the CI check on hand-flipped Railway variables, CD's rollout wait, perf-run capture, and the OpenAPI and doc tooling under `scripts/openapi` and `scripts/tooling` |
+| [`scripts/`](../scripts) | Repo tooling: the CI check on hand-flipped Railway variables, CD's rollout wait, the discovery of e2e suites, merged coverage and its diff, and a check of the internal routes' tokens |
 | [`apps/api/scripts/`](../apps/api/scripts) | The perf seed behind the load tests (`db:seed:perf`) and a trace-propagation harness |
 | [`apps/user-service/scripts/`](../apps/user-service/scripts) | Perf-user and bulk user seeds, the epoch prewarm, DB metrics capture; they mint on the node reserved for scripts, under one lock |
 
 ## Docs diagrams
 
-[`docs/diagrams/`](./diagrams) holds the SVG pairs (light and dark) that `system-architecture.md`, `engineering-highlights.md` and the order-service's README embed. The topology (in the README) and the checkout sequence (in `engineering-highlights.md`) are Mermaid blocks instead, so they change with the text. The compiler named in [`docs/README.md`](./README.md) is not in the repository: a remaining SVG changes by editing the file, and one that no document embeds any more can be deleted.
+[`docs/diagrams/`](./diagrams) holds the SVG pairs (light and dark) that `system-architecture.md`, `engineering-highlights.md` and the order-service's README embed. The topology (in the README) and the checkout sequence (in `engineering-highlights.md`) are Mermaid blocks instead, so they change with the text. An SVG changes by editing the file, and one that no document embeds any more can be deleted.
 
 ## CI/CD and deploy config
 

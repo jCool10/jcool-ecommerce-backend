@@ -78,8 +78,13 @@ describe('BusinessMetrics', () => {
     metrics.recordCaptureConflict();
     metrics.recordRefundOwed('refund_failed');
     metrics.recordRefundUntracked();
+    const beforeSweep = await registry.metrics();
+    metrics.recordReconcileSuccess();
 
     const exposition = await registry.metrics();
+    // A 0 here would read as a sweep that last succeeded in 1970.
+    expect(beforeSweep).not.toMatch(/^payment_reconcile_last_success_timestamp_seconds /m);
+    expect(exposition).toMatch(/^payment_reconcile_last_success_timestamp_seconds \d{10}/m);
     const expected = [
       'orders_created_total{status="PENDING"} 1',
       'order_value_minor_sum 125000',

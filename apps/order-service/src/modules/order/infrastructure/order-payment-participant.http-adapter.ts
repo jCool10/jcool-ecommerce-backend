@@ -9,7 +9,9 @@ import {
   paymentStatusesOf,
   refundOutcomeOf,
   sessionOutcomeOf,
+  settleRefundOutcomeOf,
   type RefundBody,
+  type SettleRefundBody,
 } from '@jcool/internal-contracts';
 import { correlationHeaders } from '@jcool/platform/observability';
 import type { CircuitBreakerFactory, OutboundCall } from '@jcool/platform/resilience';
@@ -22,6 +24,8 @@ import {
   type PaymentRefundResult,
   type PaymentSessionInput,
   type PaymentSessionResult,
+  type RefundSettlementInput,
+  type RefundSettlementResult,
 } from '../application/ports/order-payment-participant.port';
 
 export const PAYMENT_SERVICE_BREAKER = 'payment-service';
@@ -100,6 +104,15 @@ export class OrderPaymentParticipantHttpAdapter implements OrderPaymentParticipa
   refund(orderId: string, requestedBy: string, { signal }: CallOptions = {}): Promise<PaymentRefundResult> {
     const body: RefundBody = { requestedBy };
     return this.post(paymentRoutes.refund(orderId), body, signal, refundOutcomeOf);
+  }
+
+  settleRefund(
+    orderId: string,
+    { settledBy, amountMinor, note }: RefundSettlementInput,
+    { signal }: CallOptions = {},
+  ): Promise<RefundSettlementResult> {
+    const body: SettleRefundBody = { settledBy, amountMinor, note };
+    return this.post(paymentRoutes.settleRefund(orderId), body, signal, settleRefundOutcomeOf);
   }
 
   statusOf(orderIds: string[], { signal }: CallOptions = {}): Promise<Map<string, OrderPaymentStatus>> {

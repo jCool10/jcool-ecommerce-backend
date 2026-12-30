@@ -3,7 +3,7 @@ import { parseIntOr } from '@jcool/platform/config';
 // Keyed by env var so env validation resolves an unset var to the same value this config loads.
 export const CHECKOUT_SAGA_DEFAULTS = {
   CHECKOUT_PAYMENT_DEADLINE_SEC: 3600,
-  CHECKOUT_PAY_CUTOFF_SEC: 1980,
+  CHECKOUT_MIN_TOTAL_MINOR: 20_000,
   CHECKOUT_HOLD_SAFETY_SEC: 3600,
   CHECKOUT_TRY_TIMEOUT_MS: 3000,
   CHECKOUT_RESERVE_WAIT_MS: 6000,
@@ -39,9 +39,11 @@ const int = (key: keyof typeof CHECKOUT_SAGA_DEFAULTS): number =>
 
 export const checkoutSagaConfig = () => ({
   checkoutSaga: {
-    // From placedAt. A payment session opens only while at least payCutoffSec of it remains.
+    // From placedAt.
     paymentDeadlineSec: int('CHECKOUT_PAYMENT_DEADLINE_SEC'),
-    payCutoffSec: int('CHECKOUT_PAY_CUTOFF_SEC'),
+    // Stripe publishes no VND minimum: it asks for the equivalent of the settlement currency's, 0.50 USD
+    // for one. This sits above that with room for the exchange rate to move.
+    minTotalMinor: int('CHECKOUT_MIN_TOTAL_MINOR'),
     // hold_until = deadline + this, so the lapsed-hold sweep never races a saga still waiting.
     holdSafetySec: int('CHECKOUT_HOLD_SAFETY_SEC'),
     tryTimeoutMs: int('CHECKOUT_TRY_TIMEOUT_MS'),

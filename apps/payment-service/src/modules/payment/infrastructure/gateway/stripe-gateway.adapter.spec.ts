@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import Stripe from 'stripe';
 import { StripeGatewayAdapter, type StripeGatewayOptions } from './stripe-gateway.adapter';
-import { PaymentGatewayError } from '../../application/ports/payment-gateway.port';
+import { PaymentGatewayError, SessionRefusedError } from '../../application/ports/payment-gateway.port';
 
 const SECRET = 'whsec_test_secret_value_0000';
 const CAPTURE_TIMEOUT_MS = 10_000;
@@ -149,6 +149,43 @@ describe('StripeGatewayAdapter', () => {
       await expect(
         liveAdapter(create).createSession({ orderId: 'o', amountMinor: 1, currency: 'USD' }),
       ).rejects.toBeInstanceOf(PaymentGatewayError);
+    });
+
+    it.each([
+      ['amount_too_small', undefined],
+      ['amount_too_large', undefined],
+      ['invalid_charge_amount', undefined],
+      ['parameter_invalid_integer', 'line_items[0][price_data][unit_amount]'],
+    ])('reports a charge Stripe will never take as refused: %s', async (code, param) => {
+      const refusal = Stripe.errors.StripeError.generate({
+        statusCode: 400,
+        type: 'invalid_request_error',
+        code,
+        param,
+        message: 'stripe says no',
+      });
+
+      const error: unknown = await liveAdapter(vi.fn().mockRejectedValue(refusal))
+        .createSession({ orderId: 'o', amountMinor: 1, currency: 'VND' })
+        .catch((thrown: unknown) => thrown);
+
+      expect(error).toBeInstanceOf(SessionRefusedError);
+      expect(error).toMatchObject({ reason: code, cause: refusal });
+    });
+
+    // The shop's own misconfiguration must keep reading as an outage, or it would be blamed on the order.
+    it.each([
+      ['a bad success_url', stripeError(400, 'invalid_request_error', 'url_invalid')],
+      ['a bad key', stripeError(401, 'authentication_error')],
+      ['a rate limit', stripeError(429)],
+      ['a 5xx', stripeError(500, 'api_error')],
+    ])('does not blame the charge for %s', async (_case, failure) => {
+      const error: unknown = await liveAdapter(vi.fn().mockRejectedValue(failure))
+        .createSession({ orderId: 'o', amountMinor: 1, currency: 'VND' })
+        .catch((thrown: unknown) => thrown);
+
+      expect(error).toBeInstanceOf(PaymentGatewayError);
+      expect(error).not.toBeInstanceOf(SessionRefusedError);
     });
 
     it('fail-fasts at construction when a live client is set but success_url is blank', () => {

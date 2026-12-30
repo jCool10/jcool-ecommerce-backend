@@ -3,6 +3,7 @@ import Stripe from 'stripe';
 import { v7 as uuidv7 } from 'uuid';
 import {
   PaymentGatewayError,
+  SessionRefusedError,
   type CaptureIntentResult,
   type CreateSessionInput,
   type ExpireSessionOutcome,
@@ -19,10 +20,17 @@ import {
   type VoidIntentOutcome,
 } from '../../application/ports/payment-gateway.port';
 import { verifyAndParseStripeEvent } from './hmac-signature';
-import { isSessionNotOpen, isStripeServerError, isUnexpectedIntentState } from './stripe-fault-classification';
+import {
+  chargeRefusalOf,
+  isSessionNotOpen,
+  isStripeServerError,
+  isUnexpectedIntentState,
+} from './stripe-fault-classification';
+import type { ReportedCharge, ReportedDispute } from '../../domain/charge-standing';
+import { StripeChargeReads } from './stripe-charge-reads';
 import { StripeRefundCalls } from './stripe-refund-calls';
 
-type StripeClient = Pick<Stripe, 'checkout' | 'paymentIntents' | 'refunds'>;
+type StripeClient = Pick<Stripe, 'checkout' | 'paymentIntents' | 'refunds' | 'disputes'>;
 
 export interface StripeGatewayOptions {
   webhookSecret?: string;
@@ -140,7 +148,11 @@ export class StripeGatewayAdapter implements PaymentGatewayPort {
       );
       return { providerSessionId: session.id, redirectUrl: session.url ?? undefined };
     } catch (error) {
-      throw new PaymentGatewayError(`Stripe checkout session create failed (${describe(error)})`, error);
+      const message = `Stripe checkout session create failed (${describe(error)})`;
+      const refusal = chargeRefusalOf(error);
+      throw refusal === null
+        ? new PaymentGatewayError(message, error)
+        : new SessionRefusedError(message, error, refusal);
     }
   }
 
@@ -305,6 +317,19 @@ export class StripeGatewayAdapter implements PaymentGatewayPort {
 
   async retrieveRefund(refundId: string): Promise<ProviderRefund> {
     return new StripeRefundCalls(this.requireLive('read a refund of').refunds, this.bounded).retrieve(refundId);
+  }
+
+  async retrieveDispute(disputeId: string): Promise<ReportedDispute> {
+    return this.chargeReads().dispute(disputeId);
+  }
+
+  async readCharge(intentId: string): Promise<ReportedCharge> {
+    return this.chargeReads().charge(intentId);
+  }
+
+  private chargeReads(): StripeChargeReads {
+    const { refunds, disputes } = this.requireLive('read the disputes of');
+    return new StripeChargeReads(refunds, disputes, this.bounded);
   }
 
   private requireLive(op: string): StripeClient {

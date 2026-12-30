@@ -62,6 +62,7 @@ export const STOCK_GATE_VERDICTS_TOTAL = 'stock_gate_verdicts_total';
 export const STOCK_GATE_WRITE_FAILURES_TOTAL = 'stock_gate_write_failures_total';
 export const PAYMENT_CAPTURE_CONFLICT_TOTAL = 'payment_capture_conflict_total';
 export const PAYMENT_REFUND_UNTRACKED_TOTAL = 'payment_refund_untracked_total';
+export const PAYMENT_RECONCILE_LAST_SUCCESS_TIMESTAMP_SECONDS = 'payment_reconcile_last_success_timestamp_seconds';
 
 // Latency buckets (seconds). Tuned to a k6 baseline (2026-08-15, ~21 req/s): global p99 ≈ 22ms;
 // the argon2 auth routes are the tail (register ≈ 98ms, from a small sample). Dense resolution
@@ -274,6 +275,10 @@ export const BUSINESS_METRIC_PROVIDERS: Provider[] = [
   makeCounterProvider({
     name: PAYMENT_REFUND_UNTRACKED_TOTAL,
     help: 'Refunds the shop did not issue (the Stripe dashboard, another API key) that landed on a captured order. The order still reads paid and its stock stays sold until an admin refunds it, which adopts the refund instead of sending a second one.',
+  }),
+  makeGaugeProvider({
+    name: PAYMENT_RECONCILE_LAST_SUCCESS_TIMESTAMP_SECONDS,
+    help: 'When this replica last finished a payment reconcile sweep that got answers from the provider, or found nothing to ask, in unix seconds. One replica sweeps at a time, so read the max across them. No series before the first such sweep.',
   }),
   makeHistogramProvider({
     name: CACHE_REBUILD_DURATION_SECONDS,

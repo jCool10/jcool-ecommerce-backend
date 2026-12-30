@@ -11,7 +11,6 @@ export const ORDER_PAID_CONSUMER_ATTEMPTS = 30;
 /** The timings the scenarios measure against. */
 export const SAGA_TIMINGS = {
   paymentDeadlineSec: 45,
-  payCutoffSec: 30,
   authGraceSec: 5,
   inventoryCommandTimeoutMs: 3000,
   paymentCommandTimeoutMs: 5000,
@@ -156,7 +155,6 @@ export function serviceEnv(s: StackSecrets) {
       TEMPORAL_TASK_QUEUE: 'checkout-saga',
       THROTTLE_ENABLED: 'false',
       CHECKOUT_PAYMENT_DEADLINE_SEC: String(SAGA_TIMINGS.paymentDeadlineSec),
-      CHECKOUT_PAY_CUTOFF_SEC: String(SAGA_TIMINGS.payCutoffSec),
       CHECKOUT_HOLD_SAFETY_SEC: '30',
       SAGA_AUTH_GRACE_SEC: String(SAGA_TIMINGS.authGraceSec),
       CHECKOUT_TRY_TIMEOUT_MS: '1000',

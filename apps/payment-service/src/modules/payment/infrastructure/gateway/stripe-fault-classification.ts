@@ -40,6 +40,18 @@ export function isUnexpectedIntentState(error: unknown): boolean {
   return hasStripeCode(error, 'payment_intent_unexpected_state');
 }
 
+const CHARGE_REFUSALS = ['amount_too_small', 'amount_too_large', 'invalid_charge_amount'];
+
+/**
+ * The code of a refusal of the charge itself, which no retry changes; null for anything else. Every
+ * other 4xx is the shop's own mistake (a key, a URL) and must keep reading as an outage.
+ */
+export function chargeRefusalOf(error: unknown): string | null {
+  if (!(error instanceof Stripe.errors.StripeInvalidRequestError)) return null;
+  if (error.code !== undefined && CHARGE_REFUSALS.includes(error.code)) return error.code;
+  return error.param?.endsWith('[unit_amount]') ? (error.code ?? 'amount_rejected') : null;
+}
+
 /** Another request under the same key, or on the same charge, is still running: it may yet land. */
 export function isStripeRequestInFlight(error: unknown): boolean {
   return hasStripeCode(error, 'idempotency_key_in_use', 'lock_timeout');

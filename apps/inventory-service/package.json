@@ -2,7 +2,7 @@
   "name": "@jcool/inventory-service",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Owns stock levels and the checkout's TCC holds; serves /internal/v1/reservations and /admin/inventory",
   "engines": {
     "node": ">=22.9"

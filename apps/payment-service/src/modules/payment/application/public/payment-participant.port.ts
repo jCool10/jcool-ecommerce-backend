@@ -11,13 +11,15 @@ export interface OpenSessionInput {
   /** The order total. Locked in by the first open; any later open with a different charge is CLOSED. */
   amountMinor: number;
   currency: string;
-  /** The session dies at this instant; too close to now and nothing is opened. */
+  /** The session dies at this instant; too close to now and no new one is opened. */
   expiresAt: Date;
 }
 
 export type OpenSessionResult =
   | { outcome: 'OPENED'; paymentId: string; redirectUrl?: string; clientSecret?: string; providerSessionId: string }
-  | { outcome: 'CLOSED' };
+  | { outcome: 'CLOSED' }
+  /** Stripe will never take this charge; `reason` is its error code. */
+  | { outcome: 'REFUSED'; reason: string };
 
 export type CaptureOutcome = 'CAPTURED' | 'IDEMPOTENT' | 'NOT_CAPTURABLE' | 'CONFLICT';
 
@@ -30,6 +32,22 @@ export interface RefundResult {
   /** Stripe's failure reason or refusal code, on REFUND_FAILED. */
   reason?: string;
 }
+
+export interface SettleRefundInput {
+  orderId: string;
+  /** The admin who paid the buyer. Recorded, like the note and the amount, by the first call only. */
+  settledBy: string;
+  amountMinor: number;
+  note: string;
+}
+
+export type SettleRefundResult =
+  | { outcome: 'SETTLED' | 'IDEMPOTENT' }
+  /** No failed refund, or the buyer has the whole charge back through Stripe or the bank. */
+  | { outcome: 'NOT_OWED' }
+  /** The bank may still return the money, so paying it by hand could return it twice. */
+  | { outcome: 'DISPUTED' }
+  | { outcome: 'UNDERPAID'; owedMinor: number };
 
 export interface PaymentParticipantStatus {
   header: PaymentOrderStatus | null;
@@ -61,6 +79,9 @@ export interface PaymentParticipant {
    * refund; asking again later reads it back. `requestedBy` is recorded by the first call only.
    */
   refund(input: { orderId: string; requestedBy: string }): Promise<RefundResult>;
+
+  /** Records that a refund Stripe failed was paid back by hand. Moves no money, changes no header. */
+  settleRefund(input: SettleRefundInput): Promise<SettleRefundResult>;
 
   /** One lock-free query for the whole batch; every id asked for gets a key. Callers send at most 200. */
   statusOf(orderIds: string[]): Promise<Map<string, PaymentParticipantStatus>>;

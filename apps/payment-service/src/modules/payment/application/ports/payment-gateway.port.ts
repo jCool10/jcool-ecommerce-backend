@@ -1,3 +1,4 @@
+import type { ReportedCharge, ReportedDispute } from '../../domain/charge-standing';
 import type { ReportedRefund } from '../../domain/refund-settlement';
 
 // FakeSignerGatewayAdapter implements this alongside StripeGatewayAdapter, which is how e2e exercises
@@ -102,6 +103,7 @@ export interface RetrievedSession {
 export interface PaymentGatewayPort {
   // Recorded on Payment.provider from the adapter, not config, so the two can never drift.
   readonly provider: string;
+  /** Throws SessionRefusedError for a charge the gateway will never take. */
   createSession(input: CreateSessionInput): Promise<GatewaySession>;
   // `rawBody` is the exact bytes the gateway signed — verifying a re-serialized body would fail.
   verifyAndParseEvent(rawBody: Buffer, headers: Record<string, string>): VerifiedEvent;
@@ -136,6 +138,9 @@ export interface PaymentGatewayPort {
    */
   refundIntent(input: RefundIntentInput, idempotencyKey: string): Promise<ProviderRefund>;
   retrieveRefund(refundId: string): Promise<ProviderRefund>;
+  retrieveDispute(disputeId: string): Promise<ReportedDispute>;
+  /** Every refund and dispute of the intent as the gateway holds them now, whoever made them. */
+  readCharge(intentId: string): Promise<ReportedCharge>;
 }
 
 // An upstream provider fault (→ 502), kept distinct from the domain 4xx a bad request raises.
@@ -154,5 +159,18 @@ export class PaymentGatewayError extends Error {
     super(message);
     this.name = 'PaymentGatewayError';
     this.retryWithFreshKey = options.retryWithFreshKey ?? false;
+  }
+}
+
+/** The gateway will never open a session for this charge, so the same call must not be retried. */
+export class SessionRefusedError extends PaymentGatewayError {
+  constructor(
+    message: string,
+    cause: unknown,
+    /** The gateway's error code, never its wording. */
+    readonly reason: string,
+  ) {
+    super(message, cause);
+    this.name = 'SessionRefusedError';
   }
 }

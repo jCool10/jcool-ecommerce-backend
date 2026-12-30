@@ -116,7 +116,8 @@ export type TccOp =
   | 'capture'
   | 'cancel'
   | 'record_authorization'
-  | 'refund';
+  | 'refund'
+  | 'settle_refund';
 
 /** The command's own outcome, lower-cased; `error` is a command that threw instead of answering. */
 export type TccBranchOutcome =
@@ -128,6 +129,7 @@ export type TccBranchOutcome =
   | 'conflict'
   | 'opened'
   | 'closed'
+  | 'refused'
   | 'captured'
   | 'not_capturable'
   | 'cancelled'
@@ -142,6 +144,10 @@ export type TccBranchOutcome =
   | 'refund_pending'
   | 'refund_failed'
   | 'not_refundable'
+  | 'settled'
+  | 'not_owed'
+  | 'disputed'
+  | 'underpaid'
   | 'error';
 
 export type StockReserveStrategy = 'pessimistic' | 'optimistic' | 'conditional';
@@ -232,4 +238,6 @@ export interface MetricsPort {
   recordCaptureConflict(): void;
   /** A refund the shop did not issue landed on a captured order; the order still reads paid. */
   recordRefundUntracked(): void;
+  /** A payment sweep that got answers from the provider, or had nothing to ask. No series until the first one. */
+  recordReconcileSuccess(): void;
 }

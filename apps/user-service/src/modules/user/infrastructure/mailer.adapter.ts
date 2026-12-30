@@ -23,7 +23,7 @@ export class MailerAdapter implements MailerPort {
     config: ConfigService,
     private readonly logger: PinoLogger,
   ) {
-    this.publicUrl = config.get<string>('app.publicUrl') ?? 'http://localhost:3000';
+    this.publicUrl = config.getOrThrow<string>('app.publicUrl');
     logger.setContext(LOG_CONTEXT);
   }
 

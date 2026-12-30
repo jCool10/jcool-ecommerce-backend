@@ -50,7 +50,10 @@ export class FakeStripeRefunds {
   private readonly faults = new Map<string, FakeRefundFault>();
   private readonly unreachable = new Set<string>();
 
-  constructor(private readonly chargeOf: (intentId: string) => FakeCharge | undefined) {}
+  constructor(
+    private readonly chargeOf: (intentId: string) => FakeCharge | undefined,
+    private readonly isDisputed: (intentId: string) => boolean = () => false,
+  ) {}
 
   fail(intentId: string, fault: FakeRefundFault): void {
     this.faults.set(intentId, fault);
@@ -145,6 +148,7 @@ export class FakeStripeRefunds {
 
   private apply(input: RefundIntentInput, status: ReportedRefundStatus): ProviderRefund {
     const charge = this.requireCharge(input.intentId);
+    if (this.isDisputed(input.intentId)) return { ...refusal(input), failureReason: 'charge_disputed' };
     if (this.refundedTotal(input.intentId) + input.amountMinor > charge.amountMinor) {
       return { ...refusal(input), failureReason: 'amount_too_large' };
     }
@@ -203,7 +207,7 @@ export class FakeStripeRefunds {
     return charge;
   }
 
-  private assertReachable(intentId: string): void {
+  assertReachable(intentId: string): void {
     if (this.unreachable.has(intentId)) {
       throw new PaymentGatewayError(`fake gateway unreachable for refunds of ${intentId}`);
     }

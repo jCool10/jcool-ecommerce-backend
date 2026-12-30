@@ -34,7 +34,6 @@ const PRODUCTION_ENV = {
 const SHORT_ENV = {
   ...BASE_ENV,
   CHECKOUT_PAYMENT_DEADLINE_SEC: '6',
-  CHECKOUT_PAY_CUTOFF_SEC: '2',
   CHECKOUT_HOLD_SAFETY_SEC: '10',
   CHECKOUT_TRY_TIMEOUT_MS: '1000',
   CHECKOUT_RESERVE_WAIT_MS: '3000',
@@ -64,7 +63,8 @@ describe('checkout saga env', () => {
   it('bounds each variable on its own', () => {
     const cases: Array<[string, string, boolean]> = [
       ['CHECKOUT_PAYMENT_DEADLINE_SEC', '4', false],
-      ['CHECKOUT_PAY_CUTOFF_SEC', '-1', false],
+      ['CHECKOUT_MIN_TOTAL_MINOR', '0', false],
+      ['CHECKOUT_MIN_TOTAL_MINOR', '1', true],
       ['CHECKOUT_HOLD_SAFETY_SEC', '9', false],
       ['CHECKOUT_TRY_TIMEOUT_MS', '499', false],
       ['CHECKOUT_RESERVE_WAIT_MS', '999', false],
@@ -253,13 +253,6 @@ describe('checkout saga env', () => {
         /REFUND_PENDING_POLL_MAX_MS \(600000\) must be at least REFUND_PENDING_POLL_BASE_MS \(900000\)/,
       );
       expectValid({ ...BASE_ENV, REFUND_PENDING_POLL_BASE_MS: '1000', REFUND_PENDING_POLL_MAX_MS: '600000' });
-    });
-
-    it('closes payment before the deadline', () => {
-      expectInvalid(
-        { ...BASE_ENV, CHECKOUT_PAYMENT_DEADLINE_SEC: '1980' },
-        /CHECKOUT_PAYMENT_DEADLINE_SEC \(1980\) must exceed CHECKOUT_PAY_CUTOFF_SEC \(1980\)/,
-      );
     });
 
     // One queue worker here, order-events, at QUEUE_WORKER_CONCURRENCY.

@@ -2,7 +2,7 @@
   "name": "@jcool/id-codec",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "The 63-bit id layout: pure functions every service must agree on",
   "files": [
     "dist"

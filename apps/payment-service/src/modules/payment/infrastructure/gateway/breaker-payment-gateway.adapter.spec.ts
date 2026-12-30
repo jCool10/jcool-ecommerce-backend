@@ -42,6 +42,8 @@ function build(breaker: OutboundCall, captureBreaker: OutboundCall = breaker) {
     voidIntent: vi.fn().mockResolvedValue('voided'),
     refundIntent: vi.fn().mockResolvedValue(REFUND),
     retrieveRefund: vi.fn().mockResolvedValue(REFUND),
+    retrieveDispute: vi.fn().mockResolvedValue({ disputeId: 'du_1' }),
+    readCharge: vi.fn().mockResolvedValue({ refunds: [], disputes: [] }),
   } satisfies PaymentGatewayPort;
   return { inner, gateway: new BreakerPaymentGateway(inner, breaker, captureBreaker) };
 }
@@ -93,6 +95,8 @@ describe('BreakerPaymentGateway', () => {
     await expect(gateway.voidIntent('pi_1', 'void:1:0')).rejects.toBeInstanceOf(PaymentGatewayError);
     await expect(gateway.refundIntent(REFUND_INPUT, 'refund:1:0')).rejects.toBeInstanceOf(PaymentGatewayError);
     await expect(gateway.retrieveRefund('re_1')).rejects.toBeInstanceOf(PaymentGatewayError);
+    await expect(gateway.retrieveDispute('du_1')).rejects.toBeInstanceOf(PaymentGatewayError);
+    await expect(gateway.readCharge('pi_1')).rejects.toBeInstanceOf(PaymentGatewayError);
     await expect(gateway.createSession(CHECKOUT)).resolves.toEqual(SESSION);
     expect(inner.captureIntent).not.toHaveBeenCalled();
     expect(inner.voidIntent).not.toHaveBeenCalled();

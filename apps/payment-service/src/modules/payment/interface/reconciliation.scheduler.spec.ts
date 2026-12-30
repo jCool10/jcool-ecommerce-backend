@@ -1,9 +1,14 @@
 import type { SchedulerRegistry } from '@nestjs/schedule';
 import type { ClsService } from 'nestjs-cls';
+import { fakeMetricsPort } from '@jcool/testing/fake-metrics-port';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ReconcileTccPaymentsUseCase, ReconcileTccSummary } from '../application/use-cases';
+import type {
+  ReconcileTccPaymentsUseCase,
+  ReconcileTccSummary,
+  RefreshChargeStandingsUseCase,
+} from '../application/use-cases';
 import { ReconciliationScheduler } from './reconciliation.scheduler';
 
 const CONFIG: Record<string, unknown> = {
@@ -19,15 +24,19 @@ function build(overrides: Record<string, unknown> = {}, execute = vi.fn().mockRe
   const registry = { addInterval: vi.fn(), deleteInterval: vi.fn(), doesExist: vi.fn().mockReturnValue(true) };
   const error = vi.fn();
   const info = vi.fn();
+  const metrics = fakeMetricsPort();
+  const refresh = vi.fn<RefreshChargeStandingsUseCase['execute']>().mockResolvedValue({ scanned: 0, errors: 0 });
   const make = () =>
     new ReconciliationScheduler(
       { execute } as unknown as ReconcileTccPaymentsUseCase,
+      { execute: refresh } as unknown as RefreshChargeStandingsUseCase,
       fakeConfigService({ ...CONFIG, ...overrides }),
       registry as unknown as SchedulerRegistry,
       { run: (fn: () => unknown) => fn(), set: vi.fn() } as unknown as ClsService,
+      metrics,
       fakePinoLogger({ error, info }),
     );
-  return { make, registry, error, info, execute };
+  return { make, registry, error, info, execute, refresh, succeeded: metrics.recordReconcileSuccess };
 }
 
 describe('ReconciliationScheduler', () => {
@@ -102,6 +111,38 @@ describe('ReconciliationScheduler', () => {
 
     expect(info).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => Promise<ReconcileTccSummary | null>, boolean]>([
+    ['had nothing to look at', () => Promise.resolve(IDLE), true],
+    ['reached Stripe for some', () => Promise.resolve({ ...IDLE, scanned: 2, deferred: 1, errors: 1 }), true],
+    ['failed on every payment', () => Promise.resolve({ ...IDLE, scanned: 2, errors: 2 }), false],
+    ['another replica ran', () => Promise.resolve(null), false],
+    ['threw', () => Promise.reject(new Error('payments query failed')), false],
+  ])('after a sweep that %s, tells the stale alert whether it worked', async (_case, sweep, worked) => {
+    const { make, succeeded } = build({}, vi.fn(sweep));
+
+    await make().tick();
+
+    expect(succeeded).toHaveBeenCalledTimes(worked ? 1 : 0);
+  });
+
+  it('reads disputed and owed charges back on every tick, whatever became of the reconcile', async () => {
+    const { make, refresh } = build({}, vi.fn().mockRejectedValue(new Error('database down')));
+
+    await make().tick();
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts the reconcile as done though a charge could not be read back', async () => {
+    const { make, refresh, error, succeeded } = build();
+    refresh.mockRejectedValue(new Error('stripe down'));
+
+    await make().tick();
+
+    expect(succeeded).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledTimes(1);
   });
 
   it('skips a tick while the previous sweep is still working', async () => {

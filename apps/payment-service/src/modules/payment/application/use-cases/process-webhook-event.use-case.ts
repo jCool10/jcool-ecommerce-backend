@@ -5,6 +5,7 @@ import { WEBHOOK_EVENT_REPOSITORY, type WebhookEventRepositoryPort } from '../po
 import { TRANSACTION_RUNNER, type TransactionRunnerPort } from '../ports/transaction-runner.port';
 import { mapEventToOutcome } from '../mappers/map-event-to-outcome';
 import { readCheckoutSession } from '../mappers/read-checkout-session';
+import { ProcessDisputeWebhookEventUseCase, type DisputeWebhookResult } from './process-dispute-webhook-event.use-case';
 import { ProcessRefundWebhookEventUseCase, type RefundWebhookResult } from './process-refund-webhook-event.use-case';
 import { ProcessTccWebhookEventUseCase, type TccWebhookResult } from './process-tcc-webhook-event.use-case';
 
@@ -26,10 +27,10 @@ export type WebhookProcessResult =
       moneyMoved: boolean;
     };
 
-export type ParticipantWebhookResult = TccWebhookResult | RefundWebhookResult;
+export type ParticipantWebhookResult = TccWebhookResult | RefundWebhookResult | DisputeWebhookResult;
 
 /**
- * Refunds go to the refund path, participant payments to the TCC path. Anything else is only logged:
+ * Refunds and disputes go to their own paths, participant payments to the TCC path. Anything else is only logged:
  * nothing here changes a payment or an order any more.
  */
 @Injectable()
@@ -40,6 +41,7 @@ export class ProcessWebhookEventUseCase {
     @Inject(WEBHOOK_EVENT_REPOSITORY) private readonly webhookEventRepo: WebhookEventRepositoryPort,
     private readonly tccWebhookEvent: ProcessTccWebhookEventUseCase,
     private readonly refundWebhookEvent: ProcessRefundWebhookEventUseCase,
+    private readonly disputeWebhookEvent: ProcessDisputeWebhookEventUseCase,
   ) {}
 
   async execute(
@@ -53,6 +55,8 @@ export class ProcessWebhookEventUseCase {
     }
     const refund = await this.refundWebhookEvent.execute(verified);
     if (refund) return refund;
+    const dispute = await this.disputeWebhookEvent.execute(verified);
+    if (dispute) return dispute;
     const tcc = await this.tccWebhookEvent.execute(verified);
     if (tcc) return tcc;
 

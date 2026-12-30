@@ -1,7 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, inArray, lt, notInArray, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
+import { union } from 'drizzle-orm/pg-core';
 import { DRIZZLE, type DrizzleDB, type DrizzleTx, isUniqueViolation } from '../../../database';
 import { ID_GENERATOR, type IdGeneratorPort, mintOne } from '../application/ports/id-generator.port';
+import type { DisputeStage } from '../domain/charge-standing';
 import { Payment } from '../domain/payment.entity';
 import { PaymentStatus } from '../domain/payment-status';
 import { PaymentOrderStatus } from '../domain/payment-order-status';
@@ -10,7 +12,8 @@ import {
   type PaymentRepositoryPort,
   type UpdatePaymentStatusOptions,
 } from '../application/ports/payment-repository.port';
-import { paymentOrders, payments } from './schema/payment.schema';
+import { refundStillOwed } from './payment-refund.repository';
+import { paymentOrders, paymentRefunds, payments } from './schema/payment.schema';
 
 const ACTIVE_PAYMENT_INDEX = 'uq_payments_one_active_per_order';
 // Mirrors the active-payment index predicate.
@@ -164,6 +167,38 @@ export class DrizzlePaymentRepository implements PaymentRepositoryPort {
       .update(payments)
       .set({ stripeKeyGen: expectedGen + 1 })
       .where(and(eq(payments.id, id), eq(payments.stripeKeyGen, expectedGen)))
+      .returning({ id: payments.id });
+    return rows.length === 1;
+  }
+
+  async findChargesToReread(options: { readBefore: Date; limit: number }): Promise<Payment[]> {
+    // One branch per partial index: an OR across the two tables would read every payment there is.
+    const disputed = this.db.select({ id: payments.id }).from(payments).where(isNotNull(payments.disputeStage));
+    const owing = this.db.select({ id: paymentRefunds.paymentId }).from(paymentRefunds).where(refundStillOwed());
+    const rows = await this.db
+      .select()
+      .from(payments)
+      .where(
+        and(
+          inArray(payments.id, union(disputed, owing)),
+          isNotNull(payments.providerIntentId),
+          or(isNull(payments.chargeReadAt), lt(payments.chargeReadAt, options.readBefore)),
+        ),
+      )
+      .orderBy(sql`random()`)
+      .limit(options.limit);
+    return rows.map(toDomain);
+  }
+
+  async recordDisputeStage(
+    tx: DrizzleTx,
+    id: string,
+    { stage, readAt }: { stage: DisputeStage | null; readAt: Date },
+  ): Promise<boolean> {
+    const rows = await tx
+      .update(payments)
+      .set({ disputeStage: stage, chargeReadAt: readAt })
+      .where(and(eq(payments.id, id), or(isNull(payments.chargeReadAt), lte(payments.chargeReadAt, readAt))))
       .returning({ id: payments.id });
     return rows.length === 1;
   }

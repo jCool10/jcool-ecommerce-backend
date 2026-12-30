@@ -258,6 +258,11 @@ function listRefunds(query) {
   return { object: 'list', url: '/v1/refunds', has_more: data.length < all.length, data: data.map((r) => ({ ...r })) };
 }
 
+/** No scenario opens a dispute; the payment-service still asks for them when it works out a debt. */
+function listDisputes() {
+  return { object: 'list', url: '/v1/disputes', has_more: false, data: [] };
+}
+
 function cancelIntent(id) {
   const intent = findIntent(id);
   if (intent.status === 'succeeded' || intent.status === 'canceled') {
@@ -362,6 +367,7 @@ const ROUTES = [
   ['POST', /^\/v1\/refunds$/, 'refund', (_m, form) => form.payment_intent, (_m, form, _q, fault) => createRefund(form, fault)],
   ['GET', /^\/v1\/refunds$/, null, () => null, (_m, _form, query) => listRefunds(query)],
   ['GET', /^\/v1\/refunds\/([^/]+)$/, null, () => null, (m) => ({ ...findRefund(m[1]) })],
+  ['GET', /^\/v1\/disputes$/, null, () => null, () => listDisputes()],
 ];
 
 function run(handler, match, form, query, fault) {

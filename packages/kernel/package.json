@@ -2,7 +2,7 @@
   "name": "@jcool/kernel",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Pure DDD building blocks: no framework, no I/O",
   "files": [
     "dist"

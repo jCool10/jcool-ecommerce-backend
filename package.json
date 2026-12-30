@@ -1,7 +1,7 @@
 {
   "name": "jcool-ecommerce-backend",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "packageManager": "pnpm@12.10.1",
   "engines": {
     "node": ">=22.9"

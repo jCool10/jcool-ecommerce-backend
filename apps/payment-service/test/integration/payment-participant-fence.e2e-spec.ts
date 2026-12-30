@@ -126,7 +126,7 @@ describe('Payment participant under concurrency (integration, real Postgres, fak
     expect(await readPaymentOrder(app, input.orderId)).toMatchObject({ status: 'CANCELLED' });
   });
 
-  it('opens exactly one session when two opens race on a fresh order', async () => {
+  it('opens exactly one session when two opens race on a fresh order, and gives it to both', async () => {
     const input = sessionInput();
     // Holds one create back so both opens are past their first transaction before either inserts;
     // without it the second open may simply find and reuse the first one's session.
@@ -134,9 +134,12 @@ describe('Payment participant under concurrency (integration, real Postgres, fak
 
     const results = await Promise.all([participant.openSession(input), participant.openSession(input)]);
 
-    expect(results.map((r) => r.outcome).sort()).toEqual(['CLOSED', 'OPENED']);
-    expect((await paymentsOf(input.orderId)).map((p) => p.status)).toEqual(['PENDING']);
-    const losers = created.filter((sessionId) => gateway.wasExpired(sessionId));
-    expect(losers).toHaveLength(1);
+    const attempts = await paymentsOf(input.orderId);
+    expect(attempts).toEqual([expect.objectContaining({ status: 'PENDING' })]);
+    const [{ id: paymentId, providerSessionId }] = attempts;
+    const theOne = expect.objectContaining({ outcome: 'OPENED', paymentId, providerSessionId }) as unknown;
+    expect(results).toEqual([theOne, theOne]);
+    expect(created).toHaveLength(2);
+    expect(created.filter((sessionId) => !gateway.wasExpired(sessionId))).toEqual([providerSessionId]);
   });
 });

@@ -1,6 +1,10 @@
-import { BadGatewayException, ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  BadGatewayException,
+  ConflictException,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
-import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import { Order } from '../../domain/order.entity';
 import { OrderItem } from '../../domain/order-item.entity';
@@ -13,7 +17,6 @@ import {
 import type { OrderRepositoryPort } from '../ports/order-repository.port';
 import { PayOrderUseCase } from './pay-order.use-case';
 
-const CUTOFF_SEC = 1980;
 const TOTAL = 3_000_000_000;
 
 function order(overrides: { status?: OrderStatus; deadlineInSec?: number | null } = {}): Order {
@@ -44,7 +47,6 @@ function build(opts: { found?: Order | null; session?: PaymentSessionResult | Er
   const useCase = new PayOrderUseCase(
     { findForUser } as unknown as OrderRepositoryPort,
     { openSession } as unknown as OrderPaymentParticipantPort,
-    fakeConfigService({ checkoutSaga: { payCutoffSec: CUTOFF_SEC } }),
     fakePinoLogger(),
   );
   return { useCase, findForUser, openSession };
@@ -90,8 +92,16 @@ describe('PayOrderUseCase', () => {
     }
   });
 
-  it('answers 409 once less than the cutoff is left, or with no deadline at all', async () => {
-    for (const deadlineInSec of [CUTOFF_SEC - 1, -10, null]) {
+  // Whether a new session may still open is payment's call; only it knows one is already open.
+  it.each([27, 29, 45, 59])('asks payment for the session at minute %i of the hour', async (minute) => {
+    const { useCase, openSession } = build({ found: order({ deadlineInSec: (60 - minute) * 60 }) });
+
+    await expect(useCase.execute('order-1', 'u1')).resolves.toMatchObject({ providerSessionId: 'cs_1' });
+    expect(openSession).toHaveBeenCalledOnce();
+  });
+
+  it('answers 409 past the deadline, or with no deadline at all', async () => {
+    for (const deadlineInSec of [0, -10, null]) {
       const { useCase, openSession } = build({ found: order({ deadlineInSec }) });
 
       await expect(useCase.execute('order-1', 'u1'), String(deadlineInSec)).rejects.toThrow(
@@ -101,12 +111,16 @@ describe('PayOrderUseCase', () => {
     }
   });
 
-  it('still opens with the cutoff not yet reached', async () => {
-    const { useCase, openSession } = build({ found: order({ deadlineInSec: CUTOFF_SEC + 5 }) });
+  it('answers 422 with the reason when the provider will never take the charge', async () => {
+    const { useCase } = build({ session: { outcome: 'REFUSED', reason: 'amount_too_small' } });
 
-    await useCase.execute('order-1', 'u1');
+    const error: unknown = await useCase.execute('order-1', 'u1').catch((e: unknown) => e);
 
-    expect(openSession).toHaveBeenCalledOnce();
+    expect(error).toBeInstanceOf(UnprocessableEntityException);
+    expect((error as UnprocessableEntityException).getResponse()).toEqual({
+      code: 'PAYMENT_REFUSED',
+      reason: 'amount_too_small',
+    });
   });
 
   it('answers 409 when payment has closed the order', async () => {

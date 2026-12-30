@@ -19,6 +19,7 @@ import {
   PAYMENTS_PREFIX,
   REFUND_OUTCOME_STATUS,
   SESSION_OUTCOME_STATUS,
+  SETTLE_REFUND_OUTCOME_STATUS,
   type PaymentStatusResponse,
 } from '@jcool/internal-contracts';
 import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
@@ -28,7 +29,7 @@ import {
   PaymentGatewayError,
   type PaymentParticipant,
 } from '../../application/public/payment-participant.port';
-import { OpenSessionDto, PaymentStatusDto, RefundDto } from './dto';
+import { OpenSessionDto, PaymentStatusDto, RefundDto, SettleRefundDto } from './dto';
 import { ProviderUnavailableFilter, RETRY_AFTER_SEC } from './provider-unavailable.filter';
 
 /**
@@ -87,6 +88,18 @@ export class PaymentsController {
   ): Promise<void> {
     const result = await this.orRetry(res, () => this.participant.refund({ orderId, requestedBy }));
     res.status(REFUND_OUTCOME_STATUS[result.outcome]).json(result);
+  }
+
+  @Post(':orderId/refund-settlement')
+  async settleRefund(
+    @Param('orderId', ParseSnowflakeIdPipe) orderId: string,
+    @Body() { settledBy, amountMinor, note }: SettleRefundDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const result = await this.orRetry(res, () =>
+      this.participant.settleRefund({ orderId, settledBy, amountMinor, note }),
+    );
+    res.status(SETTLE_REFUND_OUTCOME_STATUS[result.outcome]).json(result);
   }
 
   private async orRetry<T>(res: Response, run: () => Promise<T>): Promise<T> {

@@ -124,6 +124,9 @@ export interface PaymentRefundRow {
   provider_refund_id: string | null;
   covered_refund_ids: string[];
   failure_reason: string | null;
+  owed_minor: number | null;
+  settled_by: string | null;
+  settled_minor: number | null;
 }
 
 export function buildImages(): Promise<unknown> {
@@ -361,10 +364,18 @@ export class CheckoutStack {
     return this.public('POST', `/admin/orders/${orderId}/refund`, { token: admin.token });
   }
 
+  settleRefund(admin: Buyer, orderId: string, amountMinor: number): Promise<HttpResult> {
+    return this.public('POST', `/admin/orders/${orderId}/refund/settlement`, {
+      token: admin.token,
+      body: { amountMinor, note: 'bank transfer' },
+    });
+  }
+
   async paymentRefund(orderId: string): Promise<PaymentRefundRow | undefined> {
     const rows = await this.sql<PaymentRefundRow>(
       'payment',
-      `select status, requested_by::text, amount_minor::int, provider_refund_id, covered_refund_ids, failure_reason
+      `select status, requested_by::text, amount_minor::int, provider_refund_id, covered_refund_ids, failure_reason,
+              owed_minor::int, settled_by::text, settled_minor::int
        from payment_refunds where order_id = $1`,
       [orderId],
     );

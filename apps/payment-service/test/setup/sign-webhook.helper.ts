@@ -72,6 +72,19 @@ export function refundEvent(
   };
 }
 
+/** The body says `won` on purpose: the participant must read the dispute back, never trust it. */
+export function disputeEvent(
+  type: 'created' | 'updated' | 'closed' | 'funds_withdrawn' | 'funds_reinstated',
+  disputeId: string,
+  opts: { eventId?: string } = {},
+): Record<string, unknown> {
+  return {
+    id: opts.eventId ?? `evt_dispute_${type}_${disputeId}`,
+    type: `charge.dispute.${type}`,
+    data: { object: { id: disputeId, object: 'dispute', status: 'won' } },
+  };
+}
+
 /** Drives Payment PENDING→FAILED. */
 export function checkoutSessionExpired(sessionId: string, opts: { eventId?: string } = {}): Record<string, unknown> {
   return {

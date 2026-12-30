@@ -133,6 +133,15 @@ describe('OrderPaymentParticipantHttpAdapter', () => {
     await expect(adapter().openSession(SESSION_INPUT)).resolves.toEqual({ outcome: 'CLOSED' });
   });
 
+  it('reads a charge Stripe will never take as REFUSED, not as an outage', async () => {
+    payment.reply = () => ({ status: 422, body: { outcome: 'REFUSED', reason: 'amount_too_small' } });
+
+    await expect(adapter().openSession(SESSION_INPUT)).resolves.toEqual({
+      outcome: 'REFUSED',
+      reason: 'amount_too_small',
+    });
+  });
+
   it.each<[string, Reply]>([
     ['an OPENED with no paymentId', { status: 200, body: { ...OPENED, paymentId: undefined } }],
     ['a 503', { status: 503 }],
@@ -215,6 +224,30 @@ describe('OrderPaymentParticipantHttpAdapter', () => {
       payment.reply = () => reply;
 
       await expect(adapter().refund(ORDER_ID, ADMIN_ID)).rejects.toBeInstanceOf(PaymentServiceRejection);
+    });
+  });
+
+  describe('settleRefund', () => {
+    const SETTLEMENT = { settledBy: '137465797020397182', amountMinor: 125_000, note: 'bank transfer' };
+
+    it.each<[number, Record<string, unknown>]>([
+      [200, { outcome: 'SETTLED' }],
+      [200, { outcome: 'IDEMPOTENT' }],
+      [409, { outcome: 'NOT_OWED' }],
+      [409, { outcome: 'DISPUTED' }],
+      [409, { outcome: 'UNDERPAID', owedMinor: 150_000 }],
+    ])('posts who paid what and reads %d %o', async (status, body) => {
+      payment.reply = () => ({ status, body });
+
+      await expect(adapter().settleRefund(ORDER_ID, SETTLEMENT)).resolves.toEqual(body);
+      expect(payment.received[0].url).toBe(`/internal/v1/payments/${ORDER_ID}/refund-settlement`);
+      expect(payment.received[0].body).toEqual(SETTLEMENT);
+    });
+
+    it('throws when Stripe could not be asked what is owed', async () => {
+      payment.reply = () => STRIPE_AWAY;
+
+      await expect(adapter().settleRefund(ORDER_ID, SETTLEMENT)).rejects.toMatchObject({ code: PROVIDER_UNAVAILABLE });
     });
   });
 

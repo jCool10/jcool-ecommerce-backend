@@ -2,7 +2,7 @@
   "name": "@jcool/user-service",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Owns users, sessions and every /auth route; signs ES256 access tokens and is the only writer of auth:* in Redis",
   "engines": {
     "node": ">=22.9"

@@ -1,7 +1,12 @@
-import { BadGatewayException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import {
+  BadGatewayException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { PinoLogger } from 'nestjs-pino';
-import type { CheckoutSagaConfig } from '../../../../config/checkout-saga.config';
 import { OrderStatus } from '../../domain/order-status';
 import {
   ORDER_PAYMENT_PARTICIPANT,
@@ -26,16 +31,12 @@ export interface PaymentSessionView {
  */
 @Injectable()
 export class PayOrderUseCase {
-  private readonly payCutoffMs: number;
-
   constructor(
     @Inject(ORDER_REPOSITORY) private readonly orderRepo: OrderRepositoryPort,
     @Inject(ORDER_PAYMENT_PARTICIPANT) private readonly payment: OrderPaymentParticipantPort,
-    config: ConfigService,
     private readonly logger: PinoLogger,
   ) {
     logger.setContext(LOG_CONTEXT);
-    this.payCutoffMs = config.getOrThrow<CheckoutSagaConfig>('checkoutSaga').payCutoffSec * 1000;
   }
 
   async execute(orderId: string, userId: string): Promise<PaymentSessionView> {
@@ -47,8 +48,8 @@ export class PayOrderUseCase {
       throw new ConflictException(`Order is not payable in status ${order.status}`);
     }
     const deadline = order.paymentDeadlineAt;
-    // Too little time left to pay before the saga expires the order.
-    if (!deadline || deadline.getTime() - Date.now() < this.payCutoffMs) {
+    // Payment decides whether a new session still fits before it; a session already open always does.
+    if (!deadline || deadline.getTime() <= Date.now()) {
       throw new ConflictException('Payment window for this order has closed');
     }
 
@@ -69,6 +70,10 @@ export class PayOrderUseCase {
     }
     if (session.outcome === 'CLOSED') {
       throw new ConflictException('Order is no longer payable');
+    }
+    if (session.outcome === 'REFUSED') {
+      this.logger.error({ orderId, reason: session.reason }, 'payment provider will never take this charge');
+      throw new UnprocessableEntityException({ code: 'PAYMENT_REFUSED', reason: session.reason });
     }
 
     this.logger.info(

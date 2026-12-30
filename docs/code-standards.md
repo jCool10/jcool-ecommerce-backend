@@ -26,7 +26,7 @@ Use `fakePinoLogger()` from `@jcool/testing/fake-pino-logger` in any spec that t
 
 The route contract — status-code semantics, the error envelope, auth per route, and every resource's endpoints — is owned by the [api's README](../apps/api/README.md#api) and the README of each service that serves the route; nothing here repeats it.
 
-One decision the README does not place: `Idempotency-Key` support is not a platform-wide interceptor. The reusable pieces — the canonical request-fingerprint hash and the CLS carrier that lets a transaction flip the stored record in the same unit of work as the write it guards — live in [`../apps/api/src/shared/idempotency`](../apps/api/src/shared/idempotency/index.ts), but the guard, interceptor and store that enforce it are implemented once, for Order's checkout ([`require-idempotency-key.guard.ts`](../apps/api/src/modules/order/interface/require-idempotency-key.guard.ts)), its only consumer today. A new route that needs the same guarantee reuses the shared utility rather than copying Order's.
+One decision the README does not place: `Idempotency-Key` support is not a platform-wide interceptor. The reusable pieces — the canonical request-fingerprint hash and the CLS carrier that lets a transaction flip the stored record in the same unit of work as the write it guards — live in the order-service's [`src/shared/idempotency`](../apps/order-service/src/shared/idempotency/index.ts), but the guard, interceptor and store that enforce it are implemented once, for checkout ([`require-idempotency-key.guard.ts`](../apps/order-service/src/modules/order/interface/require-idempotency-key.guard.ts)), its only consumer today. A new route there that needs the same guarantee reuses the shared utility rather than copying checkout's.
 
 ## Naming
 
@@ -38,7 +38,7 @@ One decision the README does not place: `Idempotency-Key` support is not a platf
 | `variantId` | Prices, the inventory-service and its `INVENTORY_PARTICIPANT` port, and the internal reservations API | `prices.variant_id`, `stock_levels.variant_id`, `reservations.variant_id`; `/admin/inventory/:variantId`, `lines[].variantId` on `/internal/v1/reservations/:orderId/try` |
 | `sku` | `product_variants.sku` | The human-readable SKU code (`TSHIRT-RED-M`) — never an id |
 
-A new field takes the name of the side it lives on. The crossing is translated in one place — Order's [`order-inventory-participant.http-adapter.ts`](../apps/api/src/modules/order/infrastructure/order-inventory-participant.http-adapter.ts) maps `skuId` to `variantId` — never inline in a use case. Both names are persisted and on the wire, so unifying them is a migration plus a breaking API change, not a rename. The one route where they meet, `PUT /admin/skus/:skuId/price`, answers with `variantId`.
+A new field takes the name of the side it lives on. The crossing is translated in one place — the order-service's [`order-inventory-participant.http-adapter.ts`](../apps/order-service/src/modules/order/infrastructure/order-inventory-participant.http-adapter.ts) maps `skuId` to `variantId` — never inline in a use case. Both names are persisted and on the wire, so unifying them is a migration plus a breaking API change, not a rename. The one route where they meet, `PUT /admin/skus/:skuId/price`, answers with `variantId`.
 
 ### Injected dependencies
 
@@ -56,7 +56,7 @@ Framework and infrastructure handles keep their short names, because each is one
 
 ## Migrations
 
-Schema changes are generated, never typed into an existing file: edit the Drizzle schema, run the project's `db:generate`, and commit the emitted `.sql` together with its `meta/_journal.json` entry. This applies per Postgres-backed service — `apps/api`, `apps/user-service` and `apps/inventory-service` each own a schema, a `drizzle.config.ts` and a migrations journal; `apps/id-service` keeps its state in etcd and has none.
+Schema changes are generated, never typed into an existing file: edit the Drizzle schema, run the project's `db:generate`, and commit the emitted `.sql` together with its `meta/_journal.json` entry. This applies per Postgres-backed service: each owns a schema, a `drizzle.config.ts` and a migrations journal; `apps/id-service` keeps its state in etcd and has none.
 
 A migration that has been merged is immutable. Drizzle records each file's hash in the journal, so an edited file no longer matches what every database that already applied it ran — a correction is a new migration, never an edit.
 
@@ -66,7 +66,7 @@ Production applies migrations as a release command, separate from application bo
 
 ## Logging
 
-One logger, one call shape, everywhere a `PinoLogger` is injected: `apps/api`, `apps/user-service`, `apps/inventory-service`, `apps/id-service` and `packages/platform` all enforce the same rules through their own `eslint.config.mjs`. The framework-free packages (`kernel`, `id-codec`, `id-generator`, `auth-verifier`, `internal-contracts`, `testing`) never inject one, so the rules don't apply there.
+One logger, one call shape, everywhere a `PinoLogger` is injected: every Node app, `packages/platform` and `packages/messaging` enforce the same rules through their own `eslint.config.mjs`. The framework-free packages (`kernel`, `id-codec`, `id-generator`, `auth-verifier`, `internal-contracts`, `testing`) never inject one, so the rules don't apply there.
 
 ```ts
 this.logger.setContext(LOG_CONTEXT); // once, in the constructor
@@ -122,6 +122,6 @@ Always stdout. With `LOKI_URL` set, `logger-params.ts` also pushes every line to
 
 ## Commits and pull requests
 
-Conventional commits (`feat`, `fix`, `refactor`, `test`, …) with a scope when one is meaningful. Work reaches `main` through a pull request; CI runs on the pull request and again on `main`.
+Conventional commits (`feat`, `fix`, `refactor`, `test`, …) with a scope when one is meaningful. Work reaches `main` through a pull request whose description states the problem, the approach, the evidence and the risk. CI runs on the pull request and again on `main`; merge once `CI passed` is green, which it is only when every other job is.
 
-Never commit a secret. `.env*` is ignored except `.env.example` — the root [`.env.example`](../.env.example) for the api, [`apps/user-service/.env.example`](../apps/user-service/.env.example) for the user-service and [`apps/inventory-service/.env.example`](../apps/inventory-service/.env.example) for the inventory-service are the committed templates and the reference for every configuration key. A new environment variable is added to its service's template, with a comment explaining it, in the same commit. The local Prometheus scrape token follows the same pattern: only its `.example` is committed.
+Never commit a secret. CI scans the whole history with gitleaks; a reviewed false positive gets a `gitleaks:allow` comment on its line. `.env*` is ignored except `.env.example`: the root [`.env.example`](../.env.example) for the api and one in each service's own directory are the committed templates and the reference for every configuration key. A new environment variable is added to its service's template, with a comment explaining it, in the same commit. The local Prometheus scrape token follows the same pattern: only its `.example` is committed.

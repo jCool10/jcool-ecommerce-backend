@@ -1,6 +1,7 @@
 import { v7 as uuidv7 } from 'uuid';
 import {
   PaymentGatewayError,
+  SessionRefusedError,
   type CaptureIntentResult,
   type CreateSessionInput,
   type ExpireSessionOutcome,
@@ -16,7 +17,14 @@ import {
   type VerifiedEvent,
   type VoidIntentOutcome,
 } from '../../application/ports/payment-gateway.port';
-import { FakeStripeRefunds, type FakeRefund, type FakeRefundFault } from '../../testing/fake-stripe-refunds';
+import type { ReportedCharge, ReportedDispute } from '../../domain/charge-standing';
+import { FakeStripeDisputes } from '../../testing/fake-stripe-disputes';
+import {
+  FakeStripeRefunds,
+  type FakeCharge,
+  type FakeRefund,
+  type FakeRefundFault,
+} from '../../testing/fake-stripe-refunds';
 import { signStripeStyle, verifyAndParseStripeEvent } from './hmac-signature';
 
 /**
@@ -53,14 +61,17 @@ export class FakeSignerGatewayAdapter implements PaymentGatewayPort {
   private readonly unreachable = new Set<string>();
   private readonly unexpirable = new Set<string>();
   private readonly expired = new Set<string>();
+  private readonly refusedOrders = new Set<string>();
   private readonly holds = new Map<string, FakeIntent>();
   private readonly responses = new Map<string, StoredResponse>();
   private readonly captureFaults = new Map<string, FakeIntentFault>();
   private readonly voidFaults = new Map<string, FakeIntentFault>();
-  private readonly refunds = new FakeStripeRefunds((intentId) => {
+  private readonly chargeOf = (intentId: string): FakeCharge | undefined => {
     const hold = this.holds.get(intentId);
     return hold && { captured: hold.status === 'succeeded', amountMinor: hold.amountMinor, currency: hold.currency };
-  });
+  };
+  private readonly disputes = new FakeStripeDisputes(this.chargeOf);
+  private readonly refunds = new FakeStripeRefunds(this.chargeOf, (intentId) => this.disputes.isOpen(intentId));
   private lastCreateInput?: CreateSessionInput;
   private createDelayMs = 0;
   private expireDelayMs = 0;
@@ -77,6 +88,9 @@ export class FakeSignerGatewayAdapter implements PaymentGatewayPort {
   async createSession(input: CreateSessionInput): Promise<GatewaySession> {
     this.lastCreateInput = input;
     await this.consumeDelay('create');
+    if (this.refusedOrders.delete(input.orderId)) {
+      throw new SessionRefusedError('fake gateway refused the charge', undefined, 'amount_too_small');
+    }
     const sessionId = `cs_fake_${uuidv7().replace(/-/g, '')}`;
     // Remembered so a later status probe reports the charge this session holds — the sweep settles
     // only against money that matches the payment row. Lowercased because that is what Stripe echoes
@@ -111,6 +125,11 @@ export class FakeSignerGatewayAdapter implements PaymentGatewayPort {
 
   restorePaymentStatus(ref: string): void {
     this.unreachable.delete(ref);
+  }
+
+  /** Stripe refuses the order's charge the next time a session is opened for it. */
+  refuseSession(orderId: string): void {
+    this.refusedOrders.add(orderId);
   }
 
   failExpireSession(ref: string): void {
@@ -191,6 +210,15 @@ export class FakeSignerGatewayAdapter implements PaymentGatewayPort {
   /** Refunds Stripe actually holds for the intent, whatever the caller was told. */
   refundsOf(intentId: string): FakeRefund[] {
     return this.refunds.of(intentId);
+  }
+
+  /** The buyer's bank disputes the charge, the whole of it unless told otherwise. Returns the dispute's id. */
+  openDispute(intentId: string, amountMinor?: number): string {
+    return this.disputes.open(intentId, amountMinor);
+  }
+
+  moveDispute(disputeId: string, status: string): void {
+    this.disputes.move(disputeId, status);
   }
 
   lastCreateSessionInput(): CreateSessionInput | undefined {
@@ -299,6 +327,15 @@ export class FakeSignerGatewayAdapter implements PaymentGatewayPort {
 
   retrieveRefund(refundId: string): Promise<ProviderRefund> {
     return this.refunds.retrieve(refundId);
+  }
+
+  async retrieveDispute(disputeId: string): Promise<ReportedDispute> {
+    return Promise.resolve(this.disputes.retrieve(disputeId));
+  }
+
+  async readCharge(intentId: string): Promise<ReportedCharge> {
+    this.refunds.assertReachable(intentId);
+    return Promise.resolve({ refunds: this.refunds.of(intentId), disputes: this.disputes.of(intentId) });
   }
 
   private settle<T extends CaptureIntentResult | VoidIntentOutcome>(

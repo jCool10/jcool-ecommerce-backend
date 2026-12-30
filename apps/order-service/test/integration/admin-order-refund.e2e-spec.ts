@@ -4,6 +4,7 @@ import type { Pool } from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ORDER_REFUNDED_EVENT } from '../../src/modules/order/application/order-outbox.mapper';
+import { RunCheckoutInvariantsUseCase } from '../../src/modules/order/application/use-cases';
 import type { DrizzleDB } from '../../src/database';
 import * as schema from '../../src/database/schema';
 import { authHeader } from '../setup/bearer.helper';
@@ -13,6 +14,7 @@ import {
   buyerWithCart,
   checkout,
   driveToPaid,
+  openSession,
   readOrder,
   readStock,
   reservationsFor,
@@ -40,6 +42,7 @@ const SAGA_ENV = {
   REFUND_WAIT_MS: String(REFUND_WAIT_MS),
   REFUND_PENDING_POLL_BASE_MS: '1000',
   REFUND_PENDING_POLL_MAX_MS: '600000',
+  CHECKOUT_INVARIANT_SETTLE_SEC: '0',
 };
 const SETTLE_TIMEOUT_MS = 15_000;
 
@@ -262,7 +265,7 @@ describe('Admin refund (integration, real Temporal dev server, payment and inven
       await refund(admin.accessToken, testId()).expect(404);
     });
 
-    it('refuses a pending and a cancelled order with 409, asking no one', async () => {
+    it('refuses a pending order and a cancelled one that took no money with 409, refunding nothing', async () => {
       const sku = await seedSellableSku(app, { onHand: ON_HAND });
       const pending = (await checkout(app, await buyerWithCart(app, sku.variantId)).expect(201)).body.id as string;
       const buyer = await buyerWithCart(app, sku.variantId);
@@ -272,8 +275,137 @@ describe('Admin refund (integration, real Temporal dev server, payment and inven
       for (const orderId of [pending, cancelled]) {
         const res = await refund(admin.accessToken, orderId).expect(409);
         expect(res.body.message).toMatch(/cannot be refunded in status (PENDING|CANCELLED)/);
+        expect(payment.providerRefunds(orderId)).toBe(0);
       }
-      expect(payment.calls('refund')).toBe(0);
+    });
+  });
+
+  async function cancelledButCaptured() {
+    const sku = await seedSellableSku(app, { onHand: ON_HAND });
+    const buyer = await buyerWithCart(app, sku.variantId, QUANTITY);
+    const orderId = (await checkout(app, buyer).expect(201)).body.id as string;
+    await openSession(app, buyer, orderId).expect(201);
+    payment.captureInDashboard(orderId);
+    await request(app.getHttpServer())
+      .post(`/admin/orders/${orderId}/cancel`)
+      .set(authHeader(admin.accessToken))
+      .expect(200);
+    await expect.poll(() => payment.headerOf(orderId)?.status, { timeout: SETTLE_TIMEOUT_MS }).toBe('CAPTURED');
+    return { orderId, sku };
+  }
+
+  describe('an order cancelled although its money was captured', () => {
+    // What CheckoutCompensationConflict watches.
+    const conflicts = async () =>
+      (await scrapeMetrics(app)).value('saga_step_total', { step: 'cancel_payment', outcome: 'captured_conflict' }) ??
+      0;
+    const conflictsGoOn = async () => {
+      const before = await conflicts();
+      await expect.poll(conflicts, { timeout: SETTLE_TIMEOUT_MS }).toBeGreaterThan(before);
+    };
+
+    it('gives the money back, leaves the order closed, and lets the saga finish', async () => {
+      const { orderId, sku } = await cancelledButCaptured();
+      await conflictsGoOn();
+
+      const res = await refund(admin.accessToken, orderId).expect(200);
+
+      expect(res.body).toMatchObject({ id: orderId, status: 'CANCELLED' });
+      expect(payment.refundRequestersOf(orderId)).toEqual([admin.user.id]);
+      await sagaHandle(app, orderId).result();
+      const settled = await app.get(RunCheckoutInvariantsUseCase, { strict: false }).execute();
+      expect(settled).toMatchObject({ result: 'ok', checked: 1 });
+      expect(await readStock(app, sku.variantId)).toMatchObject({ quantityOnHand: ON_HAND, quantityReserved: 0 });
+      expect(inventory.calls('restock')).toBe(0);
+
+      await refund(admin.accessToken, orderId).expect(200);
+      expect(payment.providerRefunds(orderId)).toBe(1);
+    });
+
+    it('answers 409 when Stripe fails that refund, and the saga goes on reporting the conflict', async () => {
+      const { orderId } = await cancelledButCaptured();
+      payment.stripeFailsRefund(orderId);
+
+      const res = await refund(admin.accessToken, orderId).expect(409);
+
+      expect(res.body.message).toEqual({ code: 'REFUND_FAILED', reason: 'expired_or_canceled_card' });
+      expect((await readOrder(app, orderId)).status).toBe('CANCELLED');
+      await conflictsGoOn();
+    });
+  });
+
+  describe('a failed refund paid back by hand', () => {
+    const settle = (token: string, orderId: string, body: object = {}): request.Test =>
+      request(app.getHttpServer())
+        .post(`/admin/orders/${orderId}/refund/settlement`)
+        .set(authHeader(token))
+        .send({ amountMinor: 1_000_000_000, note: 'bank transfer FT26123456', ...body });
+
+    async function refundFailed() {
+      const order = await paidOrder();
+      payment.stripeFailsRefund(order.orderId);
+      await refund(admin.accessToken, order.orderId).expect(409);
+      return { ...order, owed: (await readOrder(app, order.orderId)).totalAmount };
+    }
+
+    it('records the admin, amount and note once, and leaves the order as it was', async () => {
+      const { orderId, owed } = await refundFailed();
+      const other = await createTestAdminPrincipal(app);
+
+      const res = await settle(admin.accessToken, orderId, { amountMinor: owed }).expect(200);
+      await settle(other.accessToken, orderId, { amountMinor: owed, note: 'again' }).expect(200);
+
+      expect(res.body).toMatchObject({ id: orderId, status: 'PAID' });
+      expect(payment.settlementOf(orderId)).toEqual({
+        settledBy: admin.user.id,
+        amountMinor: owed,
+        note: 'bank transfer FT26123456',
+      });
+    });
+
+    it('refuses with 409 what is not owed, disputed or paid short, naming why', async () => {
+      const { orderId: neverRefunded } = await paidOrder();
+      const { orderId, owed } = await refundFailed();
+      const refusal = async (id: string, amountMinor: number) =>
+        (await settle(admin.accessToken, id, { amountMinor }).expect(409)).body.message;
+
+      expect(await refusal(neverRefunded, 1_000_000)).toEqual({ code: 'REFUND_NOT_OWED' });
+      expect(await refusal(orderId, owed - 1)).toEqual({ code: 'SETTLEMENT_TOO_LOW', owedMinor: owed });
+      payment.bankDisputes(orderId);
+      expect(await refusal(orderId, owed)).toEqual({ code: 'CHARGE_DISPUTED' });
+      expect(payment.settlementOf(orderId)).toBeUndefined();
+    });
+
+    it('refuses a buyer with 403, a malformed body with 400 and an unknown order with 404', async () => {
+      const { orderId, buyer } = await refundFailed();
+
+      await settle(buyer, orderId).expect(403);
+      await settle(admin.accessToken, testId()).expect(404);
+      for (const body of [{ note: '' }, { note: '  ' }, { note: 'x'.repeat(501) }, { amountMinor: 0 }, { by: 'me' }]) {
+        await settle(admin.accessToken, orderId, body).expect(400);
+      }
+      expect(payment.calls('refund-settlement')).toBe(0);
+    });
+
+    it('answers 503 with Retry-After while Stripe cannot say what is owed', async () => {
+      const { orderId } = await refundFailed();
+      payment.providerDown('refund-settlement');
+
+      const res = await settle(admin.accessToken, orderId).expect(503);
+
+      expect(res.headers['retry-after']).toBe('5');
+      expect(payment.settlementOf(orderId)).toBeUndefined();
+    });
+
+    it('lets the saga of a cancelled order finish once its money went back by hand', async () => {
+      const { orderId } = await cancelledButCaptured();
+      payment.stripeFailsRefund(orderId);
+      await refund(admin.accessToken, orderId).expect(409);
+
+      const res = await settle(admin.accessToken, orderId).expect(200);
+
+      expect(res.body).toMatchObject({ status: 'CANCELLED' });
+      await sagaHandle(app, orderId).result();
     });
   });
 

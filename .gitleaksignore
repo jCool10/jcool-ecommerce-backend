@@ -1,0 +1,21 @@
+# Reviewed findings in commits already on main: made-up webhook secrets and fixed UUIDs in tests, and a
+# health check that reads its password from the environment. A new false positive gets a `gitleaks:allow`
+# comment on its line instead, because a squash merge changes the commit a fingerprint names.
+0a8280cb843bcde48e506f8f7498d1415f582bd5:test/integration/saga-expiry-convergence.e2e-spec.ts:generic-api-key:34
+22fa265f6c0af47a75ea06868d67d49d245cd690:test/integration/checkout-settlement-acceptance.e2e-spec.ts:generic-api-key:26
+2e78e8daf80e17e166e6a14f240fa71157391f5d:test/integration/m2-acceptance.e2e-spec.ts:generic-api-key:25
+2e78e8daf80e17e166e6a14f240fa71157391f5d:test/integration/payment-webhook-finalize.e2e-spec.ts:generic-api-key:22
+2e78e8daf80e17e166e6a14f240fa71157391f5d:test/integration/reconcile-stale-orders.e2e-spec.ts:generic-api-key:25
+4201278b8fb3f4144a4a8e8e8e634e825833462d:test/integration/payment-webhook.e2e-spec.ts:generic-api-key:24
+8ba8eba2d562e82fe5313200bcf741b12b629d0a:apps/order-service/src/modules/order/application/use-cases/checkout-order.use-case.spec.ts:generic-api-key:26
+8ba8eba2d562e82fe5313200bcf741b12b629d0a:apps/payment-service/test/integration/payment-webhook.e2e-spec.ts:generic-api-key:24
+98fc734cc34110307aec6572377f04ee73a3ccad:test/integration/order-cancel.e2e-spec.ts:generic-api-key:33
+c198271918fb81c2f7701adcdda86df07714ae3d:test/integration/reservation-ttl-sweep.e2e-spec.ts:generic-api-key:33
+c198271918fb81c2f7701adcdda86df07714ae3d:test/integration/saga-crash-convergence.e2e-spec.ts:generic-api-key:33
+c198271918fb81c2f7701adcdda86df07714ae3d:test/integration/saga-observability.e2e-spec.ts:generic-api-key:28
+c401367bf06b42e5d9dec304622d11b8b9e6f9c6:src/modules/order/application/use-cases/checkout-order.use-case.spec.ts:generic-api-key:19
+c401367bf06b42e5d9dec304622d11b8b9e6f9c6:src/modules/order/interface/idempotency.interceptor.spec.ts:generic-api-key:17
+c401367bf06b42e5d9dec304622d11b8b9e6f9c6:test/integration/idempotency-interceptor.e2e-spec.ts:generic-api-key:16
+c401367bf06b42e5d9dec304622d11b8b9e6f9c6:test/integration/idempotency-store.e2e-spec.ts:generic-api-key:15
+edba85116d5c52b6d977721483a0db78ba036981:docker-compose.yml:curl-auth-user:75
+f153934ecdbc4e426e2e8cdc9227ad00677e4660:test/vitest-e2e.config.mts:generic-api-key:19

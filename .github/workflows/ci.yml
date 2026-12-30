@@ -80,6 +80,28 @@ jobs:
           version: 1.33.1
           advanced-security: false
 
+  # The whole history of the checked-out commit, not the diff: the repo is public, so a secret that a
+  # later commit removed is still leaked. Reviewed false positives are listed in .gitleaksignore.
+  secret-scan:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C /usr/local/bin gitleaks
+      # Redacted: the log of a public repo is public too.
+      - run: gitleaks git . --log-opts="HEAD" --redact=100 --no-banner --verbose
+
   # A job, not a workflow-level `paths` filter: CD chains off this workflow, so a red gateway run must
   # live here to block a deploy, and `paths` cannot scope a single job.
   gateway-changes:
@@ -190,3 +212,27 @@ jobs:
           path: ${{ steps.artifact.outputs.dir }}/coverage/merged/coverage-final.json
           if-no-files-found: warn
           retention-days: 14
+
+  # One result for the whole workflow, and the check to require if main is protected. The e2e checks are
+  # named after the workspace packages, so requiring those would leave every PR waiting for a check that a
+  # removed package never reports.
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [lint, test, workflow-lint, secret-scan, gateway-changes, gateway, e2e-suites, e2e]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        # Only the gateway job may be skipped, and only because nothing it tests changed.
+        run: |
+          failed=$(jq -r '
+            to_entries[]
+            | select(.value.result != "success")
+            | select((.key == "gateway" and .value.result == "skipped") | not)
+            | "\(.key): \(.value.result)"' <<< "$NEEDS")
+          if [ -n "$failed" ]; then
+            echo "$failed"
+            exit 1
+          fi

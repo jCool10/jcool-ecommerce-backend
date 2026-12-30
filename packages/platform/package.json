@@ -2,7 +2,7 @@
   "name": "@jcool/platform",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Nest infrastructure every service boots with: config, database, redis, observability, health, security",
   "files": [
     "dist"

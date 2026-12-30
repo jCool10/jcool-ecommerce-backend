@@ -12,6 +12,9 @@ overrides:
   proxy-addr: ^2.0.8
   # @temporalio/worker's bundler (webpack > postcss) pins 1.2.1 (GHSA-68fv-2mgg-jv7q).
   source-map-js: ^1.2.2
+  # Vitest pulls it in, and 8.2.6 fixes a remote code execution in the dev server. Not 8.4 before Vitest
+  # 5.1: with Vitest 5.0 it crashes while printing a failed global setup and hides the error.
+  vite: ~8.2.6
 
 # argon2 compiles from source when no prebuild matches the platform. The rest only verify or
 # optimize binaries that already arrive as platform packages.

@@ -10,17 +10,22 @@ import type {
   PaymentParticipantStatus,
   RefundOutcome,
   RefundResult,
+  SettleRefundInput,
+  SettleRefundResult,
 } from './public/payment-participant.port';
 import { CancelPaymentUseCase } from './use-cases/cancel-payment.use-case';
 import { CapturePaymentUseCase } from './use-cases/capture-payment.use-case';
 import { OpenPaymentSessionUseCase } from './use-cases/open-payment-session.use-case';
 import { RefundPaymentUseCase } from './use-cases/refund-payment.use-case';
+import { SettleFailedRefundUseCase } from './use-cases/settle-failed-refund.use-case';
 
-type ParticipantOutcome = OpenSessionResult['outcome'] | CaptureOutcome | CancelOutcome | RefundOutcome;
+type ParticipantOutcome =
+  OpenSessionResult['outcome'] | CaptureOutcome | CancelOutcome | RefundOutcome | SettleRefundResult['outcome'];
 
 const OUTCOME_LABEL: Record<ParticipantOutcome, TccBranchOutcome> = {
   OPENED: 'opened',
   CLOSED: 'closed',
+  REFUSED: 'refused',
   CAPTURED: 'captured',
   IDEMPOTENT: 'idempotent',
   NOT_CAPTURABLE: 'not_capturable',
@@ -32,6 +37,10 @@ const OUTCOME_LABEL: Record<ParticipantOutcome, TccBranchOutcome> = {
   PENDING: 'refund_pending',
   REFUND_FAILED: 'refund_failed',
   NOT_REFUNDABLE: 'not_refundable',
+  SETTLED: 'settled',
+  NOT_OWED: 'not_owed',
+  DISPUTED: 'disputed',
+  UNDERPAID: 'underpaid',
 };
 
 @Injectable()
@@ -41,6 +50,7 @@ export class PaymentParticipantFacade implements PaymentParticipant {
     private readonly capturePayment: CapturePaymentUseCase,
     private readonly cancelPayment: CancelPaymentUseCase,
     private readonly refundPayment: RefundPaymentUseCase,
+    private readonly settleFailedRefund: SettleFailedRefundUseCase,
     @Inject(PAYMENT_ORDER_REPOSITORY) private readonly headers: PaymentOrderRepositoryPort,
     @Inject(METRICS) private readonly metrics: MetricsPort,
   ) {}
@@ -73,6 +83,14 @@ export class PaymentParticipantFacade implements PaymentParticipant {
     return this.observe(
       'refund',
       () => this.refundPayment.execute(orderId, requestedBy),
+      (result) => result.outcome,
+    );
+  }
+
+  settleRefund(input: SettleRefundInput): Promise<SettleRefundResult> {
+    return this.observe(
+      'settle_refund',
+      () => this.settleFailedRefund.execute(input),
       (result) => result.outcome,
     );
   }

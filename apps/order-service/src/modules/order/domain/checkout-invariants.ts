@@ -53,7 +53,8 @@ export function evaluateCheckoutInvariants({ status, stock, payment }: SettledCh
   const refunded = status === OrderStatus.REFUNDED;
   const broken: CheckoutInvariantKind[] = [];
 
-  if (!paid && !refunded && (payment.header === 'CAPTURED' || payment.hasSucceededAttempt)) {
+  const returned = payment.header === 'REFUNDED';
+  if (!paid && !refunded && !returned && (payment.header === 'CAPTURED' || payment.hasSucceededAttempt)) {
     broken.push('captured_without_paid');
   }
   // REFUND_FAILED: the provider refused the refund, so the order went back to PAID with the money still taken.

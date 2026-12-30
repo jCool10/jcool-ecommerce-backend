@@ -2,7 +2,7 @@
   "name": "@jcool/order-service",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Owns orders, checkout idempotency and the CheckoutSaga worker; serves /orders and /admin/orders and consumes order-events",
   "engines": {
     "node": ">=22.9"

@@ -55,6 +55,7 @@ import {
   ORDERS_CREATED_TOTAL,
   ORDER_VALUE_MINOR,
   PAYMENT_CAPTURE_CONFLICT_TOTAL,
+  PAYMENT_RECONCILE_LAST_SUCCESS_TIMESTAMP_SECONDS,
   PAYMENT_REFUND_OWED_TOTAL,
   PAYMENT_REFUND_UNTRACKED_TOTAL,
   RATE_LIMIT_REJECTIONS_TOTAL,
@@ -120,9 +121,13 @@ export class BusinessMetrics implements MetricsPort {
     @InjectMetric(STOCK_GATE_WRITE_FAILURES_TOTAL) private readonly gateWriteFailures: Counter<string>,
     @InjectMetric(PAYMENT_CAPTURE_CONFLICT_TOTAL) private readonly captureConflicts: Counter<string>,
     @InjectMetric(PAYMENT_REFUND_UNTRACKED_TOTAL) private readonly untrackedRefunds: Counter<string>,
+    @InjectMetric(PAYMENT_RECONCILE_LAST_SUCCESS_TIMESTAMP_SECONDS)
+    private readonly reconcileLastSuccess: Gauge<string>,
     private readonly logger: PinoLogger,
   ) {
     logger.setContext(LOG_CONTEXT);
+    // A gauge without labels is born at 0, which would read as a sweep that last succeeded in 1970.
+    reconcileLastSuccess.remove();
   }
 
   recordOrderCreated(status: string): void {
@@ -276,6 +281,10 @@ export class BusinessMetrics implements MetricsPort {
 
   recordRefundUntracked(): void {
     this.safely('payment_refund_untracked', () => this.untrackedRefunds.inc());
+  }
+
+  recordReconcileSuccess(): void {
+    this.safely('payment_reconcile_last_success', () => this.reconcileLastSuccess.setToCurrentTime());
   }
 
   // Swallow-and-log: a telemetry error is logged (so it's not invisible) but never rethrown.

@@ -38,14 +38,20 @@ describe('Payment contract over the internal API (fake Stripe)', () => {
         const { providerSessionId } = await readPayment(app, orderId);
         await authorizeSession(app, providerSessionId, orderId);
       },
+      stripeRefusesSession: (orderId) => Promise.resolve(gateway.refuseSession(orderId)),
       stripeFailsCapture: async (orderId) => gateway.failCapture(await intentOf(orderId), 'timeout'),
       stripeRefundPending: async (orderId) => gateway.failRefund(await intentOf(orderId), 'refund_pending'),
       stripeFailsRefund: async (orderId) => gateway.failRefund(await intentOf(orderId), 'refund_fails'),
       refundOutOfBand: async (orderId) => {
         gateway.outOfBandRefund(await intentOf(orderId));
       },
+      bankDisputes: async (orderId) => {
+        disputes.set(orderId, gateway.openDispute(await intentOf(orderId)));
+      },
+      bankReturnsCharge: (orderId) => Promise.resolve(gateway.moveDispute(disputes.get(orderId) as string, 'lost')),
     });
   });
+  const disputes = new Map<string, string>();
 
   async function intentOf(orderId: string): Promise<string> {
     const { providerIntentId } = await readPayment(app, orderId);

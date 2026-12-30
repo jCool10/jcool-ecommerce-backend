@@ -96,13 +96,15 @@ describe('replay-dlq CLI', () => {
     }
   }
 
-  beforeAll(() => {
+  beforeAll(async () => {
     vi.stubEnv('REDIS_URL', 'redis://localhost:6379');
     vi.stubEnv('DATABASE_URL', 'postgres://localhost:5432/test');
     vi.stubEnv('QUEUE_CONSUMER_ATTEMPTS', String(ATTEMPTS));
     vi.stubEnv('QUEUE_CONSUMER_BACKOFF_MS', String(BACKOFF_MS));
     vi.stubEnv('ORDER_PAID_CONSUMER_ATTEMPTS', String(ORDER_PAID_ATTEMPTS));
-  });
+    // The first import loads the CLI's whole dependency graph, which on a busy machine outlasts a test's timeout.
+    await runCli('--queue', 'api-events');
+  }, 60_000);
 
   afterEach(() => {
     process.exitCode = undefined;

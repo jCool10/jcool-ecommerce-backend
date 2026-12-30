@@ -2,7 +2,7 @@
   "name": "@jcool/gateway",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Caddy in front of the services: the public site before the api and the private load balancer over the id-service replicas",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",

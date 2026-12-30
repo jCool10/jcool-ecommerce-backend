@@ -9,7 +9,12 @@ import { decidePaymentOrderOp } from '../../domain/payment-order-fence';
 import { PaymentOrderStatus } from '../../domain/payment-order-status';
 import { PaymentStatus } from '../../domain/payment-status';
 import { Payment } from '../../domain/payment.entity';
-import { PAYMENT_GATEWAY, type GatewaySession, type PaymentGatewayPort } from '../ports/payment-gateway.port';
+import {
+  PAYMENT_GATEWAY,
+  SessionRefusedError,
+  type GatewaySession,
+  type PaymentGatewayPort,
+} from '../ports/payment-gateway.port';
 import { PAYMENT_ORDER_REPOSITORY, type PaymentOrderRepositoryPort } from '../ports/payment-order-repository.port';
 import {
   DuplicateActivePaymentError,
@@ -28,7 +33,8 @@ type Probe = { result: OpenSessionResult } | { retiring: Payment | null };
 /**
  * Opens a manual-capture session under the order's header, act-then-check: tx1 claims the header,
  * Stripe is called with no transaction open, and tx2 inserts the payment only if the header is still
- * OPEN and nothing else became active. A cancel that slips in between always wins.
+ * OPEN and nothing else became active. A cancel that slips in between always wins; a concurrent open
+ * that got in first has its session handed back.
  */
 @Injectable()
 export class OpenPaymentSessionUseCase {
@@ -51,14 +57,60 @@ export class OpenPaymentSessionUseCase {
   }
 
   async execute(input: OpenSessionInput): Promise<OpenSessionResult> {
-    const { orderId, expiresAt } = input;
-    // Stripe refuses an `expires_at` this close, so there is no session to offer.
-    if (expiresAt.getTime() < Date.now() + this.minLeadMs) return CLOSED;
-
-    const amountMinor = input.amountMinor;
+    const { orderId, amountMinor, expiresAt } = input;
     const currency = input.currency.toUpperCase();
-    const current = await this.transactionRunner.run(async (tx) => {
-      await this.headers.insertOpen(tx, { orderId, amountMinor, currency });
+
+    const probe = await this.current(input, currency);
+    if ('result' in probe) return probe.result;
+    // Only a new session needs the lead; one the buyer already has open stays good to its last minute.
+    if (this.tooLateToOpen(expiresAt)) return CLOSED;
+
+    const paymentId = await mintOne(this.idGenerator);
+    let session: GatewaySession;
+    try {
+      session = await this.gateway.createSession({
+        orderId,
+        amountMinor,
+        currency,
+        idempotencyKey: uuidv7(),
+        captureMethod: 'manual',
+        expiresAt,
+      });
+    } catch (error) {
+      if (!(error instanceof SessionRefusedError)) throw error;
+      this.logger.error({ orderId, amountMinor, currency, err: error }, 'the gateway refused the charge for good');
+      return { outcome: 'REFUSED', reason: error.reason };
+    }
+
+    const created = await this.insertIfStillOpen(input, currency, session, paymentId, probe.retiring);
+    if (!created) {
+      // The URL never left this service, so a session we cannot close is unreachable anyway.
+      await this.gateway.expireSession(session.providerSessionId).catch((error: unknown) => {
+        this.logger.error({ orderId, err: toError(error) }, 'could not close a session the order no longer wants');
+      });
+      const winner = await this.current(input, currency);
+      return 'result' in winner ? winner.result : CLOSED;
+    }
+    return {
+      outcome: 'OPENED',
+      paymentId,
+      providerSessionId: session.providerSessionId,
+      redirectUrl: session.redirectUrl,
+      clientSecret: session.clientSecret,
+    };
+  }
+
+  // Stripe refuses an `expires_at` this close.
+  private tooLateToOpen(expiresAt: Date): boolean {
+    return expiresAt.getTime() < Date.now() + this.minLeadMs;
+  }
+
+  /** What the order's header and current attempt already settle, or the attempt a new session replaces. */
+  private async current(input: OpenSessionInput, currency: string): Promise<Probe> {
+    const { orderId, amountMinor } = input;
+    const claims = !this.tooLateToOpen(input.expiresAt);
+    const found = await this.transactionRunner.run(async (tx) => {
+      if (claims) await this.headers.insertOpen(tx, { orderId, amountMinor, currency });
       const header = await this.headers.findForUpdate(tx, orderId);
       if (!header || decidePaymentOrderOp('open_session', header.status) === 'closed') return null;
       if (header.amountMinor !== amountMinor || header.currency?.toUpperCase() !== currency) {
@@ -74,36 +126,7 @@ export class OpenPaymentSessionUseCase {
       }
       return { active: await this.payments.findActiveByOrderIdForUpdate(tx, orderId) };
     });
-    if (!current) return CLOSED;
-
-    const probe = await this.probe(current.active);
-    if ('result' in probe) return probe.result;
-
-    const paymentId = await mintOne(this.idGenerator);
-    const session = await this.gateway.createSession({
-      orderId,
-      amountMinor,
-      currency,
-      idempotencyKey: uuidv7(),
-      captureMethod: 'manual',
-      expiresAt,
-    });
-
-    const created = await this.insertIfStillOpen(input, currency, session, paymentId, probe.retiring);
-    if (!created) {
-      // The URL never left this service, so a session we cannot close is unreachable anyway.
-      await this.gateway.expireSession(session.providerSessionId).catch((error: unknown) => {
-        this.logger.error({ orderId, err: toError(error) }, 'could not close a session the order no longer wants');
-      });
-      return CLOSED;
-    }
-    return {
-      outcome: 'OPENED',
-      paymentId,
-      providerSessionId: session.providerSessionId,
-      redirectUrl: session.redirectUrl,
-      clientSecret: session.clientSecret,
-    };
+    return found ? this.probe(found.active) : { result: CLOSED };
   }
 
   // The current attempt decides whether a new session may open: reuse it while Stripe still offers

@@ -12,8 +12,11 @@ import { OrderItem } from '../../domain/order-item.entity';
 import { OrderStatus } from '../../domain/order-status';
 import { Order } from '../../domain/order.entity';
 import { CheckoutSagaActivities } from './checkout-saga.activities';
+import type { CompensationInput } from './checkout-saga.contract';
 
 const ORDER_ID = 'order-1';
+
+const compensation = (reason: CompensationInput['reason']): CompensationInput => ({ orderId: ORDER_ID, reason });
 
 describe('CheckoutSagaActivities', () => {
   const build = () => {
@@ -34,6 +37,7 @@ describe('CheckoutSagaActivities', () => {
       capture: vi.fn<OrderPaymentParticipantPort['capture']>(),
       cancel: vi.fn<OrderPaymentParticipantPort['cancel']>(),
       refund: vi.fn<OrderPaymentParticipantPort['refund']>(),
+      settleRefund: vi.fn<OrderPaymentParticipantPort['settleRefund']>(),
       statusOf: vi.fn<OrderPaymentParticipantPort['statusOf']>(),
     };
     const logger = { setContext: vi.fn(), error: vi.fn(), warn: vi.fn() };
@@ -125,7 +129,7 @@ describe('CheckoutSagaActivities', () => {
     const { activities, inventory, env, signal } = build();
     inventory[method].mockResolvedValue(outcome);
 
-    await expect(env.run(activities[activity], { orderId: ORDER_ID, reason: 'EXPIRED' })).resolves.toBeUndefined();
+    await expect(env.run(activities[activity], compensation('EXPIRED'))).resolves.toBeUndefined();
     expect(inventory[method]).toHaveBeenCalledWith(ORDER_ID, signal);
   });
 
@@ -133,9 +137,7 @@ describe('CheckoutSagaActivities', () => {
     const { activities, payment, env, signal } = build();
     payment.cancel.mockResolvedValue(outcome);
 
-    await expect(
-      env.run(activities.cancelPayment, { orderId: ORDER_ID, reason: 'CANCELLED' }),
-    ).resolves.toBeUndefined();
+    await expect(env.run(activities.cancelPayment, compensation('CANCELLED'))).resolves.toBeUndefined();
     expect(payment.cancel).toHaveBeenCalledWith(ORDER_ID, signal);
   });
 
@@ -148,7 +150,7 @@ describe('CheckoutSagaActivities', () => {
       payment.cancel.mockResolvedValue('CAPTURED_CONFLICT');
 
       const failure = await env
-        .run(activities[activity], { orderId: ORDER_ID, reason: 'CAPTURE_FAILED' })
+        .run(activities[activity], compensation('CAPTURE_FAILED'))
         .catch((error: unknown) => error);
 
       expect(failure).toBeInstanceOf(ApplicationFailure);
@@ -165,7 +167,7 @@ describe('CheckoutSagaActivities', () => {
     const fault = new Error('lock timeout');
     inventory.release.mockRejectedValue(fault);
 
-    await expect(env.run(activities.releaseStock, { orderId: ORDER_ID, reason: 'EXPIRED' })).rejects.toBe(fault);
+    await expect(env.run(activities.releaseStock, compensation('EXPIRED'))).rejects.toBe(fault);
   });
 
   it('calls the port as it is at call time, so a patched method takes effect', async () => {
@@ -257,8 +259,8 @@ describe('CheckoutSagaActivities', () => {
       const { activities, inventory, metrics, env } = build();
       inventory[method].mockResolvedValueOnce('APPLIED').mockResolvedValueOnce('IDEMPOTENT');
 
-      await env.run(activities[activity], { orderId: ORDER_ID, reason: 'TRY_TIMEOUT' });
-      await env.run(activities[activity], { orderId: ORDER_ID, reason: 'TRY_TIMEOUT' });
+      await env.run(activities[activity], compensation('TRY_TIMEOUT'));
+      await env.run(activities[activity], compensation('TRY_TIMEOUT'));
 
       expect(metrics.recordSagaStep.mock.calls).toEqual([
         [kind, 'applied'],
@@ -271,7 +273,7 @@ describe('CheckoutSagaActivities', () => {
       const { activities, payment, metrics, env } = build();
       payment.cancel.mockResolvedValue(outcome);
 
-      await env.run(activities.cancelPayment, { orderId: ORDER_ID, reason: 'LATE_AUTHORIZATION' });
+      await env.run(activities.cancelPayment, compensation('LATE_AUTHORIZATION'));
 
       expect(metrics.recordSagaStep).toHaveBeenCalledExactlyOnceWith('cancel_payment', outcome.toLowerCase());
       expect(metrics.recordCompensation).toHaveBeenCalledExactlyOnceWith('cancel_payment', 'late_authorization');
@@ -281,7 +283,7 @@ describe('CheckoutSagaActivities', () => {
       const { activities, payment, metrics, env } = build();
       payment.cancel.mockResolvedValue('IDEMPOTENT');
 
-      await env.run(activities.cancelPayment, { orderId: ORDER_ID, reason: 'CANCELLED' });
+      await env.run(activities.cancelPayment, compensation('CANCELLED'));
 
       expect(metrics.recordSagaStep).toHaveBeenCalledExactlyOnceWith('cancel_payment', 'idempotent');
       expect(metrics.recordCompensation).not.toHaveBeenCalled();
@@ -297,7 +299,7 @@ describe('CheckoutSagaActivities', () => {
       inventory.restock.mockResolvedValue('CONFLICT');
       payment.cancel.mockResolvedValue('CAPTURED_CONFLICT');
 
-      await env.run(activities[activity], { orderId: ORDER_ID, reason: 'EXPIRED' }).catch(() => undefined);
+      await env.run(activities[activity], compensation('EXPIRED')).catch(() => undefined);
 
       expect(metrics.recordSagaStep).toHaveBeenCalledExactlyOnceWith(step, label);
       expect(metrics.recordCompensation).not.toHaveBeenCalled();
