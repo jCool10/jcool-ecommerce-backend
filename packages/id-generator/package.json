@@ -2,7 +2,7 @@
   "name": "@jcool/id-generator",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Synchronous 63-bit id minting for one node id",
   "files": [
     "dist"

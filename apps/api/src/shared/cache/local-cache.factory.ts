@@ -8,7 +8,7 @@ import { LocalCacheStore } from './local-cache.store';
 export class LocalCacheFactory {
   private readonly enabled: boolean;
   private readonly maxWeight: number;
-  private readonly stores = new Map<CacheName, LocalCacheStore<NonNullable<unknown>>>();
+  private readonly stores = new Map<CacheName, { readonly weight: number }>();
 
   constructor(config: ConfigService) {
     this.enabled = config.getOrThrow<boolean>('cache.l1Enabled');

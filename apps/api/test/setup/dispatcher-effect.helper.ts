@@ -11,7 +11,7 @@ import type {
  * the real handler until a test mocks it to fail or to stall there.
  */
 export function spyOnEffect(dispatcher: DomainEventDispatcher) {
-  const prepare = dispatcher.prepare.bind(dispatcher) as DomainEventDispatcher['prepare'];
+  const prepare = dispatcher.prepare.bind(dispatcher);
   const effect = vi.fn<DomainEventHandler>(async (job: DomainEventJob, tx: DrizzleTx) => (await prepare(job))(tx));
   vi.spyOn(dispatcher, 'prepare').mockImplementation((job) => Promise.resolve((tx) => effect(job, tx)));
   return effect;

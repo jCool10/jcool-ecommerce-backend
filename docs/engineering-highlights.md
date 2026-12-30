@@ -112,7 +112,7 @@ The two-replica case is pinned where a second run would act: the payment reconci
 
 ## Measured performance
 
-The first three sets of numbers below are from k6 against the **live Railway deployment**, not a local run and not a projection; the [local controlled rig](#local-controlled-rig) after them is where a bottleneck can be attributed. The live runs use an anonymous read profile (health, catalog list, product detail) from one client against `https://jcool-ecommerce.up.railway.app`. Those scripts are gone; the suite that replaced them targets the local rig only and is not in the repository.
+The first three sets of numbers below are from k6 against the **live Railway deployment**, not a local run and not a projection; the [local controlled rig](#local-controlled-rig) after them is where a bottleneck can be attributed. The live runs date from September 2026, before any service was split out of the monolith, and the deployment is paused now. They use an anonymous read profile (health, catalog list, product detail) from one client. Those scripts are gone; the suite that replaced them targets the local rig only and is not in the repository.
 
 **Read this before reading the numbers.** They are client-side timings taken from a single machine in Vietnam against a deployment in another region, so **the round trip dominates every figure**. The measured TCP connect time is **≈90 ms**, and `GET /health/live` — which touches no database, no cache, and no authentication — still costs **≈305 ms**. That ~305 ms is the floor of the path, not the cost of the application. What the application costs is the *gap above that floor*, and the whole point of the table is that there barely is one.
 
@@ -126,7 +126,7 @@ Offered under the app-wide IP throttle so the app is measured rather than the ra
 | `GET /products` | cached list, page 1 | 296.1 ms | 311.9 ms | 422.5 ms | 622.5 ms |
 | `GET /products/:slug` | cached detail | 297.1 ms | 310.4 ms | 449.9 ms | 639.2 ms |
 
-**A cached catalog read is within ~1.5 ms of a no-op liveness probe at the median**, and within ~7 ms at the minimum. The SWR cache and the generation-based invalidation are doing what [Performance and caching](#performance-and-caching) claims: at steady state a product read does not reach Postgres, and the residual cost is too small to separate from network jitter.
+**A cached catalog read is within ~1.5 ms of a no-op liveness probe at the median**, and within ~7 ms at the minimum. The SWR cache and the generation-based invalidation are doing what [Performance and caching](#performance-and-caching) claims: at steady state the product itself comes from Redis, and the residual cost is too small to separate from network jitter. A read of a product with images still asks Postgres for their storage keys, unless `CACHE_L1_ENABLED` keeps them in memory.
 
 ### Load — 50 req/s, 30 s, 1,500 requests
 
@@ -140,9 +140,9 @@ Offered under the app-wide IP throttle so the app is measured rather than the ra
 
 ### Saturation — 150 req/s offered, 30 s
 
-Achieved **≈81 req/s**; the remaining **28 % answered `429`** and one request returned `5xx`. Latency on the requests that *were* served stayed flat (median 306 ms, p95 640 ms) — the deployment sheds load rather than degrading under it, which is the correct failure mode.
+k6 got through **≈81 req/s**, 54 % of what it offered; the rest never completed inside the run, and the raw output that would say why was not kept. Of the requests it did complete, **28 % answered `429`** and one returned `5xx`. Latency on the requests that *were* served stayed flat (median 306 ms, p95 640 ms). The `429`s are the per-IP rate limiter holding one client to its quota, not load shedding, so this run says nothing about how the application behaves when overloaded; [Runtime sizing](#runtime-sizing) does.
 
-Those `429`s are also where the `TRUST_PROXY` gap in [Known limits](./system-architecture.md#known-limits) showed itself: k6 reuses connections, so many requests share one proxy peer address and *do* trip the 100/60 s tier — while a client opening a fresh connection per request never does. Same offered load, opposite outcome, decided by connection reuse rather than by who is calling.
+Those `429`s are also where the `TRUST_PROXY` gap that [the gateway later closed](./system-architecture.md#caddy-gateway-as-the-public-entry-and-trust_proxy) showed itself: k6 reuses connections, so many requests shared one proxy peer address and *did* trip the 100/60 s tier — while a client opening a fresh connection per request never did. Same offered load, opposite outcome, decided by connection reuse rather than by who is calling.
 
 **The ceiling here is not attributed.** It could be the single Railway container, the platform edge, the client, or the WAN path, and a single-client run from one continent away cannot tell them apart. Calling ~81 req/s "the application's capacity" would be dishonest. The experiments that *can* attribute a bottleneck run against the local stack, where Prometheus is scrapable and the `route:http_request_duration_seconds:p99` recording rules are authoritative — see [Local controlled rig](#local-controlled-rig).
 

@@ -4,7 +4,7 @@
   "description": "Single-store e-commerce backend (NestJS modular monolith) — interview deep-dive playground",
   "author": "",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": {
     "node": ">=22.9"
   },

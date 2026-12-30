@@ -78,7 +78,7 @@ export const appConfig = () => ({
       .map((origin) => origin.trim())
       .filter(Boolean),
     // Base URL for links in outbound email (verification, reset).
-    publicUrl: process.env.APP_PUBLIC_URL ?? 'http://localhost:3000',
+    publicUrl: process.env.APP_PUBLIC_URL ?? 'http://localhost:8080',
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
     // How long /health/ready keeps 503-ing after SIGTERM before the server closes (graceful drain).
     // 0 = shut down immediately (tests/dev); set ~5000 under a load balancer.

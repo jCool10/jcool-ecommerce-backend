@@ -251,7 +251,7 @@ describe('Catalog search sync (integration, real Postgres + Redis + Elasticsearc
     const first = await relayJobFor(productId);
 
     const port = searchPort();
-    const write = port.write.bind(port) as CatalogSearchPort['write'];
+    const write = port.write.bind(port);
     let entered!: () => void;
     const stalled = new Promise<void>((resolve) => (entered = resolve));
     let release!: () => void;
@@ -411,7 +411,7 @@ describe('Catalog search sync (integration, real Postgres + Redis + Elasticsearc
       const rename = await relayJobFor(seeded.id);
 
       const port = searchPort();
-      const write = port.write.bind(port) as CatalogSearchPort['write'];
+      const write = port.write.bind(port);
       vi.spyOn(port, 'write').mockImplementationOnce(async (changes) => {
         await send('patch', `/admin/products/${edited}`, { name: 'Copper Kettle' }).expect(200);
         const edit = await relayJobFor(edited);

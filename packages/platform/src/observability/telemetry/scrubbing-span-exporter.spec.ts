@@ -138,14 +138,16 @@ describe('ScrubbingSpanExporter', () => {
     expect(scrubbed.status.message).toBe('no account for [redacted]');
   });
 
-  // A client picks the request path and the user agent, and scrubbing runs on the event loop.
+  // A client picks the request path and the user agent, and scrubbing runs on the event loop. CPU time,
+  // not elapsed time, so a busy machine cannot fail it: linear takes about 15 ms, quadratic seconds.
   it('scrubs a long unbroken string in time proportional to its length', () => {
     const run = 'a'.repeat(32_000);
-    const started = performance.now();
+    const started = process.cpuUsage();
 
     const attributes = scrubbedAttributes({ 'url.path': `/products/${run}`, 'user_agent.original': `${run}@${run}` });
 
-    expect(performance.now() - started).toBeLessThan(150);
+    const { user, system } = process.cpuUsage(started);
+    expect((user + system) / 1_000).toBeLessThan(150);
     expect(attributes['url.path']).toBe(`/products/${run}`);
   });
 

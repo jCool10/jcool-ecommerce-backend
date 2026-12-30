@@ -2,7 +2,7 @@
   "name": "@jcool/internal-contracts",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Paths, bodies and outcome tables of the internal service-to-service APIs, shared by both ends and their stubs",
   "files": [
     "dist"

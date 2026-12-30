@@ -8,8 +8,7 @@
     "noEmit": true,
     "types": ["node"],
     "skipLibCheck": true,
-    "strictNullChecks": true,
-    "noImplicitAny": true,
+    "strict": true,
     "forceConsistentCasingInFileNames": true
   },
   "include": ["src"]

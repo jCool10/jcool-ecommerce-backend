@@ -2,7 +2,7 @@
   "name": "@jcool/testing",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Test doubles shared by every app's specs, consumed as TypeScript source by the test runner",
   "exports": {
     "./*": "./src/*.ts"

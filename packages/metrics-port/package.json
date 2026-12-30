@@ -2,7 +2,7 @@
   "name": "@jcool/metrics-port",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "The metrics seam application code records through: types and a DI token, no prom-client",
   "files": [
     "dist"

@@ -2,7 +2,7 @@
   "name": "@jcool/auth-verifier",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "The one access-token check every service runs: ES256, then denylist and session epoch",
   "files": [
     "dist"

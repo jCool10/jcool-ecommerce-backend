@@ -2,7 +2,7 @@
   "name": "@jcool/messaging",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Transactional outbox, inbox, BullMQ relay, consumers, dead letters and replay, shared by every service that publishes or consumes events",
   "files": [
     "dist"

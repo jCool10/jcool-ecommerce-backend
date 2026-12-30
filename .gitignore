@@ -19,7 +19,7 @@ coverage/
 # pg_dump output carries every row.
 *.dump
 
-# Local observability secret (Phase 5): the real Prometheus scrape token, mounted into the
+# Local observability secret: the real Prometheus scrape token, mounted into the
 # Prometheus container. Must match the app's METRICS_TOKEN. Only the .example template is committed.
 infra/prometheus/secrets/metrics-token
 

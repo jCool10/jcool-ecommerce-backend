@@ -11,9 +11,7 @@
     "outDir": "./dist",
     "types": ["node", "vitest/globals"],
     "skipLibCheck": true,
-    "strictNullChecks": true,
-    "noImplicitAny": true,
-    "forceConsistentCasingInFileNames": true
+    "strict": true,    "forceConsistentCasingInFileNames": true
   },
   "include": ["src", "test"]
 }

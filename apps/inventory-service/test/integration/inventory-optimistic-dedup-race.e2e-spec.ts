@@ -2,7 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { and, eq, sql } from 'drizzle-orm';
 import type { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { DRIZZLE, PG_POOL, type DrizzleDB, type DrizzleTx } from '../../src/database';
+import { DRIZZLE, PG_POOL, type DrizzleDB } from '../../src/database';
 import * as schema from '../../src/database/schema';
 import {
   STOCK_REPOSITORY,
@@ -21,7 +21,7 @@ const ORDER = testId();
 const STOCK = 10;
 const QUANTITY = 1;
 
-type Hold = (tx: DrizzleTx, orderId: string, lines: ReservationLine[], options: HoldOptions) => Promise<void>;
+type Hold = StockRepositoryPort['reserveOptimistic'];
 
 const holdOptions = (): HoldOptions => ({ expiresAt: new Date(Date.now() + 60 * 60_000), reservationIds: [testId()] });
 
