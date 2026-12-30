@@ -77,6 +77,8 @@ describe('checkout saga env', () => {
       ['CHECKOUT_RESERVING_ORPHAN_SEC', '0', false],
       ['CHECKOUT_RETRY_AFTER_SEC', '0', false],
       ['CHECKOUT_RETRY_AFTER_SEC', '1', true],
+      ['CHECKOUT_MAX_IN_FLIGHT', '-1', false],
+      ['CHECKOUT_MAX_IN_FLIGHT', '0', true],
       ['SAGA_AUTH_GRACE_SEC', '-1', false],
       ['SAGA_AUTH_GRACE_SEC', '0', true],
       ['SAGA_ACTIVITY_TIMEOUT_MS', '999', false],

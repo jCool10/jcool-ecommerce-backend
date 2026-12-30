@@ -73,7 +73,8 @@ Besides the platform variables (`NODE_ENV`, `PORT`, `DATABASE_URL`, `DB_*`, `RED
 | `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE` | `localhost:7233`, `jcool`, `checkout-saga` | Required in production. |
 | `TEMPORAL_WORKER_ENABLED` | `true` | |
 | `TEMPORAL_WORKER_SHUTDOWN_GRACE_MS`, `TEMPORAL_WORKER_SHUTDOWN_FORCE_MS` | `4000`, `4000` | Part of the shutdown budget below. |
-| `CHECKOUT_*`, `SAGA_*` | see `checkout-saga.config.ts` | The payment deadline, the Try and wait budgets, the reaper and the saga's retries. |
+| `CHECKOUT_MAX_IN_FLIGHT` | `0` (off) | Checkouts waiting for their answer at once, per replica; one more gets `503` with `Retry-After` ([RUNBOOK](../../RUNBOOK.md#checkouts-pile-up-in-the-order-service)). |
+| Other `CHECKOUT_*`, `SAGA_*` | see `checkout-saga.config.ts` | The payment deadline, the Try and wait budgets, the reaper and the saga's retries. |
 | `CHECKOUT_INVARIANT_*` | enabled, every minute | `CHECKOUT_INVARIANT_NOT_BEFORE` is unset outside a cut-over. |
 | `REFUND_WAIT_MS` | `10000` | How long the admin refund waits for its run before answering `202`. |
 | `REFUND_PENDING_POLL_BASE_MS`, `REFUND_PENDING_POLL_MAX_MS` | `60000`, `3600000` | The backoff for a refund Stripe holds; max must be at least base and at least `600000`, so a month of polling stays inside Temporal's history limit. |

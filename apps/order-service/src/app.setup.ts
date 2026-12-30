@@ -5,6 +5,7 @@ import { DocumentBuilder, type OpenAPIObject, SwaggerModule } from '@nestjs/swag
 import helmet from 'helmet';
 import { swaggerContentSecurityPolicy } from '@jcool/platform/interface';
 import { LoadSheddingMiddleware } from '@jcool/platform/resilience';
+import { CheckoutAdmissionMiddleware } from './modules/order/interface/checkout-admission.middleware';
 
 /** What main.ts adds on top of the module graph, shared so the e2e app is the one that ships. */
 export function configureApp(app: NestExpressApplication): void {
@@ -29,6 +30,7 @@ export function configureApp(app: NestExpressApplication): void {
 
   // Ahead of every Nest middleware: a refused checkout must leave no order, key or saga behind.
   app.use(app.get(LoadSheddingMiddleware).handle);
+  app.use(app.get(CheckoutAdmissionMiddleware).handle);
 
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
 }

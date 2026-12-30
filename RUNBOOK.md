@@ -142,6 +142,7 @@ Conventions used below:
   - [The order-service](#the-order-service)
     - [Checkout answers 503 with the api up](#checkout-answers-503-with-the-api-up)
     - [`order.paid` waits for the user-service](#orderpaid-waits-for-the-user-service)
+    - [Checkouts pile up in the order-service](#checkouts-pile-up-in-the-order-service)
   - [Standing exceptions](#standing-exceptions)
 
 ---
@@ -1724,8 +1725,8 @@ No process sees both values of a rule below, so nothing checks it at boot, with 
 ### Per-caller internal tokens
 
 Every internal API admits each caller by a token of its own, and each route lists the callers it admits ([decision record](./docs/system-architecture.md#internal-apis-admit-callers-by-a-token-each)). A pair is one (caller, target), and it rotates alone:
-
 **Before deploying the order-service's 10 + 10 saga slots,** look for an environment that sets `DB_POOL_MAX` itself: below 30 the service refuses to boot. Raise or unset it first, or lower the two `SAGA_*_CONCURRENCY` variables with it. The pool is per replica, and a deploy runs old and new replicas side by side, so keep `replicas × DB_POOL_MAX × 2` under the `max_connections` of `order-postgres`. One replica at 32 needs 64 of Postgres's default 100; two need 128, so raise `max_connections` before the second replica.
+
 
 | Callee            | Caller            | Callee's variable                                         | Caller's variable                     | Routes                                                               |
 | ----------------- | ----------------- | --------------------------------------------------------- | ------------------------------------- | -------------------------------------------------------------------- |
@@ -2400,3 +2401,13 @@ Anything here that suppresses a gate must carry an expiry date and an owner. An 
 | Gate | Exception | Expires | Reason                                                           |
 | ---- | --------- | ------- | ---------------------------------------------------------------- |
 | —    | none      | —       | `pnpm audit --prod --audit-level high` is clean as of 2026-09-18 |
+### Checkouts pile up in the order-service
+
+A checkout waits up to `CHECKOUT_RESERVE_WAIT_MS` (6000) for its saga. When sagas fall behind, waiting checkouts can take every `HTTP_MAX_IN_FLIGHT` slot of the process, and `/pay` and order reads are then refused with them. `CHECKOUT_MAX_IN_FLIGHT` caps `POST /orders` alone, per replica: past it a checkout gets `503` with `Retry-After: CHECKOUT_RETRY_AFTER_SEC` (5) and `"message": "Checkout is overloaded, retry later"`, before anything is written, and the same `Idempotency-Key` can be sent again.
+
+It is `0`, off, by default. Set it when `http_requests_shed_total{job="jcool-order"}` rises while the api is fine, to a value well below `HTTP_MAX_IN_FLIGHT` so that payments and reads keep the difference. It limits how many wait, not how fast sagas run: a refusal rate that holds means the sagas need capacity.
+
+```promql
+sum(rate(checkout_admission_refused_total{job="jcool-order"}[5m]))   # refused per second
+```
+

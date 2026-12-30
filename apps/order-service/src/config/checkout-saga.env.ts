@@ -54,6 +54,12 @@ export function CheckoutSagaEnv<TBase extends EnvBase>(Base: TBase) {
     CHECKOUT_RETRY_AFTER_SEC?: number;
 
     @IsOptional()
+    @StrictInt()
+    @IsInt()
+    @Min(0)
+    CHECKOUT_MAX_IN_FLIGHT?: number;
+
+    @IsOptional()
     @IsStrictBoolean()
     CHECKOUT_REAPER_ENABLED?: string;
 
