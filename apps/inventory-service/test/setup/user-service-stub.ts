@@ -61,8 +61,8 @@ export class UserServiceStub {
     return user.epoch;
   }
 
-  sign(user: StubUser, epoch = 0): Promise<string> {
-    return new SignJWT({ role: user.role, epoch })
+  sign(user: StubUser, epoch = 0, sid?: string): Promise<string> {
+    return new SignJWT({ role: user.role, epoch, ...(sid && { sid }) })
       .setProtectedHeader({ alg: 'ES256', kid: KID })
       .setIssuer(requiredEnv('JWT_ISSUER'))
       .setAudience(requiredEnv('JWT_AUDIENCE'))

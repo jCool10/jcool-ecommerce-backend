@@ -1,12 +1,22 @@
 import { ForbiddenException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Email } from '../../domain';
-import { PASSWORD_HASHER, type PasswordHasherPort, USER_REPOSITORY, type UserRepositoryPort } from '../ports';
+import type { User } from '../../domain/entities/user.entity';
+import {
+  LOGIN_BACKOFF,
+  type LoginBackoffPort,
+  LoginTemporarilyBlockedError,
+  PASSWORD_HASHER,
+  type PasswordHasherPort,
+  USER_REPOSITORY,
+  type UserRepositoryPort,
+} from '../ports';
 import { type AuthTokens, AuthTokensService } from '../services';
 
 export interface LoginUserInput {
   email: string;
   password: string;
+  ip: string;
 }
 
 // Identical 401 for "no such email" and "wrong password" — never reveal which.
@@ -25,6 +35,7 @@ export class LoginUserUseCase {
     @Inject(USER_REPOSITORY) private readonly userRepo: UserRepositoryPort,
     @Inject(PASSWORD_HASHER) private readonly passwordHasher: PasswordHasherPort,
     private readonly authTokensService: AuthTokensService,
+    @Inject(LOGIN_BACKOFF) private readonly loginBackoff: LoginBackoffPort,
     config: ConfigService,
   ) {
     this.requireVerifiedEmail = config.get<boolean>('auth.requireVerifiedEmail') ?? false;
@@ -32,26 +43,37 @@ export class LoginUserUseCase {
 
   async execute(input: LoginUserInput): Promise<AuthTokens> {
     const email = Email.of(input.email).value;
-    const user = await this.userRepo.findByEmail(email);
+    const attempt = { email, ip: input.ip };
 
-    if (!user) {
-      // Burn equivalent verify time, then fail with the same generic error.
-      await this.passwordHasher.verify(await this.getDummyHash(), input.password);
-      throw new UnauthorizedException(INVALID_CREDENTIALS);
-    }
+    const admission = await this.loginBackoff.admit(attempt);
+    if (!admission.allowed) throw new LoginTemporarilyBlockedError(admission.retryAfterSec);
 
-    if (!(await this.passwordHasher.verify(user.passwordHash, input.password))) {
-      throw new UnauthorizedException(INVALID_CREDENTIALS);
+    let user: User | null;
+    try {
+      user = await this.findByCredentials(email, input.password);
+    } catch (error) {
+      if (admission.counted) await this.loginBackoff.refund(email);
+      throw error;
     }
+    if (!user) throw new UnauthorizedException(INVALID_CREDENTIALS);
 
     if (this.requireVerifiedEmail && !user.isEmailVerified) {
+      await this.loginBackoff.succeeded(attempt);
       throw new ForbiddenException('Email not verified');
     }
 
-    // A password change committed after the verify: answered like a wrong password.
+    // A password change committed after the verify: answered like a wrong password, and trusted as little.
     const tokens = await this.authTokensService.issuePair(user);
     if (!tokens) throw new UnauthorizedException(INVALID_CREDENTIALS);
+    await this.loginBackoff.succeeded(attempt);
     return tokens;
+  }
+
+  private async findByCredentials(email: string, password: string): Promise<User | null> {
+    const user = await this.userRepo.findByEmail(email);
+    // An unknown email burns an equivalent verify.
+    const matches = await this.passwordHasher.verify(user?.passwordHash ?? (await this.getDummyHash()), password);
+    return matches ? user : null;
   }
 
   private getDummyHash(): Promise<string> {

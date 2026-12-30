@@ -28,7 +28,4 @@ export interface UserRepositoryPort {
    * (the insert hit the unique-index conflict), not that the write failed.
    */
   create(input: CreateUserInput): Promise<User | null>;
-
-  /** Idempotent — a no-op if already set. */
-  markEmailVerified(userId: string): Promise<void>;
 }

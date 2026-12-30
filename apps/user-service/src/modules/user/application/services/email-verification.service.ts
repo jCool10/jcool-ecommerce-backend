@@ -9,8 +9,6 @@ import {
   type EmailVerificationTokenRepositoryPort,
   MAILER,
   type MailerPort,
-  USER_REPOSITORY,
-  type UserRepositoryPort,
 } from '../ports';
 
 export interface VerificationRecipient {
@@ -25,7 +23,6 @@ export class EmailVerificationService {
   constructor(
     @Inject(EMAIL_VERIFICATION_TOKEN_REPOSITORY)
     private readonly emailVerificationTokenRepo: EmailVerificationTokenRepositoryPort,
-    @Inject(USER_REPOSITORY) private readonly userRepo: UserRepositoryPort,
     @Inject(MAILER) private readonly mailer: MailerPort,
     @Inject(AUTH_AUDIT) private readonly authAudit: AuthAuditPort,
     config: ConfigService,
@@ -35,14 +32,12 @@ export class EmailVerificationService {
 
   async issueAndSend(recipient: VerificationRecipient): Promise<void> {
     const rawToken = randomBytes(32).toString('base64url');
-    const tokenHash = sha256Hex(rawToken);
 
-    await this.emailVerificationTokenRepo.create({
+    await this.emailVerificationTokenRepo.issue({
       userId: recipient.id,
-      tokenHash,
+      tokenHash: sha256Hex(rawToken),
       expiresAt: new Date(Date.now() + this.ttlMs),
     });
-    await this.emailVerificationTokenRepo.invalidateOthersForUser(recipient.id, tokenHash);
     // Not awaited: this also serves the enumeration-safe routes, where waiting on a mail server would
     // make the existing-account branch measurably slower than the unknown-address one — the same answer,
     // told by the clock. The mailer never rejects (see MailerAdapter); the catch is only what `void` needs.
@@ -58,11 +53,8 @@ export class EmailVerificationService {
 
   /** One generic 400 covers invalid, expired and already-used tokens alike. */
   async verify(rawToken: string): Promise<{ userId: string }> {
-    const outcome = await this.emailVerificationTokenRepo.consume(sha256Hex(rawToken));
-    if (outcome.status === 'invalid') {
-      throw new BadRequestException('Invalid or expired verification token');
-    }
-    await this.userRepo.markEmailVerified(outcome.userId);
-    return { userId: outcome.userId };
+    const userId = await this.emailVerificationTokenRepo.redeem(sha256Hex(rawToken));
+    if (userId === null) throw new BadRequestException('Invalid or expired verification token');
+    return { userId };
   }
 }

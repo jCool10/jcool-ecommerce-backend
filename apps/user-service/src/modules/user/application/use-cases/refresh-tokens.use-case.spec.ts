@@ -76,7 +76,7 @@ describe('RefreshTokensUseCase', () => {
         reuseGraceMs: 20_000,
       },
     ]);
-    expect(claimsOf(result.accessToken)).toMatchObject({ sub: OWNER, role: 'CUSTOMER', epoch: 3 });
+    expect(claimsOf(result.accessToken)).toMatchObject({ sub: OWNER, role: 'CUSTOMER', sid: 'fam1', epoch: 3 });
     expect(result).toMatchObject({ userId: OWNER, expiresIn: signer.expiresIn });
   });
 

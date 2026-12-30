@@ -19,6 +19,7 @@ export class FakeRefreshTokenRepository implements RefreshTokenRepositoryPort {
   outcome: RotateOutcome = { status: 'invalid' };
   createOutcome: CreateRefreshTokenOutcome = { status: 'created', role: 'CUSTOMER', tokenEpoch: 0 };
   revokeAllEpoch: number | null = 1;
+  familyRevoked = true;
   readonly created: CreateRefreshTokenInput[] = [];
   readonly lookedUp: string[] = [];
   readonly rotations: RotateRefreshTokenInput[] = [];
@@ -66,7 +67,7 @@ export class FakeRefreshTokenRepository implements RefreshTokenRepositoryPort {
   revokeFamily(userId: string, familyId: string): Promise<boolean> {
     this.log.push('revokeFamily');
     this.revokedFamilies.push({ userId, familyId });
-    return Promise.resolve(true);
+    return Promise.resolve(this.familyRevoked);
   }
 
   deleteCollectable(): Promise<number> {

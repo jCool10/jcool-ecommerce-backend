@@ -15,6 +15,7 @@ export type AuthAuditEvent =
   | 'password.reset_requested'
   | 'password.reset'
   | 'password.changed'
+  | 'password.change_failed'
   | 'session.revoked'
   | 'role.changed'; // wired for a future admin role endpoint; nothing emits it yet
 

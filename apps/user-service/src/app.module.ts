@@ -11,6 +11,7 @@ import { HttpExceptionFilter } from '@jcool/platform/interface';
 import { MetricsModule } from '@jcool/platform/metrics';
 import { CanonicalLogInterceptor, ObservabilityLoggerModule, clsModuleOptions } from '@jcool/platform/observability';
 import { RedisDurabilityCheck, RedisModule } from '@jcool/platform/redis';
+import { InFlightInterceptor, LoadSheddingModule } from '@jcool/platform/resilience';
 import { RetentionModule } from '@jcool/platform/retention';
 import { ThrottlerSecurityModule } from '@jcool/platform/throttler';
 import configuration from './config/configuration';
@@ -34,6 +35,7 @@ import { UserModule } from './modules/user/user.module';
     MetricsModule,
     DrizzleModule.forRoot({ schema }),
     RedisModule,
+    LoadSheddingModule,
     RetentionModule,
     ScheduleModule.forRoot(),
     ThrottlerSecurityModule,
@@ -54,6 +56,7 @@ import { UserModule } from './modules/user/user.module';
   ],
   providers: [
     RedisDurabilityCheck,
+    { provide: APP_INTERCEPTOR, useClass: InFlightInterceptor },
     { provide: APP_INTERCEPTOR, useClass: CanonicalLogInterceptor },
     { provide: APP_FILTER, useClass: HttpExceptionFilter },
   ],

@@ -88,7 +88,12 @@ export class RefreshTokensUseCase {
       throw new UnauthorizedException(INVALID_REFRESH_TOKEN);
     }
 
-    const accessToken = await this.authTokensService.signAccess(outcome.userId, outcome.role, outcome.tokenEpoch);
+    const accessToken = await this.authTokensService.signAccess({
+      userId: outcome.userId,
+      role: outcome.role,
+      epoch: outcome.tokenEpoch,
+      sessionId: owner.familyId,
+    });
     return {
       accessToken,
       refreshToken: successor.raw,

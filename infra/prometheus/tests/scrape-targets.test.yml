@@ -183,9 +183,55 @@ tests:
         alertname: OrderScrapeDown
         exp_alerts: []
 
+  # And for the user-service, which signs everyone in.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="jcool-user", instance="user-service:3000"}'
+        values: '1x5 0x10 1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: UserScrapeDown
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: UserScrapeDown
+        exp_alerts:
+          - exp_labels:
+              job: jcool-user
+              instance: 'user-service:3000'
+              severity: page
+            exp_annotations:
+              summary: 'Prometheus has not scraped the user-service for 5 minutes'
+              description: 'The user-service is down, unreachable from Prometheus, or refusing the metrics token. Down, nobody can log in or refresh, so everyone is signed out as their access token expires; in any case the auth alerts are blind until it is scraped again. RUNBOOK → The user-service → UserScrapeDown.'
+      - eval_time: 20m
+        alertname: UserScrapeDown
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="jcool-user", instance="user-service:3000"}'
+        values: '_x10 1x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: UserScrapeDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: UserScrapeDown
+        exp_alerts:
+          - exp_labels:
+              job: jcool-user
+              severity: page
+            exp_annotations:
+              summary: 'Prometheus has not scraped the user-service for 5 minutes'
+              description: 'The user-service is down, unreachable from Prometheus, or refusing the metrics token. Down, nobody can log in or refresh, so everyone is signed out as their access token expires; in any case the auth alerts are blind until it is scraped again. RUNBOOK → The user-service → UserScrapeDown.'
+      - eval_time: 12m
+        alertname: UserScrapeDown
+        exp_alerts: []
+
   # A scraped service says nothing about another.
   - interval: 1m
     input_series:
+      - series: 'up{job="jcool-user", instance="user-service:3000"}'
+        values: '1x20'
       - series: 'up{job="jcool-api", instance="app:3000"}'
         values: '1x20'
       - series: 'up{job="jcool-inventory", instance="inventory-service:3000"}'
@@ -203,6 +249,9 @@ tests:
         exp_alerts: []
       - eval_time: 10m
         alertname: OrderScrapeDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: UserScrapeDown
         exp_alerts: []
       - eval_time: 10m
         alertname: InventoryScrapeDown

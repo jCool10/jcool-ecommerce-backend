@@ -3,6 +3,7 @@ import { PaymentStatus } from '../../domain/payment-status';
 import { PAYMENT_GATEWAY, type PaymentGatewayPort } from '../ports/payment-gateway.port';
 import { WEBHOOK_EVENT_REPOSITORY, type WebhookEventRepositoryPort } from '../ports/webhook-event-repository.port';
 import { TRANSACTION_RUNNER, type TransactionRunnerPort } from '../ports/transaction-runner.port';
+import { keepEventFacts } from '../mappers/keep-event-facts';
 import { mapEventToOutcome } from '../mappers/map-event-to-outcome';
 import { readCheckoutSession } from '../mappers/read-checkout-session';
 import { ProcessDisputeWebhookEventUseCase, type DisputeWebhookResult } from './process-dispute-webhook-event.use-case';
@@ -49,10 +50,12 @@ export class ProcessWebhookEventUseCase {
     headers: Record<string, string>,
   ): Promise<WebhookProcessResult | ParticipantWebhookResult> {
     // Verify BEFORE any DB write — a forged or replayed body must never reach the event log.
-    const verified = this.paymentGateway.verifyAndParseEvent(rawBody, headers);
-    if (verified.kind !== 'valid') {
-      return { outcome: 'rejected', reason: verified.kind };
+    const delivered = this.paymentGateway.verifyAndParseEvent(rawBody, headers);
+    if (delivered.kind !== 'valid') {
+      return { outcome: 'rejected', reason: delivered.kind };
     }
+    // Here, ahead of every path, so none of them can store the buyer's details.
+    const verified = { ...delivered, payload: keepEventFacts(delivered.payload) };
     const refund = await this.refundWebhookEvent.execute(verified);
     if (refund) return refund;
     const dispute = await this.disputeWebhookEvent.execute(verified);

@@ -95,6 +95,16 @@ describe('validate', () => {
     expect(names.filter((name) => refusal({ ...BASE, [name]: 'i'.repeat(31) })?.includes(name))).toEqual(names);
   });
 
+  it('keeps a libuv thread free of hashing', () => {
+    const hashing = (concurrent: string, threads?: string) =>
+      refusal({ ...BASE, ARGON2_MAX_CONCURRENT: concurrent, ...(threads && { UV_THREADPOOL_SIZE: threads }) });
+
+    expect([hashing('3'), hashing('4', '8'), hashing('1', '2')]).toEqual([null, null, null]);
+    expect(hashing('4')).toContain('ARGON2_MAX_CONCURRENT');
+    expect(hashing('8', '8')).toContain('ARGON2_MAX_CONCURRENT');
+    expect(refusal({ ...BASE, UV_THREADPOOL_SIZE: '1' })).toContain('ARGON2_MAX_CONCURRENT');
+  });
+
   it('requires TRUST_PROXY and APP_PUBLIC_URL in production', () => {
     expect(refusal({ ...BASE, NODE_ENV: 'production' })).toContain('TRUST_PROXY, APP_PUBLIC_URL');
     expect(

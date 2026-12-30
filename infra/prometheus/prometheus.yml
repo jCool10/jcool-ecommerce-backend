@@ -63,7 +63,7 @@ scrape_configs:
         port: 3000
         refresh_interval: 15s
 
-  # Down while the user-service profile is off; nothing alerts on it.
+  # Down while the user-service profile is off, and UserScrapeDown says so.
   - job_name: jcool-user
     metrics_path: /metrics
     authorization:

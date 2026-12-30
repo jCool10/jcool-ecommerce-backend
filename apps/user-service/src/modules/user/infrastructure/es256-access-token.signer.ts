@@ -8,6 +8,8 @@ export interface Es256SignerOptions {
   audience: string;
   /** Seconds. */
   expiresIn: number;
+  /** Off, a revoked session's access tokens live out their TTL. */
+  sessionClaim: boolean;
 }
 
 export class Es256AccessTokenSigner implements AccessTokenSignerPort {
@@ -20,9 +22,10 @@ export class Es256AccessTokenSigner implements AccessTokenSignerPort {
     this.expiresIn = options.expiresIn;
   }
 
-  sign({ sub, role, jti, epoch }: AccessTokenClaims): Promise<string> {
+  sign({ sub, role, jti, sid, epoch }: AccessTokenClaims): Promise<string> {
     const issuedAt = Math.floor(Date.now() / 1000);
-    return new SignJWT({ role, epoch })
+    const session = this.options.sessionClaim && sid !== undefined ? { sid } : {};
+    return new SignJWT({ role, epoch, ...session })
       .setProtectedHeader({ alg: 'ES256', kid: this.signingKeys.activeKid, typ: 'JWT' })
       .setSubject(sub)
       .setJti(jti)

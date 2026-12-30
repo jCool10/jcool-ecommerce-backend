@@ -14,6 +14,7 @@ import {
   ThrottleEnv,
   validateEnv,
 } from '@jcool/platform/config';
+import { ARGON2_MAX_CONCURRENT_DEFAULT } from './configuration';
 
 const PlatformEnv = RetentionEnv(
   MailEnv(ResilienceEnv(ObservabilityEnv(RedisEnv(DatabaseEnv(ThrottleEnv(AppEnv(EmptyEnv))))))),
@@ -55,6 +56,11 @@ export class EnvironmentVariables extends PlatformEnv {
   @Matches(POSITIVE_DURATION, { message: DURATION_MESSAGE })
   JWT_ACCESS_TTL?: string;
 
+  // Off only to go back: a session revoked without it keeps its access token until that expires.
+  @IsOptional()
+  @IsStrictBoolean()
+  ACCESS_TOKEN_SID_ENABLED?: string;
+
   @IsOptional()
   @Matches(POSITIVE_DURATION, { message: DURATION_MESSAGE })
   REFRESH_TOKEN_TTL?: string;
@@ -78,6 +84,10 @@ export class EnvironmentVariables extends PlatformEnv {
   AUTH_REQUIRE_VERIFIED_EMAIL?: string;
 
   @IsOptional()
+  @IsStrictBoolean()
+  LOGIN_BACKOFF_ENABLED?: string;
+
+  @IsOptional()
   @StrictInt()
   @IsInt()
   @Min(1)
@@ -94,6 +104,26 @@ export class EnvironmentVariables extends PlatformEnv {
   @IsInt()
   @Min(1)
   ARGON2_PARALLELISM?: number;
+
+  // Read by libuv itself, and declared for the check in `validate`.
+  @IsOptional()
+  @StrictInt()
+  @IsInt()
+  @Min(1)
+  UV_THREADPOOL_SIZE?: number;
+
+  // Hashes running at once, and hashes waiting for their turn.
+  @IsOptional()
+  @StrictInt()
+  @IsInt()
+  @Min(1)
+  ARGON2_MAX_CONCURRENT?: number;
+
+  @IsOptional()
+  @StrictInt()
+  @IsInt()
+  @Min(0)
+  ARGON2_MAX_QUEUED?: number;
 
   // The gateway's internal load balancer, never a single replica.
   @IsUrl({ require_tld: false, require_protocol: true, protocols: ['http', 'https'] })
@@ -162,8 +192,18 @@ export class EnvironmentVariables extends PlatformEnv {
   RETENTION_REFRESH_TOKEN_GRACE_DAYS?: number;
 }
 
+const LIBUV_DEFAULT_THREADS = 4;
+
 export function validate(config: Record<string, unknown>): EnvironmentVariables {
   const env = validateEnv(EnvironmentVariables, config);
+  // DNS lookups and token signing share the pool: with no thread to spare, each waits for a hash to end.
+  if (
+    (env.ARGON2_MAX_CONCURRENT ?? ARGON2_MAX_CONCURRENT_DEFAULT) >= (env.UV_THREADPOOL_SIZE ?? LIBUV_DEFAULT_THREADS)
+  ) {
+    throw new Error(
+      `Environment validation failed -> ARGON2_MAX_CONCURRENT: must be below UV_THREADPOOL_SIZE (${LIBUV_DEFAULT_THREADS} unless set)`,
+    );
+  }
   if (env.NODE_ENV === NodeEnv.Production) {
     const missing = [
       // Behind the gateway, unset keys every IP throttle on the gateway's address.

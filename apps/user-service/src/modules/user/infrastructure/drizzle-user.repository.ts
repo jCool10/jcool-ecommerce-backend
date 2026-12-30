@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq, isNull } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { DRIZZLE, type DrizzleDB, type DrizzleTx } from '../../../database';
 import { IdGeneratorService } from '../application/services/id-generator.service';
 import { users } from './schema/user.schema';
@@ -54,14 +54,5 @@ export class DrizzleUserRepository implements UserRepositoryPort {
       .onConflictDoNothing({ target: users.email })
       .returning();
     return row ? toDomain(row) : null;
-  }
-
-  // First verification wins: the IS NULL guard makes a repeat call a true no-op, so the stamp keeps
-  // recording when the address was verified rather than when it was last clicked.
-  async markEmailVerified(userId: string): Promise<void> {
-    await this.db
-      .update(users)
-      .set({ emailVerifiedAt: new Date() })
-      .where(and(eq(users.id, userId), isNull(users.emailVerifiedAt)));
   }
 }

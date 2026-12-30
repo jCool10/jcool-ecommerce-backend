@@ -101,7 +101,7 @@ describe('Auth (integration, real Postgres + Redis)', () => {
     async function issueToken(userId: string, expiresAt = new Date(Date.now() + 3_600_000)): Promise<string> {
       const raw = randomBytes(32).toString('base64url');
       const repo = app.get<EmailVerificationTokenRepositoryPort>(EMAIL_VERIFICATION_TOKEN_REPOSITORY);
-      await repo.create({ userId, tokenHash: sha256Hex(raw), expiresAt });
+      await repo.issue({ userId, tokenHash: sha256Hex(raw), expiresAt });
       return raw;
     }
 
@@ -182,7 +182,7 @@ describe('Auth (integration, real Postgres + Redis)', () => {
     async function issueResetToken(userId: string, expiresAt = new Date(Date.now() + 3_600_000)): Promise<string> {
       const raw = randomBytes(32).toString('base64url');
       const repo = app.get<PasswordResetTokenRepositoryPort>(PASSWORD_RESET_TOKEN_REPOSITORY);
-      await repo.create({ userId, tokenHash: sha256Hex(raw), expiresAt });
+      await repo.issue({ userId, tokenHash: sha256Hex(raw), expiresAt });
       return raw;
     }
 

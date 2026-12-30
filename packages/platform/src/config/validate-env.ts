@@ -7,6 +7,8 @@ export type EnvBase = new (...args: any[]) => object;
 
 export class EmptyEnv {}
 
+const EXAMPLE_SECRET_PREFIX = 'dev-only';
+
 export function validateEnv<T extends object>(schema: new () => T, config: Record<string, unknown>): T {
   const validated = plainToInstance(schema, config, {
     enableImplicitConversion: false,
@@ -24,5 +26,17 @@ export function validateEnv<T extends object>(schema: new () => T, config: Recor
     throw new Error(`Environment validation failed -> ${details}`);
   }
 
+  refuseExampleSecrets(config);
   return validated;
+}
+
+/** The .env.example secrets are public, so whoever reads the repository could sign or call with them. */
+function refuseExampleSecrets(config: Record<string, unknown>): void {
+  if (config.NODE_ENV !== 'production') return;
+  const names = Object.keys(config).filter((name) => String(config[name]).startsWith(EXAMPLE_SECRET_PREFIX));
+  if (names.length > 0) {
+    throw new Error(
+      `Environment validation failed -> ${names.join(', ')}: the .env.example placeholder is not allowed in production`,
+    );
+  }
 }

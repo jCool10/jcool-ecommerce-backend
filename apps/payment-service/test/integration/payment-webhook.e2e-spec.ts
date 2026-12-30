@@ -2,6 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { METRICS, type MetricsPort } from '@jcool/metrics-port';
+import { capturedStdout } from '@jcool/testing/captured-stdout';
 import type { DrizzleDB } from '../../src/database';
 import * as schema from '../../src/database/schema';
 import {
@@ -136,6 +137,32 @@ describe('Payment webhook (integration, real Postgres, real HMAC)', () => {
 
     expect((await webhookRows()).map((row) => row.status)).toEqual(['SKIPPED', 'SKIPPED']);
     expect(refundOwed).not.toHaveBeenCalled();
+  });
+
+  it("stores none of the buyer's details, and logs none when the store fails", async () => {
+    const event = checkoutSessionCompleted(ORPHAN_SESSION, { amountMinor: 1, currency: 'VND' }, { eventId: 'evt_pii' });
+    const { object } = (event as { data: { object: Record<string, unknown> } }).data;
+    object.customer_details = { email: 'canary@example.com', name: 'canary' };
+    const signed = signWebhook({ secret: WEBHOOK_SECRET, event });
+
+    await pool.query(`
+      CREATE FUNCTION refuse_event() RETURNS trigger LANGUAGE plpgsql
+        AS $$ BEGIN RAISE EXCEPTION 'event refused by the test'; END $$;
+      CREATE TRIGGER refuse_event BEFORE INSERT ON webhook_events FOR EACH ROW EXECUTE FUNCTION refuse_event();
+    `);
+    let output: string;
+    try {
+      output = await capturedStdout(() => postWebhook(app, signed).expect(500));
+    } finally {
+      await pool.query('DROP FUNCTION refuse_event() CASCADE');
+    }
+    expect(output).toContain('event refused by the test');
+    expect(output).not.toMatch(/canary|evt_pii/);
+
+    await postWebhook(app, signed).expect(200);
+    const [row] = await webhookRows();
+    expect(row.payload).toMatchObject({ id: 'evt_pii', data: { object: { id: ORPHAN_SESSION, amount_total: 1 } } });
+    expect(JSON.stringify(row)).not.toContain('canary');
   });
 
   it('ignores an event type it does not act on', async () => {

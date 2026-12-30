@@ -1,0 +1,155 @@
+# Rule unit tests for auth.yml. Run: promtool test rules infra/prometheus/tests/*.test.yml
+rule_files:
+  - ../rules/auth.yml
+  - ../rules/resilience.yml
+
+evaluation_interval: 15s
+
+tests:
+  # The counter is born by its first reuse, already at 1; increase() alone would miss that one.
+  - interval: 1m
+    input_series:
+      - series: 'auth_events_total{job="jcool-user", event="token.reuse_detected", outcome="failure"}'
+        values: '_x5 1x30'
+      - series: 'auth_events_total{job="jcool-user", event="token.refreshed", outcome="success"}'
+        values: '0+60x35'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RefreshTokenReused
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RefreshTokenReused
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: 'A retired refresh token was replayed'
+              description: 'Someone presented a refresh token that had already been rotated away. The user-service has revoked that session and every access token of the user, so the account is safe for now; the token was still copied from somewhere. RUNBOOK → The user-service → RefreshTokenReused.'
+      - eval_time: 20m
+        alertname: RefreshTokenReused
+        exp_alerts: []
+
+  # A later reuse, on a series that already exists.
+  - interval: 1m
+    input_series:
+      - series: 'auth_events_total{job="jcool-user", event="token.reuse_detected", outcome="failure"}'
+        values: '1x20 2x20'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: RefreshTokenReused
+        exp_alerts: []
+      - eval_time: 23m
+        alertname: RefreshTokenReused
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: 'A retired refresh token was replayed'
+              description: 'Someone presented a refresh token that had already been rotated away. The user-service has revoked that session and every access token of the user, so the account is safe for now; the token was still copied from somewhere. RUNBOOK → The user-service → RefreshTokenReused.'
+      - eval_time: 35m
+        alertname: RefreshTokenReused
+        exp_alerts: []
+
+  # 2 failures a second against 1 login a second, for 20 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'auth_events_total{job="jcool-user", event="login.failed", outcome="failure"}'
+        values: '0+0x10 0+120x20 2400x30'
+      - series: 'auth_events_total{job="jcool-user", event="login.succeeded", outcome="success"}'
+        values: '0+60x60'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LoginFailureSurge
+        exp_alerts: []
+      - eval_time: 28m
+        alertname: LoginFailureSurge
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: 'More logins are failing than succeeding'
+              description: 'Over 0.5 logins a second have failed for 5 minutes, more than succeed: passwords are being guessed, or a client is broken. From the fifth failure on, each one closes its account for longer, so one account is protected; many accounts tried once each are not. RUNBOOK → The user-service → LoginFailureSurge.'
+      - eval_time: 45m
+        alertname: LoginFailureSurge
+        exp_alerts: []
+
+  # Guesses with nobody logging in at all: no login.succeeded series to divide by.
+  - interval: 1m
+    input_series:
+      - series: 'auth_events_total{job="jcool-user", event="login.failed", outcome="failure"}'
+        values: '0+120x30'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="LoginFailureSurge", alertstate="firing"})
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  # Neither a sale's worth of typos among far more logins, nor a quiet hour whose few logins all fail.
+  - interval: 1m
+    input_series:
+      - series: 'auth_events_total{job="jcool-user", event="login.failed", outcome="failure"}'
+        values: '0+120x30'
+      - series: 'auth_events_total{job="jcool-user", event="login.succeeded", outcome="success"}'
+        values: '0+600x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoginFailureSurge
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'auth_events_total{job="jcool-user", event="login.failed", outcome="failure"}'
+        values: '0+3x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoginFailureSurge
+        exp_alerts: []
+
+  # A dead Redis with traffic keeps the breaker cycling through half-open: a ticket, never the page.
+  - interval: 15s
+    input_series:
+      - series: 'circuit_breaker_state{breaker="login_backoff_redis", job="jcool-user"}'
+        values: '2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 0+0x40'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LoginBackoffBypassed
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: LoginBackoffBypassed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: 'Failed logins are not being counted per account'
+              description: 'The user-service has not reached Redis for 2 minutes, so nothing slows down guesses at one account from many addresses. Logins still work and the per-address throttle still holds. Fix Redis; counting resumes by itself. RUNBOOK → Datastores → RedisDown.'
+      - eval_time: 3m
+        alertname: CircuitBreakerOpen
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: LoginBackoffBypassed
+        exp_alerts: []
+
+  # One bad address is not an outage; a kind that keeps failing is, and only that kind fires.
+  - interval: 1m
+    input_series:
+      - series: 'mail_send_failures_total{job="jcool-user", kind="password_reset"}'
+        values: '_x5 1 2 3x40'
+      - series: 'mail_send_failures_total{job="jcool-order", kind="order_paid"}'
+        values: '_x5 1x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: MailNotSent
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: MailNotSent
+        exp_alerts:
+          - exp_labels:
+              job: jcool-user
+              kind: password_reset
+              severity: ticket
+            exp_annotations:
+              summary: 'jcool-user cannot send password_reset mail'
+              description: 'Several password_reset mails failed in 15 minutes and none will be retried. Without verification and reset mail nobody can recover an account; without order mail buyers are not told what happened to their money. RUNBOOK → The user-service → MailNotSent.'
+      - eval_time: 30m
+        alertname: MailNotSent
+        exp_alerts: []

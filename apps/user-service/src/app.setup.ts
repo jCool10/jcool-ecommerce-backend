@@ -5,6 +5,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { swaggerContentSecurityPolicy } from '@jcool/platform/interface';
+import { LoadSheddingMiddleware } from '@jcool/platform/resilience';
 import { CSRF_HEADER } from './modules/user/interface/security';
 
 /** Served under `/auth` so the gateway's one auth route covers it. */
@@ -33,6 +34,7 @@ export function configureApp(app: NestExpressApplication): void {
     exposedHeaders: ['Retry-After'],
   });
 
+  app.use(app.get(LoadSheddingMiddleware).handle);
   app.use(cookieParser());
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
 

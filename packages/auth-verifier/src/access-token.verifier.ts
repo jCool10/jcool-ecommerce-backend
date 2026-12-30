@@ -29,7 +29,7 @@ export class AccessTokenVerifier {
     }
     const claims = await this.verifiedClaims(token);
 
-    if (await this.tokenDenylist.isDenylisted(claims.jti)) {
+    if (await this.tokenDenylist.isDenylisted(claims.jti, claims.sid)) {
       throw new UnauthorizedException('Token has been revoked');
     }
     const currentEpoch = await this.sessionEpoch.current(claims.sub);
@@ -83,8 +83,9 @@ function isRole(value: unknown): value is Role {
 // A token minted before epochs existed carries none; it reads as 0. A subject that is not a routable
 // id, such as a pre-snowflake UUID, is refused here: every id column downstream throws on it as a 5xx.
 function toClaims(payload: JWTPayload): VerifiedClaims | null {
-  const { sub, jti, exp, role, epoch = 0 } = payload;
+  const { sub, jti, sid, exp, role, epoch = 0 } = payload;
   if (!isRoutableId(sub) || typeof jti !== 'string' || typeof exp !== 'number') return null;
   if (!isRole(role) || typeof epoch !== 'number') return null;
-  return { sub, role, jti, epoch, exp };
+  if (sid !== undefined && typeof sid !== 'string') return null;
+  return { sub, role, jti, sid, epoch, exp };
 }

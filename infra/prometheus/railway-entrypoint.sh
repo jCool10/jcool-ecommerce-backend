@@ -9,6 +9,7 @@ set -eu
 : "${INVENTORY_TARGET:?INVENTORY_TARGET is required}"
 : "${PAYMENT_TARGET:?PAYMENT_TARGET is required}"
 : "${ORDER_TARGET:?ORDER_TARGET is required}"
+: "${USER_TARGET:?USER_TARGET is required}"
 : "${LOKI_TARGET:?LOKI_TARGET is required}"
 : "${POSTGRES_EXPORTER_TARGET:?POSTGRES_EXPORTER_TARGET is required}"
 : "${REDIS_EXPORTER_TARGET:?REDIS_EXPORTER_TARGET is required}"
@@ -26,7 +27,7 @@ chmod 600 /etc/prometheus/secrets/metrics-token
 
 sed -e "s|__API_TARGET__|${API_TARGET}|g" -e "s|__INVENTORY_TARGET__|${INVENTORY_TARGET}|g" \
   -e "s|__PAYMENT_TARGET__|${PAYMENT_TARGET}|g" -e "s|__ORDER_TARGET__|${ORDER_TARGET}|g" \
-  -e "s|__LOKI_TARGET__|${LOKI_TARGET}|g" \
+  -e "s|__USER_TARGET__|${USER_TARGET}|g" -e "s|__LOKI_TARGET__|${LOKI_TARGET}|g" \
   -e "s|__POSTGRES_EXPORTER_TARGET__|${POSTGRES_EXPORTER_TARGET}|g" \
   -e "s|__REDIS_EXPORTER_TARGET__|${REDIS_EXPORTER_TARGET}|g" \
   -e "s|__PG_TARGETS__|$(yaml_list "$PG_TARGETS")|g" -e "s|__REDIS_TARGETS__|$(yaml_list "$REDIS_TARGETS")|g" \

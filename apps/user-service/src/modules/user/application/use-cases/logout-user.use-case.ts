@@ -8,6 +8,7 @@ import {
   TOKEN_DENYLIST,
   type TokenDenylistPort,
 } from '../ports';
+import { SessionService } from '../services';
 
 export interface LogoutInput {
   /** The refresh cookie, or '' when the client sent none. */
@@ -19,7 +20,8 @@ export interface LogoutInput {
 /**
  * Authorised by the refresh cookie alone, so a session can still be ended after its access token has
  * expired. Ends the cookie's whole session, and idempotent: an unknown or already-ended token is a
- * silent no-op, so the route always answers 204. A live access token is denylisted as well.
+ * silent no-op, so the route always answers 204. The access token sent along is denylisted by itself as
+ * well: it may be of another session, or carry no `sid`.
  */
 @Injectable()
 export class LogoutUserUseCase {
@@ -27,6 +29,7 @@ export class LogoutUserUseCase {
     @Inject(REFRESH_TOKEN_REPOSITORY) private readonly refreshTokenRepo: RefreshTokenRepositoryPort,
     @Inject(TOKEN_DENYLIST) private readonly tokenDenylist: TokenDenylistPort,
     @Inject(ACCESS_TOKEN_READER) private readonly accessTokenReader: AccessTokenReaderPort,
+    private readonly sessionService: SessionService,
   ) {}
 
   /** The user whose session ended, or null when the refresh token named none. */
@@ -39,7 +42,7 @@ export class LogoutUserUseCase {
     await Promise.all([
       live ? this.tokenDenylist.denylist(live.jti, new Date(live.exp * 1000)) : undefined,
       // Under the lock a rotation takes, so a rotation in flight leaves no live successor behind.
-      owner ? this.refreshTokenRepo.revokeFamily(owner.userId, owner.familyId) : undefined,
+      owner ? this.sessionService.revokeSession(owner.userId, owner.familyId) : undefined,
     ]);
     return { userId: owner?.userId ?? null };
   }

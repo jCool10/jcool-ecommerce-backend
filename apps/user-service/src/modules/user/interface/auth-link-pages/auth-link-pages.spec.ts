@@ -5,6 +5,7 @@ import {
   resetPasswordFormPage,
   resetPasswordSuccessPage,
   sendHtmlPage,
+  verifyEmailFormPage,
   verifyEmailSuccessPage,
 } from './auth-link-pages';
 
@@ -31,8 +32,11 @@ function fakeResponse() {
 }
 
 describe('auth link pages', () => {
-  it('renders a hidden token field with the raw token escaped', () => {
-    const html = resetPasswordFormPage('"><script>alert(1)</script>');
+  it.each([
+    ['reset', resetPasswordFormPage],
+    ['verification', verifyEmailFormPage],
+  ])('renders the %s form with the raw token escaped into a hidden field', (_name, formPage) => {
+    const html = formPage('"><script>alert(1)</script>');
     expect(html).not.toContain('<script>');
     expect(html).toContain('value="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"');
   });

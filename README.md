@@ -87,7 +87,7 @@ The parts worth reading the code for. The full write-up, with the file behind ea
 - **Search that follows Postgres** — catalog events reach Elasticsearch through the outbox and land as externally versioned writes, so a stale or reordered delivery is refused. [code](./apps/api/src/modules/product/application/catalog/services/product-search-sync.service.ts) · [decision](./docs/system-architecture.md#search-index-consistency)
 - **Thundering herd** — a stale-while-revalidate cache behind a Redis single-flight rebuild lock; with Redis down, lookups in one process share a single Postgres read, and the rate limiter counts in process instead of failing the request. [code](./apps/api/src/shared/cache/swr-cache.service.ts)
 - **Overload** — the api sheds requests past 48 in flight with `503` and `Retry-After` before Nest runs, counting a request whose client hung up for as long as its handler works, and the gateway caps each upstream's connections. [code](./packages/platform/src/resilience/load-shedding.middleware.ts)
-- **Immediate token revocation** — stateless ES256 tokens are re-checked per request against a Redis denylist and a per-user epoch; a reused refresh token revokes its whole family. [code](./packages/auth-verifier/src/access-token.verifier.ts)
+- **Immediate token revocation** — stateless ES256 tokens are re-checked per request against a Redis denylist, by token and by session, and a per-user epoch, so ending one session stops its access token on the next request; a reused refresh token revokes its whole family. [code](./packages/auth-verifier/src/access-token.verifier.ts)
 - **63-bit ids** — `45 ts │ 8 node │ 10 seq` in a Postgres `bigint`, minted by a leased id-service and carried as a string past JSON's 53 bits. [code](./packages/id-codec/src/snowflake.codec.ts)
 - **Alerts as code** — burn-rate SLOs and saga alerts with `promtool` tests that pin both firing and clearing, and one trace from the HTTP request through the outbox to the consumer. [rules](./infra/prometheus/rules) · [tests](./infra/prometheus/tests)
 
@@ -145,7 +145,7 @@ pnpm --filter @jcool/inventory-service db:seed
 
 Send requests to the gateway on <http://localhost:8080>. Each service that has public routes documents its own in Swagger: [catalog, cart and media](http://localhost:3000/docs), [auth](http://localhost:3002/auth/docs), [orders](http://localhost:3006/docs). Mail lands in Mailpit on <http://localhost:8025>.
 
-**An admin account.** Register, open the verification link in Mailpit, then grant the role and log in again:
+**An admin account.** Register, open the verification link in Mailpit and press its button, then grant the role and log in again:
 
 ```bash
 pnpm --filter @jcool/user-service users:set-role you@example.com ADMIN
@@ -187,6 +187,9 @@ Stated plainly, because a reviewer will find them anyway. The reasoning behind e
 - **Refunds are full, admin-initiated and Stripe-only; a refund Stripe fails is a person's job.** The order goes back to `PAID`, or stays `REFUNDED` when Stripe fails the refund after it had succeeded; the shop cannot retry it, so an alert fires until the money went back through Stripe or an admin recorded paying it by hand. Bank disputes are tracked, and block such a payment while they are open, but answering one is done in the Stripe dashboard.
 - **A pending refund is checked at most hourly.** The run asks Stripe again with backoff capped at an hour, so an order can read `REFUNDING` for up to an hour after Stripe settles its refund, even when the `refund.*` webhook already settled the payment side.
 - **Auth mail is sent synchronously, outside the outbox**, so its raw token never lands in Postgres.
+- **Registering reveals whether an email has an account**, through its `409`. Login, password reset and resending the verification mail do not.
+- **While an account is being guessed, its owner can log in only from a network they used before**; from a new one they wait up to 15 minutes or reset the password.
+- **A refresh token replayed within 20 seconds of its rotation is refused without ending the session**, so that two tabs do not log each other out.
 - **Checkout needs the api, stock, payment, the id-service and Temporal at once.** Temporal is one self-hosted server; while it is down, checkout and cancel answer `503` and catalog and cart keep serving.
 - **The strongest checkout test runs locally only.** The fault-injecting system test needs several GB of RAM, so CI runs the integration tier instead.
 - **Ids have hard ceilings.** The id `CHECK` is a floor, not a type, and 1024 ids per node-millisecond and 254 leasable nodes are real limits.

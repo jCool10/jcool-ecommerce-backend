@@ -5,6 +5,7 @@ import type { Params } from 'nestjs-pino';
 import { destination, type Level, multistream, transport, type TransportSingleOptions } from 'pino';
 import type { LokiOptions } from 'pino-loki';
 import { JOB_NAME_KEY } from '../correlation/job-context';
+import { scrubLogText, serializeError } from './error-log-options';
 import { redactPaths } from './redact-paths';
 import { requestWithoutQuery } from './request-serializer';
 
@@ -33,7 +34,8 @@ export function createLoggerParams(config: ConfigService, cls: ClsService): Para
     level,
     autoLogging: false,
     redact: { paths: redactPaths, censor: REDACT_CENSOR },
-    serializers: { req: requestWithoutQuery },
+    serializers: { req: requestWithoutQuery, err: serializeError },
+    hooks: { logMethod: scrubLogText },
     mixin(): Record<string, string> {
       const fields: Record<string, string> = {};
       if (cls.isActive()) {

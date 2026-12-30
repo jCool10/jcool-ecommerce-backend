@@ -19,6 +19,7 @@ import { createTestUser, type TestUser } from '../setup/fixtures/user.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
 import { waitForLockWaiters } from '../setup/lock-waiters.helper';
 import { storedEpoch } from '../setup/session-epoch.helper';
+import { inProcessIdGenerator } from '../setup/test-app.factory';
 
 const RACE_ROUNDS = 50;
 const RACE_TIMEOUT_MS = 120_000;
@@ -38,13 +39,15 @@ describe('Password reset commits whole or not at all (integration, real Postgres
   closeAppAfterAll(() => app);
   resetDatabaseBeforeEach(() => pool);
 
+  // Straight into the table: an account gets one link in five minutes, and several here must be live at once.
   async function issueResetToken({ user }: TestUser): Promise<string> {
     const raw = randomBytes(32).toString('base64url');
-    await resetTokens.create({
-      userId: user.id,
-      tokenHash: sha256Hex(raw),
-      expiresAt: new Date(Date.now() + 3_600_000),
-    });
+    const [id] = await inProcessIdGenerator.mint();
+    await pool.query(
+      `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)
+       VALUES ($1, $2, $3, now() + interval '1 hour')`,
+      [id, user.id, sha256Hex(raw)],
+    );
     return raw;
   }
 
@@ -125,29 +128,34 @@ describe('Password reset commits whole or not at all (integration, real Postgres
     expect(await storedEpoch(pool, subject.user.id)).toBe(1);
   });
 
-  // The reset holds its own link and then cancels `spare`; issuing a link cancels both, `spare` first.
-  it('issuing a link while a reset is in flight does not deadlock on the older links', async () => {
+  // Not waiting for the reset, it would find `spare` fresh, send nothing, and see it cancelled a moment later.
+  it('a link asked for while a reset is in flight is issued after it, and works', async () => {
     const subject = await createTestUser(app);
     const spare = await issueResetToken(subject);
     const link = await issueResetToken(subject);
-    const newest = await issueResetToken(subject);
     const holder = await pool.connect();
     await holder.query('BEGIN');
     await holder.query('SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE', [subject.user.id]);
 
-    let outcomes: Promise<[number, void]>;
+    let outcomes: Promise<[number, boolean]>;
     try {
       const resetting = reset(link);
       await waitForLockWaiters(pool, 1); // the reset has spent its link and is parked on the users row
-      outcomes = Promise.all([resetting, resetTokens.invalidateOthersForUser(subject.user.id, sha256Hex(newest))]);
+      const newest = {
+        userId: subject.user.id,
+        tokenHash: sha256Hex('newest'),
+        expiresAt: new Date(Date.now() + 3_600_000),
+      };
+      outcomes = Promise.all([resetting, resetTokens.issue(newest)]);
       await waitForLockWaiters(pool, 2);
     } finally {
       await holder.query('COMMIT');
       holder.release();
     }
 
-    expect((await outcomes)[0]).toBe(204);
+    expect(await outcomes).toEqual([204, true]);
     expect(await reset(spare)).toBe(400);
+    expect(await reset('newest', changeTo)).toBe(204);
   });
 
   // A flow that locks token rows before the user can deadlock here, which surfaces as a 500.

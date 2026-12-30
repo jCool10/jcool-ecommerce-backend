@@ -1,6 +1,6 @@
 export const PASSWORD_RESET_TOKEN_REPOSITORY = Symbol('PASSWORD_RESET_TOKEN_REPOSITORY');
 
-export interface CreatePasswordResetTokenInput {
+export interface IssuePasswordResetTokenInput {
   userId: string;
   /** SHA-256 hex of the opaque token — the raw token is never stored. */
   tokenHash: string;
@@ -8,13 +8,15 @@ export interface CreatePasswordResetTokenInput {
 }
 
 export interface PasswordResetTokenRepositoryPort {
-  create(input: CreatePasswordResetTokenInput): Promise<void>;
+  /**
+   * Stores the token, or answers false when the user was given a link minutes ago that still works.
+   * Older links stay live: anyone can ask for one, so cancelling them would let a stranger keep the
+   * owner from ever using theirs.
+   */
+  issue(input: IssuePasswordResetTokenInput): Promise<boolean>;
 
   /** The owner of a live token, else null. An unlocked read: redeeming checks the token again. */
   findRedeemable(tokenHash: string): Promise<string | null>;
-
-  /** Called once a fresh token is stored, so a failed issue leaves the previous one live. */
-  invalidateOthersForUser(userId: string, keptTokenHash: string): Promise<void>;
 
   /**
    * Retention sweep: deletes rows expired or already consumed before `cutoff`, at most `limit`,

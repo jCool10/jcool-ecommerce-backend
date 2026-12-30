@@ -59,6 +59,25 @@ describe('scrubPii', () => {
     expect((out.extra as { password: string }).password).toBe('[Redacted]');
   });
 
+  it('drops the values of a failed query from every error, the message and the breadcrumbs', () => {
+    const failed = 'Failed query: insert into "users" values ($1)\nparams: canary@example.com';
+    const out = scrubPii(
+      event({
+        message: failed,
+        exception: { values: [{ type: 'Error', value: 'outer' }, { type: 'DrizzleQueryError', value: failed }, {}] },
+        breadcrumbs: [{ message: failed, data: { arguments: [failed] } }, { category: 'http' }],
+      }),
+      HINT,
+    );
+
+    expect(JSON.stringify(out)).not.toContain('canary');
+    expect(out.exception?.values?.map(({ value }) => value)).toEqual([
+      'outer',
+      'Failed query: insert into "users" values ($1)',
+      undefined,
+    ]);
+  });
+
   it('returns on a cyclic extra instead of spinning', () => {
     const cyclic: Record<string, unknown> = { name: 'ok' };
     cyclic.self = cyclic;

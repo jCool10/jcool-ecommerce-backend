@@ -77,7 +77,7 @@ describe('Session epoch publication to Redis (integration)', () => {
   async function issueResetToken(userId: string): Promise<string> {
     const raw = randomBytes(32).toString('base64url');
     const repo = app.get<PasswordResetTokenRepositoryPort>(PASSWORD_RESET_TOKEN_REPOSITORY);
-    await repo.create({ userId, tokenHash: sha256Hex(raw), expiresAt: new Date(Date.now() + 3_600_000) });
+    await repo.issue({ userId, tokenHash: sha256Hex(raw), expiresAt: new Date(Date.now() + 3_600_000) });
     return raw;
   }
 

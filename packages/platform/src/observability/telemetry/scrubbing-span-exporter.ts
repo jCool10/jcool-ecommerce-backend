@@ -2,6 +2,7 @@ import type { Attributes, AttributeValue } from '@opentelemetry/api';
 import type { ExportResult } from '@opentelemetry/core';
 import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace-base';
 import { JSON_PARSE_ERROR, MALFORMED_BODY_REASON } from '../logging/json-parse-error';
+import { stackWithoutQueryValues, withoutQueryValues } from '../logging/query-error-scrubber';
 import { SENSITIVE_KEYS } from '../logging/sensitive-keys';
 
 const REDACTED = '[redacted]';
@@ -15,6 +16,9 @@ const DROPPED_KEYS = new Set(['client.address', 'http.client_ip', 'user.email', 
 
 // Mail links carry their token in the query.
 const URL_KEYS = new Set(['url.full', 'http.url', 'http.target']);
+
+const EXCEPTION_MESSAGE = 'exception.message';
+const EXCEPTION_STACKTRACE = 'exception.stacktrace';
 
 // Bounded to an address's length limits: unbounded, every start in a long run of letters would scan
 // to its end, and clients choose the request path and user agent.
@@ -32,7 +36,7 @@ const isDroppedKey = (key: string): boolean =>
   DROPPED_KEYS.has(key) || key.split('.').some((segment) => CREDENTIAL_SEGMENTS.has(compact(segment)));
 
 const scrubText = (text: string): string =>
-  JSON_PARSE_ERROR.test(text) ? MALFORMED_BODY_REASON : text.replace(SECRET_TEXT, REDACTED);
+  JSON_PARSE_ERROR.test(text) ? MALFORMED_BODY_REASON : withoutQueryValues(text).replace(SECRET_TEXT, REDACTED);
 
 function scrubValue(key: string, value: AttributeValue): AttributeValue {
   if (typeof value === 'string') return scrubText(URL_KEYS.has(key) ? value.split('?', 1)[0] : value);
@@ -42,9 +46,12 @@ function scrubValue(key: string, value: AttributeValue): AttributeValue {
 
 function scrubAttributes(attributes: Attributes): Attributes {
   const scrubbed: Attributes = {};
+  const message = attributes[EXCEPTION_MESSAGE];
   for (const [key, value] of Object.entries(attributes)) {
     if (value === undefined || isDroppedKey(key)) continue;
-    scrubbed[key] = scrubValue(key, value);
+    // Told apart by the message, the frames after the query's values survive.
+    const isStack = key === EXCEPTION_STACKTRACE && typeof value === 'string' && typeof message === 'string';
+    scrubbed[key] = scrubValue(key, isStack ? stackWithoutQueryValues(value, message) : value);
   }
   return scrubbed;
 }

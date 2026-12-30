@@ -47,7 +47,7 @@ describe('AuthTokensService', () => {
   };
 
   // The user was read before the password check; the row read where the session is stored is newer.
-  it('signs the access token with the role and epoch read where the session was stored', async () => {
+  it('signs the access token with its session, and the role and epoch read where that was stored', async () => {
     repo.createOutcome = { status: 'created', role: 'ADMIN', tokenEpoch: 7 };
 
     const { accessToken } = await issued();
@@ -56,6 +56,7 @@ describe('AuthTokensService', () => {
       sub: USER_ID,
       role: 'ADMIN',
       jti: expect.any(String) as string,
+      sid: repo.created[0].familyId,
       epoch: 7,
     });
   });

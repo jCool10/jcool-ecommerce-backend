@@ -1,10 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq, gt, inArray, isNull, lt, ne, or } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lt, or } from 'drizzle-orm';
 import { DRIZZLE, type DrizzleDB } from '../../../database';
 import { IdGeneratorService } from '../application/services/id-generator.service';
 import { lockUser } from './lock-user';
 import { passwordResetTokens } from './schema/user.schema';
-import type { CreatePasswordResetTokenInput, PasswordResetTokenRepositoryPort } from '../application/ports';
+import type { IssuePasswordResetTokenInput, PasswordResetTokenRepositoryPort } from '../application/ports';
+
+const MIN_LINK_INTERVAL_MS = 5 * 60_000;
 
 @Injectable()
 export class DrizzlePasswordResetTokenRepository implements PasswordResetTokenRepositoryPort {
@@ -13,12 +15,28 @@ export class DrizzlePasswordResetTokenRepository implements PasswordResetTokenRe
     private readonly idGeneratorService: IdGeneratorService,
   ) {}
 
-  async create(input: CreatePasswordResetTokenInput): Promise<void> {
-    await this.db.insert(passwordResetTokens).values({
-      id: await this.idGeneratorService.mintId(),
-      userId: input.userId,
-      tokenHash: input.tokenHash,
-      expiresAt: input.expiresAt,
+  async issue({ userId, tokenHash, expiresAt }: IssuePasswordResetTokenInput): Promise<boolean> {
+    // Minted first: an id comes over the network, and no lock should wait on that.
+    const id = await this.idGeneratorService.mintId();
+    return this.db.transaction(async (tx) => {
+      await lockUser(tx, userId);
+      const now = Date.now();
+      const [recent] = await tx
+        .select({ id: passwordResetTokens.id })
+        .from(passwordResetTokens)
+        .where(
+          and(
+            eq(passwordResetTokens.userId, userId),
+            isNull(passwordResetTokens.consumedAt),
+            gt(passwordResetTokens.expiresAt, new Date(now)),
+            gt(passwordResetTokens.createdAt, new Date(now - MIN_LINK_INTERVAL_MS)),
+          ),
+        )
+        .limit(1);
+      if (recent) return false;
+
+      await tx.insert(passwordResetTokens).values({ id, userId, tokenHash, expiresAt });
+      return true;
     });
   }
 
@@ -35,24 +53,6 @@ export class DrizzlePasswordResetTokenRepository implements PasswordResetTokenRe
       )
       .limit(1);
     return row ? row.userId : null;
-  }
-
-  async invalidateOthersForUser(userId: string, keptTokenHash: string): Promise<void> {
-    await this.db.transaction(async (tx) => {
-      // This locks several token rows, as redeeming and changing a password do; without the user
-      // lock first, two of them could take those rows in opposite orders and deadlock.
-      await lockUser(tx, userId);
-      await tx
-        .update(passwordResetTokens)
-        .set({ consumedAt: new Date() })
-        .where(
-          and(
-            eq(passwordResetTokens.userId, userId),
-            isNull(passwordResetTokens.consumedAt),
-            ne(passwordResetTokens.tokenHash, keptTokenHash),
-          ),
-        );
-    });
   }
 
   async deleteSpentBefore(cutoff: Date, limit: number): Promise<number> {

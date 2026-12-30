@@ -8,7 +8,6 @@ export class FakeUserRepository implements UserRepositoryPort {
   emailTaken = false;
   lastFindEmail?: string;
   created?: CreateUserInput;
-  readonly verified: string[] = [];
 
   findByEmail(email: string): Promise<User | null> {
     this.lastFindEmail = email;
@@ -24,10 +23,5 @@ export class FakeUserRepository implements UserRepositoryPort {
     this.created = input;
     this.user = new User('new-id', input.email, input.passwordHash, input.role ?? 'CUSTOMER', new Date(), new Date());
     return Promise.resolve(this.user);
-  }
-
-  markEmailVerified(userId: string): Promise<void> {
-    this.verified.push(userId);
-    return Promise.resolve();
   }
 }

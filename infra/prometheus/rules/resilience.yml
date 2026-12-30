@@ -18,9 +18,9 @@ groups:
       # is already the incident.
       - alert: CircuitBreakerOpen
         expr: |
-          max by (breaker) (circuit_breaker_state{breaker!~"throttler_redis|stock_availability|stock_gate"}) >= 1
+          max by (breaker) (circuit_breaker_state{breaker!~"throttler_redis|stock_availability|stock_gate|login_backoff_redis"}) >= 1
           and
-          max by (breaker) (max_over_time(circuit_breaker_state{breaker!~"throttler_redis|stock_availability|stock_gate"}[5m])) >= 2
+          max by (breaker) (max_over_time(circuit_breaker_state{breaker!~"throttler_redis|stock_availability|stock_gate|login_backoff_redis"}[5m])) >= 2
         for: 1m
         labels:
           severity: page

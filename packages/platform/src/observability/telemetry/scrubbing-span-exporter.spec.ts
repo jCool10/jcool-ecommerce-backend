@@ -151,6 +151,31 @@ describe('ScrubbingSpanExporter', () => {
     expect(attributes['url.path']).toBe(`/products/${run}`);
   });
 
+  it.each(['value "', 'invalid input a: ', '\nparams:'])('stays linear on a path that repeats %j', (start) => {
+    const path = start.repeat(40_000);
+    const started = process.cpuUsage();
+
+    scrubbedAttributes({ 'url.path': path });
+
+    const { user, system } = process.cpuUsage(started);
+    expect((user + system) / 1_000).toBeLessThan(150);
+  });
+
+  it('drops the values of a failed query and keeps its statement and frames', () => {
+    const message = 'Failed query: insert into "users" values ($1)\nparams: canary\n    at canary (/x.js:1:1)';
+    const { scrubbed } = recorded((tracer) => {
+      const span = tracer.startSpan('users.insert');
+      span.recordException(new Error(message));
+      span.setStatus({ code: SpanStatusCode.ERROR, message });
+      return span;
+    });
+
+    const [{ attributes }] = scrubbed.events;
+    expect(JSON.stringify([attributes, scrubbed.status])).not.toContain('canary');
+    expect(attributes?.['exception.message']).toBe('Failed query: insert into "users" values ($1)');
+    expect(attributes?.['exception.stacktrace']).toContain('scrubbing-span-exporter.spec');
+  });
+
   it('scrubs event and link attributes by the same rules', () => {
     const { scrubbed } = recorded((tracer) => {
       const linked = tracer.startSpan('linked');

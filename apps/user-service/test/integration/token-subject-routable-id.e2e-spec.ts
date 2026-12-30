@@ -16,7 +16,7 @@ describe('Access token subject (integration)', () => {
 
   const me = (token: string) => request(app.getHttpServer()).get('/auth/me').set(authHeader(token));
   // Signed with this app's own key, so the subject is the only thing that can be refused.
-  const tokenFor = (sub: string) => app.get(AuthTokensService).signAccess(sub, 'CUSTOMER');
+  const tokenFor = (sub: string) => app.get(AuthTokensService).signAccess({ userId: sub, role: 'CUSTOMER' });
 
   beforeAll(async () => {
     ({ app, pool } = await createTestAppWithPool());
