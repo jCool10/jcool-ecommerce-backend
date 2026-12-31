@@ -13,7 +13,7 @@ import { E2E_METRICS_TOKEN, scrapeMetrics } from '../setup/metrics.helper';
 import { withRedisDown } from '../setup/redis-outage';
 import { resetCatalogCache } from '../setup/reset-cache';
 import { resetDatabase } from '../setup/reset-database';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 // Skips the admin path that changes the cache generation, so an unchanged read came from the cache.
 async function renameBehindTheCache(app: INestApplication, productId: string, name: string): Promise<void> {

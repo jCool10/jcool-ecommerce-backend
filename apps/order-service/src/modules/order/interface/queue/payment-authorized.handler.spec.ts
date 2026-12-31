@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { type DomainEventJob, PermanentError } from '@jcool/messaging';
-import { sampleId } from '../../../../shared/testing/id-generator.double';
+import { sampleId } from '@jcool/testing/entity-ids';
 import type { ForwardPaymentAuthorizationUseCase } from '../../application/use-cases';
 import { PaymentAuthorizedHandler } from './payment-authorized.handler';
 
@@ -49,7 +49,7 @@ describe('PaymentAuthorizedHandler', () => {
   it('dead-letters a payload it cannot read', async () => {
     const broken: Record<string, unknown>[] = [
       { ...PAYLOAD, orderId: undefined },
-      // Postgres would reject it as a bigint, and the error would read as transient.
+      // Postgres would reject it as a uuid, and the error would read as transient.
       { ...PAYLOAD, orderId: 'order-1' },
       { ...PAYLOAD, paymentId: 42 },
       { ...PAYLOAD, amountMinor: '200000' },

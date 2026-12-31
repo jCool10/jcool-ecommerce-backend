@@ -5,7 +5,7 @@ import {
   paymentHttpContractDriver,
   runPaymentContractCase,
 } from '@jcool/internal-contracts/testing';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { type PaymentServiceStub, paymentServiceStub } from '../setup/payment-service-stub';
 
 // The same table the real payment-service passes, so a saga suite green on the stub is green on it.

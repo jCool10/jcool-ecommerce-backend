@@ -1,15 +1,15 @@
 import { sql } from 'drizzle-orm';
-import { check, index, integer, pgEnum, pgTable, smallint, text, timestamp } from 'drizzle-orm/pg-core';
-import { routableIdCheck, snowflakeId } from '@jcool/platform/database';
+import { index, integer, pgEnum, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
+import { entityId } from '@jcool/platform/database';
 
 // Infrastructure only: nothing in the domain layer may import this file.
 
 // Matches the Role union (@jcool/platform/rbac).
 export const role = pgEnum('role', ['ADMIN', 'CUSTOMER']);
 
-// No default: every id comes from the id service, so a database-side fallback would mint outside the
-// layout. Without one, each insert site supplies an id or fails to compile.
-const id = () => snowflakeId('id').primaryKey();
+// No default: a database-side one would be v4. Without it, each insert site supplies an id or fails to
+// compile.
+const id = () => entityId('id').primaryKey();
 
 const stamps = {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -33,14 +33,14 @@ export const users = pgTable(
     ...stamps,
   },
   // The epoch reconciler reads the users changed in the last few seconds, every few seconds.
-  (t) => [index('idx_users_updated_at').on(t.updatedAt), routableIdCheck('ck_users_id_routable', t.id)],
+  (t) => [index('idx_users_updated_at').on(t.updatedAt)],
 );
 
 export const emailVerificationTokens = pgTable(
   'email_verification_tokens',
   {
     id: id(),
-    userId: snowflakeId('user_id')
+    userId: entityId('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     tokenHash: text('token_hash').notNull().unique(),
@@ -58,8 +58,6 @@ export const emailVerificationTokens = pgTable(
     index('idx_email_verification_tokens_consumed')
       .on(t.consumedAt)
       .where(sql`${t.consumedAt} is not null`),
-    routableIdCheck('ck_email_verification_tokens_id_routable', t.id),
-    routableIdCheck('ck_email_verification_tokens_user_id_routable', t.userId),
   ],
 );
 
@@ -67,7 +65,7 @@ export const passwordResetTokens = pgTable(
   'password_reset_tokens',
   {
     id: id(),
-    userId: snowflakeId('user_id')
+    userId: entityId('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     tokenHash: text('token_hash').notNull().unique(),
@@ -82,8 +80,6 @@ export const passwordResetTokens = pgTable(
     index('idx_password_reset_tokens_consumed')
       .on(t.consumedAt)
       .where(sql`${t.consumedAt} is not null`),
-    routableIdCheck('ck_password_reset_tokens_id_routable', t.id),
-    routableIdCheck('ck_password_reset_tokens_user_id_routable', t.userId),
   ],
 );
 
@@ -92,12 +88,12 @@ export const refreshTokens = pgTable(
   'refresh_tokens',
   {
     id: id(),
-    userId: snowflakeId('user_id')
+    userId: entityId('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     tokenHash: text('token_hash').notNull().unique(),
-    familyId: snowflakeId('family_id').notNull(),
-    replacedByTokenId: snowflakeId('replaced_by_token_id').unique(),
+    familyId: entityId('family_id').notNull(),
+    replacedByTokenId: entityId('replaced_by_token_id').unique(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -119,27 +115,5 @@ export const refreshTokens = pgTable(
     index('idx_refresh_tokens_revoked')
       .on(t.revokedAt)
       .where(sql`${t.revokedAt} is not null`),
-    routableIdCheck('ck_refresh_tokens_id_routable', t.id),
-    routableIdCheck('ck_refresh_tokens_user_id_routable', t.userId),
-    routableIdCheck('ck_refresh_tokens_replaced_by_token_id_routable', t.replacedByTokenId),
-    routableIdCheck('ck_refresh_tokens_family_id_routable', t.familyId),
   ],
-);
-
-/**
- * The id layout the ids above were minted under — written on the first boot against an empty
- * database, compared on every boot after. Stored here rather than in the environment so it travels
- * with a backup: a restore into a build running a different layout refuses to boot.
- */
-export const identityKeyPin = pgTable(
-  'identity_key_pin',
-  {
-    id: smallint('id').primaryKey(),
-    // Literal, not the codec constant: a migration is a snapshot of what the column held on the day
-    // it ran, and reading the constant would silently rewrite history on the next bump.
-    layoutVersion: smallint('layout_version').notNull().default(1),
-    pinnedAt: timestamp('pinned_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  // One database was built under one layout; a second row would mean two answers to which one.
-  (t) => [check('ck_identity_key_pin_singleton', sql`${t.id} = 1`)],
 );

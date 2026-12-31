@@ -14,7 +14,7 @@ import {
   seedStock,
 } from '../setup/fixtures/inventory.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const BUDGET_MS = 1_000;
 const BATCH = { batchSize: 50, budgetMs: 10_000 };

@@ -137,7 +137,7 @@ describe('checkout across every service, under real faults', () => {
       const loserIds = losers.map((order) => order.id);
       // A refused Try leaves nothing, then the saga fences it so no late Try can hold either.
       expect(
-        await stack.sql('inventory', 'select order_id::text from reservations where order_id = any($1::bigint[])', [
+        await stack.sql('inventory', 'select order_id::text from reservations where order_id = any($1::uuid[])', [
           loserIds,
         ]),
       ).toEqual([]);
@@ -145,7 +145,7 @@ describe('checkout across every service, under real faults', () => {
         () =>
           stack.sql<{ status: string }>(
             'inventory',
-            'select status from reservation_orders where order_id = any($1::bigint[])',
+            'select status from reservation_orders where order_id = any($1::uuid[])',
             [loserIds],
           ),
         (headers) => headers.length === loserIds.length && headers.every((header) => header.status === 'FENCED'),

@@ -10,7 +10,7 @@ import {
   internalPost,
   resetDatabaseBeforeEach,
 } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { scrapeMetrics } from '../setup/metrics.helper';
 
 const WEBHOOK_SECRET = 'whsec_e2e_payments_refund_000001';
@@ -196,9 +196,9 @@ describe('Refund over the internal API (integration, fake Stripe)', () => {
 
   it.each([
     ['no admin', {}],
-    ['an admin id that is not routable', { requestedBy: '42' }],
+    ['an admin id that is no id', { requestedBy: '42' }],
     ['an admin id sent as a number', { requestedBy: 137_465_797_020_397 }],
-    ['an unknown field', { requestedBy: '137465797020397182', amountMinor: 1 }],
+    ['an unknown field', { requestedBy: '01a2ba95-d0b7-7450-b3d4-8a7aea122404', amountMinor: 1 }],
   ])('refuses a refund with %s (400) before touching the order', async (_case, body) => {
     const { orderId, intentId } = await captured();
 

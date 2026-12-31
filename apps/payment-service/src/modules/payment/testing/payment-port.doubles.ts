@@ -58,7 +58,7 @@ export function fakeWebhookEventRepository() {
       const inserted = !seen.has(input.providerEventId);
       seen.add(input.providerEventId);
       const row = WebhookEvent.rehydrate({
-        id: input.id ?? 'unminted',
+        id: `log_${input.providerEventId}`,
         provider: input.provider,
         providerEventId: input.providerEventId,
         type: input.type,

@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { DrizzleDB } from '../../src/database';
 import * as schema from '../../src/database/schema';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { E2E_METRICS_TOKEN, scrapeMetrics } from '../setup/metrics.helper';
 
 const OVERDUE = 'order_overdue_oldest_seconds';

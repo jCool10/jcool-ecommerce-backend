@@ -30,7 +30,7 @@ export function paymentAuthorizedPayload(
   };
 }
 
-/** Shape only; whether the ids are routable is the consumer's call. */
+/** Shape only; whether the ids are valid is the consumer's call. */
 export function isPaymentAuthorizedPayload(payload: unknown): payload is PaymentAuthorizedPayload {
   if (!isRecord(payload)) return false;
   const { paymentId, orderId, amountMinor, currency, authorizedAt } = payload;

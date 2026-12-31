@@ -9,7 +9,7 @@ import {
 } from '../../src/modules/payment/infrastructure/gateway/breaker-payment-gateway.adapter';
 import { readPayment } from '../setup/fixtures/payment.fixture';
 import { closeAppAfterAll, createTestAppWithPool, internalPost, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { scrapeMetrics } from '../setup/metrics.helper';
 import { sleep } from '../setup/sleep';
 

@@ -33,7 +33,7 @@ import {
 } from '@nestjs/swagger';
 import { Throttle, minutes } from '@nestjs/throttler';
 import type { Response } from 'express';
-import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
+import { ParseEntityIdPipe } from '@jcool/platform/interface';
 import {
   LOGIN_THROTTLE,
   REFRESH_THROTTLE,
@@ -281,7 +281,7 @@ export class AuthController {
   @ApiNotFoundResponse({ description: 'No such session for this user' })
   async revokeSession(
     @CurrentUser() current: AuthenticatedUser,
-    @Param('id', ParseSnowflakeIdPipe) id: string,
+    @Param('id', ParseEntityIdPipe) id: string,
     @Ip() ip: string,
     @Headers('user-agent') userAgent?: string,
   ): Promise<void> {

@@ -1,7 +1,7 @@
 import type { Pool } from 'pg';
 import type request from 'supertest';
 import { expect } from 'vitest';
-import { testId } from '../id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 export interface OrderRowSeed {
   userId: string;
@@ -42,7 +42,7 @@ export async function insertOrderRows(pool: Pool, rows: OrderRowSeed[]): Promise
   await pool.query(
     `INSERT INTO orders (id, user_id, status, currency, total_amount, placed_at, created_at)
      SELECT id, user_id, status::order_status, 'VND', 100000, created_at, created_at
-     FROM unnest($1::bigint[], $2::bigint[], $3::text[], $4::timestamptz[]) AS t(id, user_id, status, created_at)`,
+     FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::timestamptz[]) AS t(id, user_id, status, created_at)`,
     [seeded.map((r) => r.id), seeded.map((r) => r.userId), seeded.map((r) => r.status), seeded.map((r) => r.createdAt)],
   );
   return seeded;
@@ -51,7 +51,7 @@ export async function insertOrderRows(pool: Pool, rows: OrderRowSeed[]): Promise
 /** The list's order computed apart from the SQL under test: `created_at` desc, then id desc. */
 export function newestFirst(rows: SeededOrderRow[]): string[] {
   return [...rows]
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || (BigInt(b.id) > BigInt(a.id) ? 1 : -1))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || (b.id > a.id ? 1 : -1))
     .map((row) => row.id);
 }
 

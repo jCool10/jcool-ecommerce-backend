@@ -8,7 +8,7 @@ import {
   type SkuViewsBody,
   type SkuViewsResponse,
 } from '@jcool/internal-contracts';
-import { IsSnowflakeId } from '@jcool/platform/interface';
+import { IsEntityId } from '@jcool/platform/interface';
 import { CallerTokenGuard, InternalCallers } from '@jcool/platform/internal-api';
 import { Public } from '@jcool/platform/rbac';
 import { ACCOUNT_THROTTLER, DEFAULT_THROTTLER } from '@jcool/platform/throttler';
@@ -18,7 +18,7 @@ export class SkuViewsDto implements SkuViewsBody {
   @IsArray()
   @ArrayNotEmpty()
   @ArrayMaxSize(MAX_SKU_VIEW_BATCH)
-  @IsSnowflakeId({ each: true })
+  @IsEntityId({ each: true })
   skuIds!: string[];
 }
 

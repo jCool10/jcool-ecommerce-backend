@@ -11,7 +11,7 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import { routableIdCheck, snowflakeId } from '@jcool/platform/database';
+import { entityId } from '@jcool/platform/database';
 import type { DisputeStage } from '../../domain/charge-standing';
 
 // Infrastructure only, never imported by domain. No cross-context FK: order_id → orders stays an
@@ -42,8 +42,8 @@ export const paymentOrderStatus = pgEnum('payment_order_status', [
 ]);
 export const refundStatus = pgEnum('refund_status', ['PENDING', 'SUCCEEDED', 'FAILED']);
 
-// No default: the id is minted by the id service, not the database.
-const id = () => snowflakeId('id').primaryKey();
+// No default: the app mints the id, not the database.
+const id = () => entityId('id').primaryKey();
 
 const stamps = {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -59,7 +59,7 @@ export const payments = pgTable(
   'payments',
   {
     id: id(),
-    orderId: snowflakeId('order_id').notNull(),
+    orderId: entityId('order_id').notNull(),
     // Text, not an enum: a row records which gateway actually took the money, and old rows must stay
     // readable after the app stops offering that gateway — which a pgEnum could not do without
     // rewriting history.
@@ -83,8 +83,6 @@ export const payments = pgTable(
     index('idx_payments_dispute_open')
       .on(t.disputeStage)
       .where(sql`${t.disputeStage} is not null`),
-    routableIdCheck('ck_payments_id_routable', t.id),
-    routableIdCheck('ck_payments_order_id_routable', t.orderId),
     index('idx_payments_order').on(t.orderId),
     // Webhook, capture and cancel resolve a payment by the gateway's session id. Not unique: nothing
     // in the model forbids two rows sharing one, and the lookup takes whichever the query returns.
@@ -106,7 +104,7 @@ export const payments = pgTable(
 export const paymentOrders = pgTable(
   'payment_orders',
   {
-    orderId: snowflakeId('order_id').primaryKey(),
+    orderId: entityId('order_id').primaryKey(),
     status: paymentOrderStatus('status').notNull(),
     // Locked in by the first open; null only on a header a cancel fenced before any open.
     amountMinor: bigint('amount_minor', { mode: 'number' }),
@@ -116,7 +114,6 @@ export const paymentOrders = pgTable(
     ...stamps,
   },
   (t) => [
-    routableIdCheck('ck_payment_orders_order_id_routable', t.orderId),
     check(
       'ck_payment_orders_amount_when_not_fenced',
       sql`${t.status} = 'FENCED' or (${t.amountMinor} is not null and ${t.currency} is not null)`,
@@ -130,8 +127,8 @@ export const paymentRefunds = pgTable(
   'payment_refunds',
   {
     id: id(),
-    orderId: snowflakeId('order_id').notNull(),
-    paymentId: snowflakeId('payment_id')
+    orderId: entityId('order_id').notNull(),
+    paymentId: entityId('payment_id')
       .notNull()
       .references(() => payments.id),
     providerRefundId: text('provider_refund_id'),
@@ -141,7 +138,7 @@ export const paymentRefunds = pgTable(
       .array()
       .notNull()
       .default(sql`'{}'::text[]`),
-    requestedBy: snowflakeId('requested_by').notNull(),
+    requestedBy: entityId('requested_by').notNull(),
     // Always the captured attempt's amount and currency, never a caller's.
     amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
     currency: text('currency').notNull(),
@@ -153,13 +150,12 @@ export const paymentRefunds = pgTable(
     owedMinor: bigint('owed_minor', { mode: 'number' }),
     // An admin paid the buyer back outside Stripe. Written once, all four together.
     settledAt: timestamp('settled_at', { withTimezone: true }),
-    settledBy: snowflakeId('settled_by'),
+    settledBy: entityId('settled_by'),
     settledMinor: bigint('settled_minor', { mode: 'number' }),
     settlementNote: text('settlement_note'),
     ...stamps,
   },
   (t) => [
-    routableIdCheck('ck_payment_refunds_settled_by_routable', t.settledBy),
     check(
       'ck_payment_refunds_owed',
       sql`${t.owedMinor} is null or (${t.status} = 'FAILED' and ${t.owedMinor} between 0 and ${t.amountMinor})`,
@@ -171,9 +167,6 @@ export const paymentRefunds = pgTable(
     index('idx_payment_refunds_unsettled')
       .on(t.createdAt)
       .where(sql`${t.status} = 'FAILED' and ${t.settledAt} is null`),
-    routableIdCheck('ck_payment_refunds_id_routable', t.id),
-    routableIdCheck('ck_payment_refunds_order_id_routable', t.orderId),
-    routableIdCheck('ck_payment_refunds_requested_by_routable', t.requestedBy),
     check('ck_payment_refunds_amount_positive', sql`${t.amountMinor} > 0`),
     uniqueIndex('uq_payment_refunds_order').on(t.orderId),
     uniqueIndex('uq_payment_refunds_provider_refund').on(t.providerRefundId),
@@ -195,7 +188,6 @@ export const webhookEvents = pgTable(
     processedAt: timestamp('processed_at', { withTimezone: true }),
   },
   (t) => [
-    routableIdCheck('ck_webhook_events_id_routable', t.id),
     uniqueIndex('uq_webhook_provider_event').on(t.provider, t.providerEventId),
     // The retention sweep's predicate. The unique index above is on the identity pair, which says
     // nothing about age, so without this the sweep would scan every event ever received.

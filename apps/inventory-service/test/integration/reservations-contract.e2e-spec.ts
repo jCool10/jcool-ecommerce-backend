@@ -10,7 +10,7 @@ import {
 import { E2E_CALLER_TOKEN } from '../setup/e2e-env';
 import { getStockView, holdRowLock, seedStock } from '../setup/fixtures/inventory.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 // Short, so a case on a busy row waits it out quickly; every other case finishes well inside it.
 const BUDGET_MS = 600;

@@ -25,7 +25,7 @@ import {
 import { idempotencyKeyHeader } from '../setup/idempotency.helper';
 import { E2E_METRICS_TOKEN, metricsAuthHeader } from '../setup/metrics.helper';
 import { createTestApp } from '../setup/test-app.factory';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const seedRow = (overrides: Record<string, unknown> = {}, orderId = testId()) => ({
   id: testId(),

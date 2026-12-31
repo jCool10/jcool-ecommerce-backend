@@ -30,7 +30,6 @@ function setup() {
     store.paymentRepo,
     gateway,
     store.outboxWriter,
-    store.idGenerator,
     fakeMetricsPort(),
     logger,
   );
@@ -40,7 +39,6 @@ function setup() {
     store.paymentRepo,
     gateway,
     recordAuthorization,
-    store.idGenerator,
     fakeConfigService({ 'payment.sessionMinTtlSec': 1_800, 'payment.sessionExpiryMarginSec': 120 }),
     logger,
   );

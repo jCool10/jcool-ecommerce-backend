@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import Stripe from 'stripe';
+import { sampleId } from '@jcool/testing/entity-ids';
 import { StripeGatewayAdapter, type StripeGatewayOptions } from './stripe-gateway.adapter';
 import { PaymentGatewayError, type RefundIntentInput } from '../../application/ports/payment-gateway.port';
 
@@ -296,6 +297,19 @@ describe('StripeGatewayAdapter refunds', () => {
       const thrown = await refusal(gateway.refundIntent(INPUT, KEY));
       expect(thrown.message).toMatch(/refund metadata names another order/);
       expect(thrown.retryWithFreshKey).toBe(false);
+    });
+
+    it('adopts a refund made by hand that names the order in capitals', async () => {
+      const orderId = sampleId(0xa);
+      const { gateway } = refundsAdapter({
+        create: () => Promise.reject(stripeError(400, 'charge_already_refunded')),
+        list: () => listed(refund({ metadata: { order_id: orderId.toUpperCase() } })),
+      });
+
+      await expect(gateway.refundIntent({ ...INPUT, orderId }, KEY)).resolves.toMatchObject({
+        refundId: 're_1',
+        metadataOrderId: orderId,
+      });
     });
 
     it('throws when the read-back itself fails, keeping the key', async () => {

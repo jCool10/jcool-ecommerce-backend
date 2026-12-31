@@ -8,9 +8,9 @@ import { createStockGateAdapter } from './stock-gate.http-adapter';
 
 const TOKEN = 'order-to-inventory-token-order-to-inventory';
 const ADMISSION = {
-  orderId: '137465797020397179',
-  userId: '137465797020397181',
-  lines: [{ skuId: '137465797020397180', quantity: 2 }],
+  orderId: '01a2ba95-d0b7-7450-b3d4-8a7aea122401',
+  userId: '01a2ba95-d0b7-7450-b3d4-8a7aea122403',
+  lines: [{ skuId: '01a2ba95-d0b7-7450-b3d4-8a7aea122402', quantity: 2 }],
   userLimit: 3,
   holdMs: 15_000,
   audit: true,

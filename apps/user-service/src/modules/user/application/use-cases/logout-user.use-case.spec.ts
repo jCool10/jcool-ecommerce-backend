@@ -32,7 +32,7 @@ describe('LogoutUserUseCase', () => {
   });
 
   it("ends the refresh token's whole session and denylists a live access token until its exp", async () => {
-    refreshTokens.owner = { userId: 'u1', familyId: 'fam1', rotatable: true };
+    refreshTokens.owner = { userId: 'u1', familyId: 'fam1' };
 
     const result = await logoutWith({ jti: 'j1', exp }).execute({
       rawRefreshToken: 'raw-refresh-token',
@@ -47,7 +47,7 @@ describe('LogoutUserUseCase', () => {
   });
 
   it('still ends the session when the access token has expired', async () => {
-    refreshTokens.owner = { userId: 'u1', familyId: 'fam1', rotatable: true };
+    refreshTokens.owner = { userId: 'u1', familyId: 'fam1' };
 
     await logoutWith(null).execute({ rawRefreshToken: 'raw-refresh-token', rawAccessToken: 'expired' });
 

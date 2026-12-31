@@ -1,7 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
-import { IsSnowflakeId } from '@jcool/platform/interface';
+import { IsEntityId } from '@jcool/platform/interface';
 import { PRODUCT_STATUSES, type ProductStatus } from '../../../domain/catalog/entities';
 
 export class ListAdminProductsQueryDto {
@@ -21,6 +21,6 @@ export class ListAdminProductsQueryDto {
     description: '`nextCursor` from the previous page; the status filter still comes from this request',
   })
   @IsOptional()
-  @IsSnowflakeId()
+  @IsEntityId()
   cursor?: string;
 }

@@ -12,7 +12,7 @@ import type { FakeSignerGatewayAdapter } from '../../src/modules/payment/infrast
 import { E2E_CALLER_TOKEN } from '../setup/e2e-env';
 import { authorizeSession, readPayment } from '../setup/fixtures/payment.fixture';
 import { closeAppAfterAll, createTestAppWithFakeGateway, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const WEBHOOK_SECRET = 'whsec_e2e_payments_contract_0001';
 

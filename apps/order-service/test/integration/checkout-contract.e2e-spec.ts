@@ -16,7 +16,7 @@ import {
 } from '../setup/fixtures/order-flow.fixture';
 import { createTestAdminPrincipal, newPrincipalToken } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetSagasAndDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 // The public checkout contract, pinned while the implementation behind it changes. Only status codes
 // and the fields a client relies on are asserted, so an added field never breaks it.

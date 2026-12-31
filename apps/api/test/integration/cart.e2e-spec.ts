@@ -6,7 +6,7 @@ import { MAX_CART_LINES, MAX_LINE_QUANTITY } from '../../src/modules/cart/cart.c
 import { authHeader } from '../setup/bearer.helper';
 import { createTestProduct, repriceSku } from '../setup/fixtures/catalog.fixture';
 import { newPrincipalToken } from '../setup/fixtures/principal.fixture';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
 
 const ABSENT_ID = testId();
@@ -110,7 +110,7 @@ describe('Cart (integration, real Postgres + Redis)', () => {
       await add(first.variantId).expect(200);
       await pool.query(
         `insert into cart_items (id, cart_id, sku_id, quantity)
-         select unnest($1::bigint[]), (select id from carts), unnest($2::bigint[]), 1`,
+         select unnest($1::uuid[]), (select id from carts), unnest($2::uuid[]), 1`,
         [
           Array.from({ length: MAX_CART_LINES - 2 }, () => testId()),
           Array.from({ length: MAX_CART_LINES - 2 }, () => testId()),

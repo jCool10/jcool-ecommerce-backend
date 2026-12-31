@@ -9,7 +9,7 @@ import { SearchProductsQueryDto } from './search-products-query.dto';
 import { UpdateProductDto } from './update-product.dto';
 import { UpdateSkuDto } from './update-sku.dto';
 
-const ID = '137465797020397179';
+const ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122401';
 
 function failed<T extends object>(cls: new () => T, raw: Record<string, unknown>): string[] {
   return validateSync(plainToInstance(cls, raw)).map((e) => e.property);

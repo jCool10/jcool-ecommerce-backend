@@ -92,10 +92,9 @@ describe('IdempotencyInterceptor', () => {
     expect(handle).toHaveBeenCalledOnce();
   });
 
-  // Claiming a key mints an id, so a replay must not depend on the id service being up.
   it('replays a completed request without claiming the key again', async () => {
     const store = makeStore();
-    store.tryInsertInProgress.mockRejectedValue(new Error('id service unavailable'));
+    store.tryInsertInProgress.mockRejectedValue(new Error('a replay claimed the key'));
     store.findByScopeAndKey.mockResolvedValue({
       ...record(),
       status: 'COMPLETED',

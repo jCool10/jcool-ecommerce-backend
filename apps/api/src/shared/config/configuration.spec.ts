@@ -25,19 +25,11 @@ function isolateEnv(keys: readonly string[]): void {
 
 describe('configuration', () => {
   isolateEnv([
-    'ID_SERVICE_URL',
-    'ID_SERVICE_TIMEOUT_MS',
     'INVENTORY_SERVICE_URL',
     'INVENTORY_SERVICE_TOKEN',
     'INVENTORY_SERVICE_TIMEOUT_MS',
     ...Object.keys(POOL_RULE_DEFAULTS),
   ]);
-
-  it('reads the id-service address and gives the call the gateway retries 2s by default', () => {
-    process.env.ID_SERVICE_URL = 'http://gateway:4000';
-
-    expect(configuration().idService).toEqual({ url: 'http://gateway:4000', timeoutMs: 2_000 });
-  });
 
   it('gives a stock read half a second by default', () => {
     process.env.INVENTORY_SERVICE_URL = 'http://inventory-service:3000';

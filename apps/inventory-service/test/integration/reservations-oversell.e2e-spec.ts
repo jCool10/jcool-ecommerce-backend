@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { reservationRoutes } from '@jcool/internal-contracts';
 import { countHeldReservations, getStockView, seedStock } from '../setup/fixtures/inventory.fixture';
 import { closeAppAfterAll, createTestAppWithPool, internalPost, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const CONTENDERS = 20;
 const LOSING = new Set(['409 OUT_OF_STOCK', '409 CONTENDED']);

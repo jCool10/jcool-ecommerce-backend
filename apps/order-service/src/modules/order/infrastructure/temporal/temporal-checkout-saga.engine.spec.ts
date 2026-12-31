@@ -9,6 +9,7 @@ import {
   WorkflowUpdateRPCTimeoutOrCancelledError,
   type Client,
 } from '@temporalio/client';
+import { NOT_ENTITY_IDS, sampleId } from '@jcool/testing/entity-ids';
 import type { CheckoutSagaConfig } from '../../../../config/checkout-saga.config';
 import {
   CheckoutCancelRejectedError,
@@ -127,7 +128,7 @@ describe('TemporalCheckoutSagaEngine', () => {
   };
 
   describe('runningOrderIds', () => {
-    const IDS = ['6577090077287424', '6577089942944768'];
+    const IDS = [sampleId(2), sampleId(1)];
 
     it('asks visibility for the open runs of exactly these orders on its own task queue', async () => {
       const { engine, workflow } = build();
@@ -137,15 +138,15 @@ describe('TemporalCheckoutSagaEngine', () => {
       expect(workflow.list).toHaveBeenCalledExactlyOnceWith({
         query:
           "WorkflowType = 'CheckoutSaga' AND TaskQueue = 'checkout-saga-test' AND ExecutionStatus = 'Running' AND " +
-          "WorkflowId IN ('checkout-6577090077287424', 'checkout-6577089942944768')",
+          `WorkflowId IN ('checkout-${IDS[0]}', 'checkout-${IDS[1]}')`,
       });
     });
 
     it('answers with order ids, read under a deadline', async () => {
       const { engine, workflow, calledUnder, listed } = build();
-      workflow.list.mockReturnValue(listed(['checkout-6577089942944768']));
+      workflow.list.mockReturnValue(listed([`checkout-${IDS[1]}`]));
 
-      await expect(engine.runningOrderIds(IDS)).resolves.toEqual(new Set(['6577089942944768']));
+      await expect(engine.runningOrderIds(IDS)).resolves.toEqual(new Set([IDS[1]]));
       expect(calledUnder).toEqual([NOW + 5000]);
     });
 
@@ -157,16 +158,18 @@ describe('TemporalCheckoutSagaEngine', () => {
     });
 
     // The ids are spliced into the query string.
-    it('refuses an id that is not a snowflake before building a query from it', async () => {
+    it('refuses anything but an id before building a query from it', async () => {
       const { engine, workflow } = build();
 
-      await expect(engine.runningOrderIds(["1' OR WorkflowId != '"])).rejects.toThrow(/not an order id/);
+      for (const stray of [...NOT_ENTITY_IDS, `${sampleId()}' OR WorkflowId != '`]) {
+        await expect(engine.runningOrderIds([stray]), stray).rejects.toThrow(/not an order id/);
+      }
       expect(workflow.list).not.toHaveBeenCalled();
     });
 
     it('refuses more ids than one visibility query takes', async () => {
       const { engine } = build();
-      const ids = Array.from({ length: 201 }, (_, index) => String(6_577_090_077_287_424n + BigInt(index)));
+      const ids = Array.from({ length: 201 }, (_, index) => sampleId(index));
 
       await expect(engine.runningOrderIds(ids)).rejects.toThrow(RangeError);
     });
@@ -284,7 +287,10 @@ describe('TemporalCheckoutSagaEngine', () => {
           engine.notifyAuthorized(start(), { paymentId: 'p', amountMinor: 1, currency: 'VND', authorizedAt: '' }),
       ],
       ['ensureStarted', (engine: TemporalCheckoutSagaEngine) => engine.ensureStarted(start())],
-      ['runningOrderIds', (engine: TemporalCheckoutSagaEngine) => engine.runningOrderIds(['6577090077287424'])],
+      [
+        'runningOrderIds',
+        (engine: TemporalCheckoutSagaEngine) => engine.runningOrderIds(['01a2ba95-d0b7-7450-b3d4-090077287424']),
+      ],
     ] as const;
 
     const failWith = (error: Error) => {

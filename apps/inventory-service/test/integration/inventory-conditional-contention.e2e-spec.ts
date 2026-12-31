@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { reservationRoutes } from '@jcool/internal-contracts';
 import { countHeldReservations, readStock, reservationsFor, seedStock } from '../setup/fixtures/inventory.fixture';
 import { closeAppAfterAll, createTestAppWithPool, internalPost, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { scrapeMetrics } from '../setup/metrics.helper';
 
 const CONTENDERS = 50;

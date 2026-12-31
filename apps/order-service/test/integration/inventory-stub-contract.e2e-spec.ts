@@ -9,7 +9,7 @@ import {
   runContractCase,
   runStockGateCase,
 } from '@jcool/internal-contracts/testing';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { type InventoryServiceStub, inventoryServiceStub } from '../setup/inventory-service-stub';
 
 // The same tables the real inventory-service passes, so a saga suite green on the stub is green on it.

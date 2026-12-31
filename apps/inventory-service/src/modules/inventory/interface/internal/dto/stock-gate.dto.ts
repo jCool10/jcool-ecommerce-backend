@@ -12,15 +12,15 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { type GateAdmitBody, type GateCancelBody, MAX_GATE_HOLD_MS, MIN_GATE_HOLD_MS } from '@jcool/internal-contracts';
-import { IsSnowflakeId } from '@jcool/platform/interface';
+import { IsEntityId } from '@jcool/platform/interface';
 import { MAX_RESERVATION_LINES } from '../../../domain/stock-limits';
 import { ReservationLineDto } from './try-reservation.dto';
 
 export class GateAdmitDto implements GateAdmitBody {
-  @IsSnowflakeId()
+  @IsEntityId()
   orderId!: string;
 
-  @IsSnowflakeId()
+  @IsEntityId()
   userId!: string;
 
   @IsArray()
@@ -46,6 +46,6 @@ export class GateAdmitDto implements GateAdmitBody {
 }
 
 export class GateCancelDto implements GateCancelBody {
-  @IsSnowflakeId()
+  @IsEntityId()
   orderId!: string;
 }

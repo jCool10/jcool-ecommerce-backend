@@ -12,7 +12,7 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { Role, Roles } from '@jcool/platform/rbac';
-import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
+import { ParseEntityIdPipe } from '@jcool/platform/interface';
 import { CatalogAdminService } from '../../application/catalog/services/catalog-admin.service';
 import {
   AdminCategoryResponseDto,
@@ -57,7 +57,7 @@ export class AdminCatalogController {
   @ApiNotFoundResponse({ description: 'Category or its new parent not found' })
   @ApiConflictResponse({ description: 'Slug already exists, or the move would put the category under itself' })
   async updateCategory(
-    @Param('id', ParseSnowflakeIdPipe) id: string,
+    @Param('id', ParseEntityIdPipe) id: string,
     @Body() dto: UpdateCategoryDto,
   ): Promise<AdminCategoryResponseDto> {
     return AdminCategoryResponseDto.fromEntity(await this.catalogAdminService.updateCategory(id, dto));
@@ -68,7 +68,7 @@ export class AdminCatalogController {
   @ApiOkResponse({ type: AdminCategoryResponseDto, description: 'Category archived (soft-delete)' })
   @ApiNotFoundResponse({ description: 'Category not found' })
   @ApiConflictResponse({ description: 'Category still has active products' })
-  async deleteCategory(@Param('id', ParseSnowflakeIdPipe) id: string): Promise<AdminCategoryResponseDto> {
+  async deleteCategory(@Param('id', ParseEntityIdPipe) id: string): Promise<AdminCategoryResponseDto> {
     return AdminCategoryResponseDto.fromEntity(await this.catalogAdminService.archiveCategory(id));
   }
 
@@ -76,7 +76,7 @@ export class AdminCatalogController {
   @HttpCode(HttpStatus.OK)
   @ApiOkResponse({ type: AdminCategoryResponseDto, description: 'Category back in the catalog; idempotent' })
   @ApiNotFoundResponse({ description: 'Category not found' })
-  async unarchiveCategory(@Param('id', ParseSnowflakeIdPipe) id: string): Promise<AdminCategoryResponseDto> {
+  async unarchiveCategory(@Param('id', ParseEntityIdPipe) id: string): Promise<AdminCategoryResponseDto> {
     return AdminCategoryResponseDto.fromEntity(await this.catalogAdminService.unarchiveCategory(id));
   }
 
@@ -99,7 +99,7 @@ export class AdminCatalogController {
   @ApiNotFoundResponse({ description: 'Product or referenced category not found' })
   @ApiConflictResponse({ description: 'Slug already exists, or activating a product whose category is archived' })
   async updateProduct(
-    @Param('id', ParseSnowflakeIdPipe) id: string,
+    @Param('id', ParseEntityIdPipe) id: string,
     @Body() dto: UpdateProductDto,
   ): Promise<AdminProductResponseDto> {
     return AdminProductResponseDto.fromEntity(await this.catalogAdminService.updateProduct(id, dto));
@@ -109,7 +109,7 @@ export class AdminCatalogController {
   @HttpCode(HttpStatus.OK)
   @ApiOkResponse({ type: AdminProductResponseDto, description: 'Product archived (soft-delete)' })
   @ApiNotFoundResponse({ description: 'Product not found' })
-  async deleteProduct(@Param('id', ParseSnowflakeIdPipe) id: string): Promise<AdminProductResponseDto> {
+  async deleteProduct(@Param('id', ParseEntityIdPipe) id: string): Promise<AdminProductResponseDto> {
     return AdminProductResponseDto.fromEntity(await this.catalogAdminService.archiveProduct(id));
   }
 
@@ -118,7 +118,7 @@ export class AdminCatalogController {
   @ApiNotFoundResponse({ description: 'Product not found' })
   @ApiConflictResponse({ description: 'SKU code already exists' })
   async createSku(
-    @Param('productId', ParseSnowflakeIdPipe) productId: string,
+    @Param('productId', ParseEntityIdPipe) productId: string,
     @Body() dto: CreateSkuDto,
   ): Promise<AdminSkuResponseDto> {
     return AdminSkuResponseDto.fromEntity(await this.catalogAdminService.createSku(productId, dto));
@@ -128,10 +128,7 @@ export class AdminCatalogController {
   @ApiOkResponse({ type: AdminSkuResponseDto })
   @ApiNotFoundResponse({ description: 'SKU not found' })
   @ApiConflictResponse({ description: 'SKU code already exists' })
-  async updateSku(
-    @Param('id', ParseSnowflakeIdPipe) id: string,
-    @Body() dto: UpdateSkuDto,
-  ): Promise<AdminSkuResponseDto> {
+  async updateSku(@Param('id', ParseEntityIdPipe) id: string, @Body() dto: UpdateSkuDto): Promise<AdminSkuResponseDto> {
     return AdminSkuResponseDto.fromEntity(await this.catalogAdminService.updateSku(id, dto));
   }
 
@@ -139,7 +136,7 @@ export class AdminCatalogController {
   @HttpCode(HttpStatus.OK)
   @ApiOkResponse({ type: AdminSkuResponseDto, description: 'SKU archived (soft-delete)' })
   @ApiNotFoundResponse({ description: 'SKU not found' })
-  async deleteSku(@Param('id', ParseSnowflakeIdPipe) id: string): Promise<AdminSkuResponseDto> {
+  async deleteSku(@Param('id', ParseEntityIdPipe) id: string): Promise<AdminSkuResponseDto> {
     return AdminSkuResponseDto.fromEntity(await this.catalogAdminService.archiveSku(id));
   }
 
@@ -147,7 +144,7 @@ export class AdminCatalogController {
   @HttpCode(HttpStatus.OK)
   @ApiOkResponse({ type: AdminSkuResponseDto, description: 'SKU back in the catalog; idempotent' })
   @ApiNotFoundResponse({ description: 'SKU not found' })
-  async unarchiveSku(@Param('id', ParseSnowflakeIdPipe) id: string): Promise<AdminSkuResponseDto> {
+  async unarchiveSku(@Param('id', ParseEntityIdPipe) id: string): Promise<AdminSkuResponseDto> {
     return AdminSkuResponseDto.fromEntity(await this.catalogAdminService.unarchiveSku(id));
   }
 
@@ -155,7 +152,7 @@ export class AdminCatalogController {
   @ApiOkResponse({ type: [AdminProductImageResponseDto] })
   @ApiNotFoundResponse({ description: 'Product not found' })
   async listProductImages(
-    @Param('productId', ParseSnowflakeIdPipe) productId: string,
+    @Param('productId', ParseEntityIdPipe) productId: string,
   ): Promise<AdminProductImageResponseDto[]> {
     const images = await this.catalogAdminService.listProductImages(productId);
     return images.map((image) => AdminProductImageResponseDto.fromEntity(image));
@@ -166,7 +163,7 @@ export class AdminCatalogController {
   @ApiNotFoundResponse({ description: 'Product not found' })
   @ApiConflictResponse({ description: 'Asset already attached, or not in a state that can be attached' })
   async attachProductImage(
-    @Param('productId', ParseSnowflakeIdPipe) productId: string,
+    @Param('productId', ParseEntityIdPipe) productId: string,
     @Body() dto: AttachProductImageDto,
   ): Promise<AdminProductImageResponseDto> {
     return AdminProductImageResponseDto.fromEntity(await this.catalogAdminService.attachProductImage(productId, dto));
@@ -179,8 +176,8 @@ export class AdminCatalogController {
   @ApiNoContentResponse({ description: 'Image detached; the asset becomes reclaimable' })
   @ApiNotFoundResponse({ description: 'Image not found on that product' })
   async detachProductImage(
-    @Param('productId', ParseSnowflakeIdPipe) productId: string,
-    @Param('imageId', ParseSnowflakeIdPipe) imageId: string,
+    @Param('productId', ParseEntityIdPipe) productId: string,
+    @Param('imageId', ParseEntityIdPipe) imageId: string,
   ): Promise<void> {
     await this.catalogAdminService.detachProductImage(productId, imageId);
   }
@@ -190,7 +187,7 @@ export class AdminCatalogController {
   @ApiNotFoundResponse({ description: 'Product not found' })
   @ApiConflictResponse({ description: 'The order must list every image on the product exactly once' })
   async reorderProductImages(
-    @Param('productId', ParseSnowflakeIdPipe) productId: string,
+    @Param('productId', ParseEntityIdPipe) productId: string,
     @Body() dto: ReorderProductImagesDto,
   ): Promise<AdminProductImageResponseDto[]> {
     const images = await this.catalogAdminService.reorderProductImages(productId, dto.imageIds);
@@ -201,7 +198,7 @@ export class AdminCatalogController {
   @ApiOkResponse({ type: AdminPriceResponseDto, description: 'Price set or replaced (upsert per currency)' })
   @ApiNotFoundResponse({ description: 'SKU not found' })
   async setPrice(
-    @Param('skuId', ParseSnowflakeIdPipe) skuId: string,
+    @Param('skuId', ParseEntityIdPipe) skuId: string,
     @Body() dto: SetPriceDto,
   ): Promise<AdminPriceResponseDto> {
     return AdminPriceResponseDto.fromEntity(await this.catalogAdminService.setPrice(skuId, dto));

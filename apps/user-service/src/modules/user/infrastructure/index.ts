@@ -5,7 +5,6 @@ export * from './drizzle-password-reset-token.repository';
 export * from './drizzle-refresh-token.repository';
 export * from './drizzle-session-epoch.repository';
 export * from './drizzle-user.repository';
-export * from './identity-layout-pin.verifier';
 export * from './mailer.adapter';
 export * from './redis-login-backoff';
 export * from './redis-token-denylist';

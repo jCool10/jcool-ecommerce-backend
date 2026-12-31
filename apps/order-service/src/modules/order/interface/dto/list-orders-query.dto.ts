@@ -1,7 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
-import { IsSnowflakeId } from '@jcool/platform/interface';
+import { IsEntityId } from '@jcool/platform/interface';
 import { ORDER_STATUSES, type OrderStatus } from '../../domain/order-status';
 import { MAX_ORDER_LIST_CURSOR_LENGTH } from '../order-list-cursor';
 
@@ -46,8 +46,11 @@ export class ListAdminOrdersQueryDto extends ListOrdersQueryDto {
   @IsIn(ORDER_STATUSES)
   status?: OrderStatus;
 
-  @ApiPropertyOptional({ example: '137465797020397179', description: 'Only orders placed by this user' })
+  @ApiPropertyOptional({
+    example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401',
+    description: 'Only orders placed by this user',
+  })
   @IsOptional()
-  @IsSnowflakeId()
+  @IsEntityId()
   userId?: string;
 }

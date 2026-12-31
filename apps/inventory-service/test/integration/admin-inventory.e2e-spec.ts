@@ -8,7 +8,7 @@ import { authHeader } from '../setup/bearer.helper';
 import { readStock, seedStock } from '../setup/fixtures/inventory.fixture';
 import { createTestAdminPrincipal } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool, internalPost } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { resetDatabase } from '../setup/reset-database';
 
 const ABSENT_ID = testId();

@@ -23,7 +23,7 @@ import { refundOrderWorkflowId } from '../../../src/modules/order/infrastructure
 import { TEMPORAL_CLIENT } from '../../../src/modules/order/infrastructure/temporal/temporal.providers';
 import { DRIZZLE, PG_POOL, type DrizzleDB } from '../../../src/database';
 import * as schema from '../../../src/database/schema';
-import { testId } from '../id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { paymentServiceStub } from '../payment-service-stub';
 import { sleep } from '../sleep';
 

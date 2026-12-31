@@ -2,7 +2,7 @@ import { Controller, Get, Inject, NotFoundException, Param, UseGuards } from '@n
 import { ConfigService } from '@nestjs/config';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { SkipThrottle } from '@nestjs/throttler';
-import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
+import { ParseEntityIdPipe } from '@jcool/platform/interface';
 import { CallerTokenGuard, InternalCallers } from '@jcool/platform/internal-api';
 import { Public } from '@jcool/platform/rbac';
 import { ACCOUNT_THROTTLER, DEFAULT_THROTTLER } from '@jcool/platform/throttler';
@@ -29,7 +29,7 @@ export class InternalApiController {
 
   @Get('users/:id/summary')
   @InternalCallers('order-service')
-  async userSummary(@Param('id', ParseSnowflakeIdPipe) id: string): Promise<UserSummary> {
+  async userSummary(@Param('id', ParseEntityIdPipe) id: string): Promise<UserSummary> {
     const summary = await this.userFacade.getUserSummary(id);
     if (!summary) throw new NotFoundException();
     return summary;
@@ -38,7 +38,7 @@ export class InternalApiController {
   // Every service that verifies access tokens reads it on a Redis miss.
   @Get('sessions/:userId/epoch')
   @InternalCallers('api', 'inventory-service', 'order-service')
-  async sessionEpoch(@Param('userId', ParseSnowflakeIdPipe) userId: string): Promise<{ epoch: number }> {
+  async sessionEpoch(@Param('userId', ParseEntityIdPipe) userId: string): Promise<{ epoch: number }> {
     const epoch = await this.fillSessionEpoch.execute(userId);
     if (epoch === null) throw new NotFoundException();
     return { epoch };

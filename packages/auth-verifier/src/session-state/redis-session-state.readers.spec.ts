@@ -6,7 +6,7 @@ import { RedisSessionEpochReader, RedisTokenDenylistReader } from './redis-sessi
 
 const redisServiceWith = (client: object): RedisService => ({ getClient: () => client }) as unknown as RedisService;
 
-const USER_ID = '137465797020397179';
+const USER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122401';
 
 describe('RedisSessionEpochReader', () => {
   // NaN compares false against every epoch claim, so passing it on would accept revoked tokens.

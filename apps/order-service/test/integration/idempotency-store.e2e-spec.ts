@@ -7,7 +7,7 @@ import * as schema from '../../src/database/schema';
 import { DrizzleIdempotencyKeyRepository } from '../../src/modules/order/infrastructure/drizzle-idempotency-key.repository';
 import { ID_GENERATOR, type IdGeneratorPort } from '../../src/shared/identity/id-generator.port';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const USER_A = testId();
 const USER_B = testId();

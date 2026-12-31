@@ -15,7 +15,7 @@ import {
   releaseOnceBlocked,
   seedStock,
 } from '../setup/fixtures/inventory.fixture';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
 
 const SKU = testId();

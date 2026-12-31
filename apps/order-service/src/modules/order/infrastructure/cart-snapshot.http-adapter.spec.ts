@@ -13,9 +13,9 @@ import {
 import { CartSnapshotHttpAdapter } from './cart-snapshot.http-adapter';
 import { type ApiReply, FakeApiService, eagerBreakerFactory, inRequest } from './testing/fake-api-service';
 
-const USER_ID = '137465797020397179';
-const SKU_A = '137465797020397180';
-const SKU_B = '137465797020397181';
+const USER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122401';
+const SKU_A = '01a2ba95-d0b7-7450-b3d4-8a7aea122402';
+const SKU_B = '01a2ba95-d0b7-7450-b3d4-8a7aea122403';
 const TOKEN = 'order-to-api-token-order-to-api-token-000';
 const LINES = [
   { skuId: SKU_A, quantity: 2 },

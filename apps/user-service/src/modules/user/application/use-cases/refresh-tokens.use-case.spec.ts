@@ -1,6 +1,6 @@
 import { UnauthorizedException } from '@nestjs/common';
 import type { Mock } from 'vitest';
-import { EPOCH_MS, encode } from '@jcool/id-codec';
+import { RecordingIdGenerator, sampleId } from '@jcool/testing/entity-ids';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import { hashRefreshToken } from '..';
@@ -8,11 +8,11 @@ import { EchoAccessTokenSigner, claimsOf } from '../../testing/access-token-sign
 import { RecordingAuthAudit } from '../../testing/recording-auth-audit.double';
 import { FakeRefreshTokenRepository } from '../../testing/refresh-token-repository.double';
 import { FakeSessionEpochPublisher } from '../../testing/session-epoch.double';
-import { type IdGeneratorPort, type RotateOutcome, SessionEpochNotPublishedError } from '../ports';
+import { type RotateOutcome, SessionEpochNotPublishedError } from '../ports';
 import { AuthTokensService, IdGeneratorService } from '../services';
 import { RefreshTokensUseCase } from './refresh-tokens.use-case';
 
-const OWNER = encode({ tsMs: EPOCH_MS + 1, nodeId: 1, sequence: 0 });
+const OWNER = sampleId(100);
 const PRESENTED = 'presented-raw-refresh-token';
 
 describe('RefreshTokensUseCase', () => {
@@ -32,27 +32,19 @@ describe('RefreshTokensUseCase', () => {
 
   beforeEach(() => {
     log = [];
-    const ids: IdGeneratorPort = {
-      mint: () => {
-        log.push('mint');
-        return Promise.resolve(['successor']);
-      },
-    };
     refreshTokens = new FakeRefreshTokenRepository(log);
-    refreshTokens.owner = { userId: OWNER, familyId: 'fam1', rotatable: true };
+    refreshTokens.owner = { userId: OWNER, familyId: 'fam1' };
     signer = new EchoAccessTokenSigner();
     audit = new RecordingAuthAudit();
     publisher = new FakeSessionEpochPublisher(log);
     warn = vi.fn();
-    const idGeneratorService = new IdGeneratorService(ids);
     useCase = new RefreshTokensUseCase(
       refreshTokens,
-      idGeneratorService,
       new AuthTokensService(
         signer,
         fakeConfigService({ 'auth.refreshTokenTtl': '7d' }),
         refreshTokens,
-        idGeneratorService,
+        new IdGeneratorService(new RecordingIdGenerator()),
       ),
       audit,
       publisher,
@@ -70,7 +62,6 @@ describe('RefreshTokensUseCase', () => {
       {
         presentedTokenHash: hashRefreshToken(PRESENTED),
         expectedUserId: OWNER,
-        successorId: 'successor',
         newTokenHash: hashRefreshToken(result.refreshToken),
         newExpiresAt: expect.any(Date) as Date,
         reuseGraceMs: 20_000,
@@ -80,15 +71,7 @@ describe('RefreshTokensUseCase', () => {
     expect(result).toMatchObject({ userId: OWNER, expiresIn: signer.expiresIn });
   });
 
-  it("mints the successor's id before the row lock is taken", async () => {
-    refreshTokens.outcome = { status: 'rotated', userId: OWNER, role: 'CUSTOMER', tokenEpoch: 0 };
-
-    await useCase.execute(PRESENTED);
-
-    expect(log).toEqual(['findOwner', 'mint', 'rotate']);
-  });
-
-  it('answers an unknown token with 401 without minting or locking anything', async () => {
+  it('answers an unknown token with 401 without locking anything', async () => {
     refreshTokens.owner = null;
 
     expect(await refused()).toBeInstanceOf(UnauthorizedException);
@@ -96,14 +79,11 @@ describe('RefreshTokensUseCase', () => {
   });
 
   it('treats a replayed superseded token as theft and publishes the epoch the revoke bumped', async () => {
-    refreshTokens.owner = { userId: OWNER, familyId: 'fam1', rotatable: false };
     refreshTokens.outcome = { status: 'reuse', userId: OWNER, familyId: 'fam1', tokenEpoch: 4 };
 
     expect(await refused()).toBeInstanceOf(UnauthorizedException);
 
-    // A retired token never waits on the id service.
     expect(log).toEqual(['findOwner', 'rotate', 'publish']);
-    expect(refreshTokens.rotations[0].successorId).toBeNull();
     expect(audit.records).toEqual([
       {
         event: 'token.reuse_detected',
@@ -121,7 +101,6 @@ describe('RefreshTokensUseCase', () => {
   });
 
   it('records and logs a theft before raising a failed publish', async () => {
-    refreshTokens.owner = { userId: OWNER, familyId: 'fam1', rotatable: false };
     refreshTokens.outcome = { status: 'reuse', userId: OWNER, familyId: 'fam1', tokenEpoch: 4 };
     publisher.failFor.add(OWNER);
 
@@ -132,7 +111,6 @@ describe('RefreshTokensUseCase', () => {
   });
 
   it('ends a replay of a merely revoked token with 401 and no theft response', async () => {
-    refreshTokens.owner = { userId: OWNER, familyId: 'fam1', rotatable: false };
     refreshTokens.outcome = { status: 'reuse', userId: OWNER, familyId: 'fam1', tokenEpoch: null };
 
     expect(await refused()).toBeInstanceOf(UnauthorizedException);
@@ -143,7 +121,6 @@ describe('RefreshTokensUseCase', () => {
   });
 
   it('refuses a token replayed within the grace window without publishing or alerting', async () => {
-    refreshTokens.owner = { userId: OWNER, familyId: 'fam1', rotatable: false };
     refreshTokens.outcome = { status: 'replayed' };
 
     expect(await refused()).toBeInstanceOf(UnauthorizedException);
@@ -152,7 +129,6 @@ describe('RefreshTokensUseCase', () => {
     expect(audit.records).toHaveLength(0);
     expect(warn).not.toHaveBeenCalled();
     expect(signer.signed).toHaveLength(0);
-    expect(refreshTokens.rotations[0].successorId).toBeNull();
   });
 
   it('refuses every unusable token with the same 401 message', async () => {

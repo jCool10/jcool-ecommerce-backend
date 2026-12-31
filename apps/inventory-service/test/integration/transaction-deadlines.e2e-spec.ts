@@ -9,7 +9,7 @@ import { ReservationTimeoutError } from '../../src/modules/inventory/domain/erro
 import { TransactionDeadlines } from '../../src/modules/inventory/infrastructure/transaction-deadlines';
 import { holdRowLock, seedStock } from '../setup/fixtures/inventory.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const BUDGET_MS = 400;
 

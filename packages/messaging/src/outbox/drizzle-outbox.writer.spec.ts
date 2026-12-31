@@ -8,28 +8,19 @@ const RECORD = { aggregateType: 'Order', aggregateId: sampleId(100), eventType: 
 function build() {
   const values = vi.fn().mockResolvedValue(undefined);
   const tx = { insert: vi.fn(() => ({ values })) } as unknown as OutboxTx;
-  const ids = new RecordingIdGenerator();
-  const mint = vi.spyOn(ids, 'mint');
-  const writer = new DrizzleOutboxWriter(ids, { routes: ROUTES });
-  return { writer, tx, values, mint };
+  const writer = new DrizzleOutboxWriter(new RecordingIdGenerator(), { routes: ROUTES });
+  return { writer, tx, values };
 }
 
 describe('DrizzleOutboxWriter', () => {
-  it('appends a routed event inside the caller transaction', async () => {
+  it('appends a routed event inside the caller transaction, under a new id each time', async () => {
     const { writer, tx, values } = build();
 
-    await writer.append(tx, RECORD, { id: sampleId(7) });
-
-    expect(values).toHaveBeenCalledWith(expect.objectContaining({ id: sampleId(7), eventType: 'order.placed' }));
-  });
-
-  it('stores the id the minter hands out when the caller brings none', async () => {
-    const { writer, tx, values, mint } = build();
-
+    await writer.append(tx, RECORD);
     await writer.append(tx, RECORD);
 
-    expect(mint).toHaveBeenCalledOnce();
-    expect(values).toHaveBeenCalledWith(expect.objectContaining({ id: sampleId(0) }));
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ id: sampleId(0), eventType: 'order.placed' }));
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ id: sampleId(1), eventType: 'order.placed' }));
   });
 
   // Thrown inside the business transaction, so the change it describes rolls back with it.
@@ -40,14 +31,5 @@ describe('DrizzleOutboxWriter', () => {
       UnroutedEventError,
     );
     expect(values).not.toHaveBeenCalled();
-  });
-
-  it('refuses an unrouted event before asking the minter for an id', async () => {
-    const { writer, tx, mint } = build();
-
-    await expect(writer.append(tx, { ...RECORD, eventType: 'order.shipped' })).rejects.toBeInstanceOf(
-      UnroutedEventError,
-    );
-    expect(mint).not.toHaveBeenCalled();
   });
 });

@@ -14,7 +14,7 @@ Before proposing a change that relaxes a gate, or that "fixes" something that lo
 
 A behavior provable against plain objects is a unit spec beside its source (`src/**/*.spec.ts`). A behavior that only exists once the app is wired to real Postgres, Redis, S3, Elasticsearch or SMTP is an integration suite in that app's `test/integration/`. Do not mock the database to pull an integration concern down into the unit tier — that mock is precisely the thing the integration tier exists to stop trusting. Tiers and what each covers: [`../README.md#testing`](../README.md#testing); how to run them: [`local-development.md#tests`](./local-development.md#tests).
 
-Coverage has two floors per app. `test:cov` floors the unit tier on the `domain`/`application` glob. `test:e2e:cov` runs the unit and e2e tiers under one shared coverage scope, merges the two maps (`vitest --merge-reports`), and floors the merged report on the `infrastructure`/`interface` globs; the id-service floors its whole report at both levels, and the packages keep a global unit floor. E2e coverage therefore counts: the scope is declared once in each app's `vitest.config.mts` and imported by its e2e config, and nothing is excluded only because "the e2e tier covers it". Current numbers and globs live in each project's `vitest.config.mts`, not here. A floor is the measured value minus two points (the lower of two runs for merged floors) — raising one after a genuine coverage win is welcome, lowering one so a change fits under it is not. A test deletion is proven with `node scripts/coverage-diff.mjs --before <main's merged report> --after <the PR's>`: it lists every statement and branch arm the deletion uncovers and fails on any of them. Merged reports come from `coverage/merged/coverage-final.json` locally or the `coverage-jcool-<app>` artifact of the CI e2e job.
+Coverage has two floors per app. `test:cov` floors the unit tier on the `domain`/`application` glob. `test:e2e:cov` runs the unit and e2e tiers under one shared coverage scope, merges the two maps (`vitest --merge-reports`), and floors the merged report on the `infrastructure`/`interface` globs; the packages keep a global unit floor. E2e coverage therefore counts: the scope is declared once in each app's `vitest.config.mts` and imported by its e2e config, and nothing is excluded only because "the e2e tier covers it". Current numbers and globs live in each project's `vitest.config.mts`, not here. A floor is the measured value minus two points (the lower of two runs for merged floors) — raising one after a genuine coverage win is welcome, lowering one so a change fits under it is not. A test deletion is proven with `node scripts/coverage-diff.mjs --before <main's merged report> --after <the PR's>`: it lists every statement and branch arm the deletion uncovers and fails on any of them. Merged reports come from `coverage/merged/coverage-final.json` locally or the `coverage-jcool-<app>` artifact of the CI e2e job.
 
 Only code with no logic or that no tier can measure stays out of the coverage scope: module wiring, entry points, barrels and Drizzle table declarations, migration and seed CLIs that run as their own process, and the checkout workflow, which runs from a bundle inside Temporal's sandbox and is pinned by replay histories instead. DTOs and ports stay in, since several carry mappers, decorators and helpers.
 
@@ -56,7 +56,9 @@ Framework and infrastructure handles keep their short names, because each is one
 
 ## Migrations
 
-Schema changes are generated, never typed into an existing file: edit the Drizzle schema, run the project's `db:generate`, and commit the emitted `.sql` together with its `meta/_journal.json` entry. This applies per Postgres-backed service: each owns a schema, a `drizzle.config.ts` and a migrations journal; `apps/id-service` keeps its state in etcd and has none.
+Schema changes are generated, never typed into an existing file: edit the Drizzle schema, run the project's `db:generate`, and commit the emitted `.sql` together with its `meta/_journal.json` entry. This applies per service: each owns a schema, a `drizzle.config.ts` and a migrations journal.
+
+Id columns use `entityId()` from `@jcool/platform/database` (a `uuid`), and a new row's id comes from `ID_GENERATOR`, never from `randomUUID`, which is version 4; ESLint enforces it. An id that arrives in a path, a body or a message goes through `ParseEntityIdPipe`, `@IsEntityId()` or `parseEntityId` first, so what is compared, locked on or written to Redis has one spelling.
 
 A migration that has been merged is immutable. Drizzle records each file's hash in the journal, so an edited file no longer matches what every database that already applied it ran — a correction is a new migration, never an edit.
 
@@ -66,7 +68,7 @@ Production applies migrations as a release command, separate from application bo
 
 ## Logging
 
-One logger, one call shape, everywhere a `PinoLogger` is injected: every Node app, `packages/platform` and `packages/messaging` enforce the same rules through their own `eslint.config.mjs`. The framework-free packages (`kernel`, `id-codec`, `id-generator`, `auth-verifier`, `internal-contracts`, `testing`) never inject one, so the rules don't apply there.
+One logger, one call shape, everywhere a `PinoLogger` is injected: every Node app, `packages/platform` and `packages/messaging` enforce the same rules through their own `eslint.config.mjs`. The framework-free packages (`kernel`, `auth-verifier`, `internal-contracts`, `testing`) never inject one, so the rules don't apply there.
 
 ```ts
 this.logger.setContext(LOG_CONTEXT); // once, in the constructor

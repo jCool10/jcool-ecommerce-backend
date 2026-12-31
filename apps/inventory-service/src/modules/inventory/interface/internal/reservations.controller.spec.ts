@@ -3,19 +3,18 @@ import { BadRequestException, ServiceUnavailableException, ValidationPipe, type 
 import type { Response } from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_STATUS_BATCH } from '@jcool/internal-contracts';
-import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
+import { ParseEntityIdPipe } from '@jcool/platform/interface';
+import { sampleId } from '@jcool/testing/entity-ids';
 import type { InventoryParticipant } from '../../application/public/inventory-participant.port';
 import { MAX_RESERVATION_LINES } from '../../domain/stock-limits';
-import { IdMintUnavailableError } from '../../domain/errors/id-mint-unavailable.error';
 import { ReservationDeadlineError } from '../../domain/errors/reservation-deadline.error';
 import { ReservationTimeoutError } from '../../domain/errors/reservation-timeout.error';
 import { StatusDto, TryReservationDto } from './dto';
 import { ReservationsController } from './reservations.controller';
 
-// Routable ids: decimal strings that decode to a node the id service hands out.
-const ORDER_ID = '137465797020397179';
-const VARIANT_A = '137465797020397180';
-const VARIANT_B = '137465797020397181';
+const ORDER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122401';
+const VARIANT_A = '01a2ba95-d0b7-7450-b3d4-8a7aea122402';
+const VARIANT_B = '01a2ba95-d0b7-7450-b3d4-8a7aea122403';
 
 const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
 
@@ -61,7 +60,7 @@ describe('ReservationsController validation', () => {
   });
 
   it.each([
-    ['a variant id that is not routable', { lines: [{ variantId: 'sku-1', quantity: 1 }] }],
+    ['a variant id that is none', { lines: [{ variantId: 'sku-1', quantity: 1 }] }],
     ['a zero quantity', { lines: [{ variantId: VARIANT_A, quantity: 0 }] }],
     ['a fractional quantity', { lines: [{ variantId: VARIANT_A, quantity: 1.5 }] }],
     ['a quantity sent as a string', { lines: [{ variantId: VARIANT_A, quantity: '2' }] }],
@@ -74,6 +73,15 @@ describe('ReservationsController validation', () => {
         ],
       },
     ],
+    [
+      'two lines for one variant in two spellings of its id',
+      {
+        lines: [
+          { variantId: VARIANT_A, quantity: 1 },
+          { variantId: VARIANT_A.toUpperCase(), quantity: 1 },
+        ],
+      },
+    ],
     ['no lines', { lines: [] }],
     ['a holdUntil that is not an ISO timestamp', { holdUntil: 'tomorrow' }],
     ['a holdUntil in the past', { holdUntil: new Date(Date.now() - 1_000).toISOString() }],
@@ -83,8 +91,7 @@ describe('ReservationsController validation', () => {
   });
 
   it('takes up to the line cap and refuses a Try with more', async () => {
-    const linesOf = (n: number) =>
-      Array.from({ length: n }, (_, i) => ({ variantId: String(BigInt(VARIANT_A) + BigInt(i)), quantity: 1 }));
+    const linesOf = (n: number) => Array.from({ length: n }, (_, i) => ({ variantId: sampleId(i), quantity: 1 }));
 
     const answers = await Promise.all(
       [linesOf(MAX_RESERVATION_LINES), linesOf(MAX_RESERVATION_LINES + 1)].map((lines) =>
@@ -104,7 +111,7 @@ describe('ReservationsController validation', () => {
     expect(await isRefused(() => validated(TryReservationDto, tryBody({ lines })))).toBe(false);
   });
 
-  it('takes 1 to 200 routable order ids in a status batch', async () => {
+  it('takes 1 to 200 order ids in a status batch', async () => {
     const ids = (n: number) => Array.from({ length: n }, () => ORDER_ID);
 
     const answers = await Promise.all(
@@ -116,8 +123,8 @@ describe('ReservationsController validation', () => {
     expect(answers).toEqual([false, false, true, true, true]);
   });
 
-  it('refuses an order id in the path that is not routable', async () => {
-    expect(await isRefused(() => new ParseSnowflakeIdPipe().transform('42'))).toBe(true);
+  it('refuses an order id in the path that is none', async () => {
+    expect(await isRefused(() => new ParseEntityIdPipe().transform('42'))).toBe(true);
   });
 });
 
@@ -208,19 +215,6 @@ describe('ReservationsController answers', () => {
       expect(res.json).not.toHaveBeenCalled();
     },
   );
-
-  it('leaves a Try whose ids could not be minted to the filter that codes it', async () => {
-    const unminted = new IdMintUnavailableError();
-    const { controller } = build({ tryReserve: () => Promise.reject(unminted) });
-    const res = fakeResponse();
-    const body = await validated(TryReservationDto, {
-      lines: [{ variantId: VARIANT_A, quantity: 1 }],
-      holdUntil: inAnHour(),
-    });
-
-    await expect(controller.tryReserve(ORDER_ID, body, res as unknown as Response)).rejects.toBe(unminted);
-    expect(res.json).not.toHaveBeenCalled();
-  });
 
   it('answers a slow statement as a bare 503, which the caller counts as a fault', async () => {
     const slow = new ReservationDeadlineError();

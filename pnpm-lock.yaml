@@ -220,12 +220,6 @@ importers:
       '@jcool/auth-verifier':
         specifier: workspace:*
         version: link:../../packages/auth-verifier
-      '@jcool/id-codec':
-        specifier: workspace:*
-        version: link:../../packages/id-codec
-      '@jcool/id-generator':
-        specifier: workspace:*
-        version: link:../../packages/id-generator
       '@jcool/internal-contracts':
         specifier: workspace:*
         version: link:../../packages/internal-contracts
@@ -483,153 +477,11 @@ importers:
         specifier: ^5.0.5
         version: 5.0.5(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@5.0.5)(vite@8.2.6(@types/node@24.19.2)(esbuild@0.28.2)(terser@5.49.2)(tsx@4.23.15)(yaml@2.9.0))
 
-  apps/id-service:
-    dependencies:
-      '@jcool/id-codec':
-        specifier: workspace:*
-        version: link:../../packages/id-codec
-      '@jcool/id-generator':
-        specifier: workspace:*
-        version: link:../../packages/id-generator
-      '@jcool/kernel':
-        specifier: workspace:*
-        version: link:../../packages/kernel
-      '@jcool/platform':
-        specifier: workspace:*
-        version: link:../../packages/platform
-      '@nestjs/common':
-        specifier: ^11.0.1
-        version: 11.1.29(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
-      '@nestjs/config':
-        specifier: ^4.0.4
-        version: 4.0.4(@nestjs/common@11.1.29(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(rxjs@7.8.2)
-      '@nestjs/core':
-        specifier: ^11.0.1
-        version: 11.1.29(@nestjs/common@11.1.29(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/platform-express@11.1.29)(reflect-metadata@0.2.2)(rxjs@7.8.2)
-      '@nestjs/platform-express':
-        specifier: ^11.0.1
-        version: 11.1.29(@nestjs/common@11.1.29(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.29)(supports-color@8.1.1)
-      '@nestjs/terminus':
-        specifier: ^11.1.1
-        version: 11.1.1(@grpc/grpc-js@1.14.5)(@grpc/proto-loader@0.8.1)(@nestjs/common@11.1.29(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.29)(reflect-metadata@0.2.2)(rxjs@7.8.2)
-      '@nestjs/throttler':
-        specifier: ^6.7.1
-        version: 6.7.1(@nestjs/common@11.1.29(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.29)(reflect-metadata@0.2.2)
-      '@opentelemetry/api':
-        specifier: ~1.9.1
-        version: 1.9.1
-      '@sentry/nestjs':
-        specifier: ^10.73.0
-        version: 10.73.0(@nestjs/common@11.1.29(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.29)(@opentelemetry/core@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/exporter-trace-otlp-http@0.223.0(@opentelemetry/api@1.9.1))(supports-color@8.1.1)
-      '@willsoto/nestjs-prometheus':
-        specifier: ^6.1.1
-        version: 6.1.1(@nestjs/common@11.1.29(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(prom-client@15.1.3)
-      class-transformer:
-        specifier: ^0.5.1
-        version: 0.5.1
-      class-validator:
-        specifier: ^0.15.1
-        version: 0.15.1
-      cockatiel:
-        specifier: ^3.2.1
-        version: 3.2.1
-      etcd3:
-        specifier: ^1.1.2
-        version: 1.1.2
-      nestjs-cls:
-        specifier: ^6.2.2
-        version: 6.2.2(@nestjs/common@11.1.29(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.29)(reflect-metadata@0.2.2)(rxjs@7.8.2)
-      nestjs-pino:
-        specifier: ^4.6.1
-        version: 4.6.1(@nestjs/common@11.1.29(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(pino-http@11.0.0)(pino@10.4.0)(rxjs@7.8.2)
-      pino:
-        specifier: ^10.4.0
-        version: 10.4.0
-      pino-http:
-        specifier: ^11.0.0
-        version: 11.0.0
-      prom-client:
-        specifier: ^15.1.3
-        version: 15.1.3
-      reflect-metadata:
-        specifier: ^0.2.2
-        version: 0.2.2
-      rxjs:
-        specifier: ^7.8.1
-        version: 7.8.2
-    devDependencies:
-      '@eslint/js':
-        specifier: ^10.0.1
-        version: 10.0.1(eslint@10.14.0(supports-color@8.1.1))
-      '@jcool/testing':
-        specifier: workspace:*
-        version: link:../../packages/testing
-      '@nestjs/testing':
-        specifier: ^11.0.1
-        version: 11.1.29(@nestjs/common@11.1.29(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1))(@nestjs/core@11.1.29)(@nestjs/platform-express@11.1.29)
-      '@swc/core':
-        specifier: ^1.16.21
-        version: 1.16.21
-      '@testcontainers/etcd':
-        specifier: ^12.2.1
-        version: 12.2.1(supports-color@8.1.1)
-      '@types/express':
-        specifier: ^5.0.0
-        version: 5.0.6
-      '@types/node':
-        specifier: ^24.19.2
-        version: 24.19.2
-      '@types/supertest':
-        specifier: ^7.0.0
-        version: 7.2.1
-      '@vitest/coverage-v8':
-        specifier: ^5.0.5
-        version: 5.0.5(vitest@5.0.5)
-      dependency-cruiser:
-        specifier: ^18.7.0
-        version: 18.7.0
-      eslint:
-        specifier: ^10.14.0
-        version: 10.14.0(supports-color@8.1.1)
-      eslint-config-prettier:
-        specifier: ^10.0.1
-        version: 10.1.8(eslint@10.14.0(supports-color@8.1.1))
-      eslint-plugin-prettier:
-        specifier: ^5.5.7
-        version: 5.5.7(@types/eslint@9.6.1)(eslint-config-prettier@10.1.8(eslint@10.14.0(supports-color@8.1.1)))(eslint@10.14.0(supports-color@8.1.1))(prettier@3.9.10)
-      globals:
-        specifier: ^17.13.0
-        version: 17.13.0
-      prettier:
-        specifier: ^3.9.10
-        version: 3.9.10
-      supertest:
-        specifier: ^7.3.1
-        version: 7.3.1(supports-color@8.1.1)
-      testcontainers:
-        specifier: ^12.1.0
-        version: 12.2.1(supports-color@8.1.1)
-      typescript:
-        specifier: ^5.7.3
-        version: 5.9.3
-      typescript-eslint:
-        specifier: ^8.72.1
-        version: 8.72.1(eslint@10.14.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3)
-      unplugin-swc:
-        specifier: ^1.5.11
-        version: 1.5.11(@swc/core@1.16.21)(esbuild@0.28.2)(rolldown@1.2.19)(vite@8.2.6(@types/node@24.19.2)(esbuild@0.28.2)(terser@5.49.2)(tsx@4.23.15)(yaml@2.9.0))(webpack@5.109.2(@swc/core@1.16.21)(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.26))
-      vitest:
-        specifier: ^5.0.5
-        version: 5.0.5(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@5.0.5)(vite@8.2.6(@types/node@24.19.2)(esbuild@0.28.2)(terser@5.49.2)(tsx@4.23.15)(yaml@2.9.0))
-
   apps/inventory-service:
     dependencies:
       '@jcool/auth-verifier':
         specifier: workspace:*
         version: link:../../packages/auth-verifier
-      '@jcool/id-codec':
-        specifier: workspace:*
-        version: link:../../packages/id-codec
       '@jcool/internal-contracts':
         specifier: workspace:*
         version: link:../../packages/internal-contracts
@@ -739,9 +591,6 @@ importers:
       '@eslint/js':
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.14.0(supports-color@8.1.1))
-      '@jcool/id-generator':
-        specifier: workspace:*
-        version: link:../../packages/id-generator
       '@jcool/testing':
         specifier: workspace:*
         version: link:../../packages/testing
@@ -817,9 +666,6 @@ importers:
       '@jcool/auth-verifier':
         specifier: workspace:*
         version: link:../../packages/auth-verifier
-      '@jcool/id-codec':
-        specifier: workspace:*
-        version: link:../../packages/id-codec
       '@jcool/internal-contracts':
         specifier: workspace:*
         version: link:../../packages/internal-contracts
@@ -956,9 +802,6 @@ importers:
       '@eslint/js':
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.14.0(supports-color@8.1.1))
-      '@jcool/id-generator':
-        specifier: workspace:*
-        version: link:../../packages/id-generator
       '@jcool/testing':
         specifier: workspace:*
         version: link:../../packages/testing
@@ -1046,9 +889,6 @@ importers:
 
   apps/payment-service:
     dependencies:
-      '@jcool/id-codec':
-        specifier: workspace:*
-        version: link:../../packages/id-codec
       '@jcool/internal-contracts':
         specifier: workspace:*
         version: link:../../packages/internal-contracts
@@ -1164,9 +1004,6 @@ importers:
       '@eslint/js':
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.14.0(supports-color@8.1.1))
-      '@jcool/id-generator':
-        specifier: workspace:*
-        version: link:../../packages/id-generator
       '@jcool/testing':
         specifier: workspace:*
         version: link:../../packages/testing
@@ -1242,9 +1079,6 @@ importers:
       '@jcool/auth-verifier':
         specifier: workspace:*
         version: link:../../packages/auth-verifier
-      '@jcool/id-codec':
-        specifier: workspace:*
-        version: link:../../packages/id-codec
       '@jcool/kernel':
         specifier: workspace:*
         version: link:../../packages/kernel
@@ -1342,9 +1176,6 @@ importers:
       '@eslint/js':
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.14.0(supports-color@8.1.1))
-      '@jcool/id-generator':
-        specifier: workspace:*
-        version: link:../../packages/id-generator
       '@jcool/testing':
         specifier: workspace:*
         version: link:../../packages/testing
@@ -1423,9 +1254,6 @@ importers:
 
   packages/auth-verifier:
     dependencies:
-      '@jcool/id-codec':
-        specifier: workspace:*
-        version: link:../id-codec
       '@jcool/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -1524,88 +1352,6 @@ importers:
         specifier: ^5.0.5
         version: 5.0.5(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@5.0.5)(vite@8.2.6(@types/node@24.19.2)(esbuild@0.28.2)(terser@5.49.2)(tsx@4.23.15)(yaml@2.9.0))
 
-  packages/id-codec:
-    devDependencies:
-      '@eslint/js':
-        specifier: ^10.0.1
-        version: 10.0.1(eslint@10.14.0(supports-color@8.1.1))
-      '@types/node':
-        specifier: ^24.19.2
-        version: 24.19.2
-      '@vitest/coverage-v8':
-        specifier: ^5.0.5
-        version: 5.0.5(vitest@5.0.5)
-      dependency-cruiser:
-        specifier: ^18.7.0
-        version: 18.7.0
-      eslint:
-        specifier: ^10.14.0
-        version: 10.14.0(supports-color@8.1.1)
-      eslint-config-prettier:
-        specifier: ^10.0.1
-        version: 10.1.8(eslint@10.14.0(supports-color@8.1.1))
-      eslint-plugin-prettier:
-        specifier: ^5.5.7
-        version: 5.5.7(@types/eslint@9.6.1)(eslint-config-prettier@10.1.8(eslint@10.14.0(supports-color@8.1.1)))(eslint@10.14.0(supports-color@8.1.1))(prettier@3.9.10)
-      globals:
-        specifier: ^17.13.0
-        version: 17.13.0
-      prettier:
-        specifier: ^3.9.10
-        version: 3.9.10
-      typescript:
-        specifier: ^5.7.3
-        version: 5.9.3
-      typescript-eslint:
-        specifier: ^8.72.1
-        version: 8.72.1(eslint@10.14.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3)
-      vitest:
-        specifier: ^5.0.5
-        version: 5.0.5(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@5.0.5)(vite@8.2.6(@types/node@24.19.2)(esbuild@0.28.2)(terser@5.49.2)(tsx@4.23.15)(yaml@2.9.0))
-
-  packages/id-generator:
-    dependencies:
-      '@jcool/id-codec':
-        specifier: workspace:*
-        version: link:../id-codec
-    devDependencies:
-      '@eslint/js':
-        specifier: ^10.0.1
-        version: 10.0.1(eslint@10.14.0(supports-color@8.1.1))
-      '@types/node':
-        specifier: ^24.19.2
-        version: 24.19.2
-      '@vitest/coverage-v8':
-        specifier: ^5.0.5
-        version: 5.0.5(vitest@5.0.5)
-      dependency-cruiser:
-        specifier: ^18.7.0
-        version: 18.7.0
-      eslint:
-        specifier: ^10.14.0
-        version: 10.14.0(supports-color@8.1.1)
-      eslint-config-prettier:
-        specifier: ^10.0.1
-        version: 10.1.8(eslint@10.14.0(supports-color@8.1.1))
-      eslint-plugin-prettier:
-        specifier: ^5.5.7
-        version: 5.5.7(@types/eslint@9.6.1)(eslint-config-prettier@10.1.8(eslint@10.14.0(supports-color@8.1.1)))(eslint@10.14.0(supports-color@8.1.1))(prettier@3.9.10)
-      globals:
-        specifier: ^17.13.0
-        version: 17.13.0
-      prettier:
-        specifier: ^3.9.10
-        version: 3.9.10
-      typescript:
-        specifier: ^5.7.3
-        version: 5.9.3
-      typescript-eslint:
-        specifier: ^8.72.1
-        version: 8.72.1(eslint@10.14.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3)
-      vitest:
-        specifier: ^5.0.5
-        version: 5.0.5(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@5.0.5)(vite@8.2.6(@types/node@24.19.2)(esbuild@0.28.2)(terser@5.49.2)(tsx@4.23.15)(yaml@2.9.0))
-
   packages/internal-contracts:
     devDependencies:
       '@eslint/js':
@@ -1686,9 +1432,6 @@ importers:
 
   packages/messaging:
     dependencies:
-      '@jcool/id-codec':
-        specifier: workspace:*
-        version: link:../id-codec
       '@jcool/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -1837,12 +1580,6 @@ importers:
 
   packages/platform:
     dependencies:
-      '@jcool/id-codec':
-        specifier: workspace:*
-        version: link:../id-codec
-      '@jcool/id-generator':
-        specifier: workspace:*
-        version: link:../id-generator
       '@jcool/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -1864,6 +1601,9 @@ importers:
       pino-loki:
         specifier: ^3.0.0
         version: 3.0.0
+      uuid:
+        specifier: ^11.1.0
+        version: 11.1.1
     devDependencies:
       '@eslint/js':
         specifier: ^10.0.1
@@ -2015,6 +1755,9 @@ importers:
       '@jcool/metrics-port':
         specifier: workspace:*
         version: link:../metrics-port
+      uuid:
+        specifier: ^11.1.0
+        version: 11.1.1
     devDependencies:
       '@eslint/js':
         specifier: ^10.0.1
@@ -4363,9 +4106,6 @@ packages:
   '@testcontainers/elasticsearch@12.2.1':
     resolution: {integrity: sha512-FfjbbPWXNtVdFD83GYn/6FcV+kSujWYUApwpgYobv5945gy4YxP7wDyQbRroaYbDroD4A5LbDd/7N3rLbVJGNA==}
 
-  '@testcontainers/etcd@12.2.1':
-    resolution: {integrity: sha512-aU2mUPC5pdQUZw9clf7KwcKsOmMS25UZnS+jB05ter5eaQQ4i4CVcLZpPK5FvNvVmbALk1oWB3I9r/3MWRoyfQ==}
-
   '@testcontainers/minio@12.2.1':
     resolution: {integrity: sha512-ulwdPa9mxaMkJDDdl/MeVteSj6+tSJ0clhn+8hyRwVzgGwy9iL6WIegiKgHocteFns+uWbEpdUp3Z9HGooJdrg==}
 
@@ -5158,10 +4898,6 @@ packages:
     resolution: {integrity: sha512-rwHwUfXL40Chm1r08yrhU3qpUvdVlgkKNeyeGPOxnW8/SyVDvgRaed/Uz54AqWNaTCAThlj6QAs3TZcKI0xDEw==}
     engines: {node: '>=0.10.0'}
 
-  cockatiel@3.2.1:
-    resolution: {integrity: sha512-gfrHV6ZPkquExvMh9IOkKsBzNDk6sDuZ6DdBGUBkvFnTCqCxzpuq48RySgP0AnaqQkw2zynOFj9yly6T1Q2G5Q==}
-    engines: {node: '>=16'}
-
   color-convert@2.0.1:
     resolution: {integrity: sha512-RRECPsj7iu/xb5oKYcsFHSppFNnsj/52OVTRKb4zP5onXwVF3zVmmToNcOfGC+CRDpfK/U584fMg38ZHCaElKQ==}
     engines: {node: '>=7.0.0'}
@@ -5662,10 +5398,6 @@ packages:
   etag@1.8.1:
     resolution: {integrity: sha512-aIL5Fx7mawVa300al2BnEE4iNvo1qETxLrPI/o05L7z6go7fCw1J6EQmbK4FmJ2AS7kgVF/KEZWufBfdClMcPg==}
     engines: {node: '>= 0.6'}
-
-  etcd3@1.1.2:
-    resolution: {integrity: sha512-YIampCz1/OmrVo/tR3QltAVUtYCQQOSFoqmHKKeoHbalm+WdXe3l4rhLIylklu8EzR/I3PBiOF4dC847dDskKg==}
-    engines: {node: '>=16'}
 
   event-target-shim@5.0.1:
     resolution: {integrity: sha512-i/2XbnSz/uxRCU6+NdVJgKWDTM427+MqYbkQzD321DuCQJUqOuJKIA0IM2+W2xtYHdKOmZ4dR6fExsd4SXL+WQ==}
@@ -10272,15 +10004,6 @@ snapshots:
       - react-native-b4a
       - supports-color
 
-  '@testcontainers/etcd@12.2.1(supports-color@8.1.1)':
-    dependencies:
-      testcontainers: 12.2.1(supports-color@8.1.1)
-    transitivePeerDependencies:
-      - bare-abort-controller
-      - bare-buffer
-      - react-native-b4a
-      - supports-color
-
   '@testcontainers/minio@12.2.1(supports-color@8.1.1)':
     dependencies:
       testcontainers: 12.2.1(supports-color@8.1.1)
@@ -11214,8 +10937,6 @@ snapshots:
 
   cluster-key-slot@1.1.1: {}
 
-  cockatiel@3.2.1: {}
-
   color-convert@2.0.1:
     dependencies:
       color-name: 1.1.4
@@ -11681,13 +11402,6 @@ snapshots:
   esutils@2.0.3: {}
 
   etag@1.8.1: {}
-
-  etcd3@1.1.2:
-    dependencies:
-      '@grpc/grpc-js': 1.14.5
-      '@grpc/proto-loader': 0.7.15
-      bignumber.js: 9.3.1
-      cockatiel: 3.2.1
 
   event-target-shim@5.0.1: {}
 

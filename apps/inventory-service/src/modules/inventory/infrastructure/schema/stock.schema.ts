@@ -1,6 +1,6 @@
 import { check, index, integer, pgEnum, pgTable, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
-import { routableIdCheck, snowflakeId } from '@jcool/platform/database';
+import { entityId } from '@jcool/platform/database';
 
 // No cross-context FK (variantId → product_variants, orderId → orders): the boundary is kept at the
 // app layer. Stock is held (reserved) at placement, never subtracted from on-hand until commit.
@@ -15,8 +15,8 @@ export const reservationOrderStatus = pgEnum('reservation_order_status', [
   'RESTOCKED',
 ]);
 
-// No default: the id is minted by the id service, not the database.
-const id = () => snowflakeId('id').primaryKey();
+// No default: the id comes from ID_GENERATOR, not the database.
+const id = () => entityId('id').primaryKey();
 
 const stamps = {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -31,7 +31,7 @@ export const stockLevels = pgTable(
   'stock_levels',
   {
     id: id(),
-    variantId: snowflakeId('variant_id').notNull().unique(),
+    variantId: entityId('variant_id').notNull().unique(),
     quantityOnHand: integer('quantity_on_hand').notNull().default(0),
     quantityReserved: integer('quantity_reserved').notNull().default(0),
     // Optimistic-lock counter — CAS target for the version+retry strategy.
@@ -39,8 +39,6 @@ export const stockLevels = pgTable(
     ...stamps,
   },
   (t) => [
-    routableIdCheck('ck_stock_levels_id_routable', t.id),
-    routableIdCheck('ck_stock_levels_variant_id_routable', t.variantId),
     check('ck_stock_on_hand_nonneg', sql`${t.quantityOnHand} >= 0`),
     check('ck_stock_reserved_nonneg', sql`${t.quantityReserved} >= 0`),
     // Oversell invariant enforced at the data layer — Postgres refuses to commit
@@ -53,17 +51,14 @@ export const reservations = pgTable(
   'reservations',
   {
     id: id(),
-    orderId: snowflakeId('order_id').notNull(),
-    variantId: snowflakeId('variant_id').notNull(),
+    orderId: entityId('order_id').notNull(),
+    variantId: entityId('variant_id').notNull(),
     quantity: integer('quantity').notNull(),
     status: reservationStatus('status').notNull().default('HELD'),
     expiresAt: timestamp('expires_at', { withTimezone: true }),
     ...stamps,
   },
   (t) => [
-    routableIdCheck('ck_reservations_id_routable', t.id),
-    routableIdCheck('ck_reservations_order_id_routable', t.orderId),
-    routableIdCheck('ck_reservations_variant_id_routable', t.variantId),
     // One hold per (order, SKU); its left-most prefix also serves WHERE order_id = ?, which is how every
     // query reads this table.
     uniqueIndex('uq_reservations_order_variant').on(t.orderId, t.variantId),
@@ -76,13 +71,12 @@ export const reservations = pgTable(
 export const reservationOrders = pgTable(
   'reservation_orders',
   {
-    orderId: snowflakeId('order_id').primaryKey(),
+    orderId: entityId('order_id').primaryKey(),
     status: reservationOrderStatus('status').notNull(),
     holdUntil: timestamp('hold_until', { withTimezone: true }),
     ...stamps,
   },
   (t) => [
-    routableIdCheck('ck_reservation_orders_order_id_routable', t.orderId),
     // Partial: the sweep's queue is only ever HELD rows, so the index stays proportional to holds in
     // flight rather than to every order ever written — and it supplies the oldest-first sort.
     index('idx_reservation_orders_held_hold_until')

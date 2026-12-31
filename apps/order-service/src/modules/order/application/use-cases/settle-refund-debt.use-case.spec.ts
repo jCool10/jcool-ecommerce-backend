@@ -8,8 +8,12 @@ import type { OrderPaymentParticipantPort, RefundSettlementResult } from '../por
 import type { OrderRepositoryPort } from '../ports/order-repository.port';
 import { SettleRefundDebtUseCase } from './settle-refund-debt.use-case';
 
-const ORDER_ID = '137465797020397179';
-const SETTLEMENT = { settledBy: '137465797020397182', amountMinor: 100_000, note: 'transfer to account 0123' };
+const ORDER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122401';
+const SETTLEMENT = {
+  settledBy: '01a2ba95-d0b7-7450-b3d4-8a7aea122404',
+  amountMinor: 100_000,
+  note: 'transfer to account 0123',
+};
 
 const paid = Order.rehydrate({
   id: ORDER_ID,

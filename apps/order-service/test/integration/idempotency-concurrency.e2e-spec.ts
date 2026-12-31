@@ -14,7 +14,7 @@ import { countHeldReservations, getStockView, seedStock } from '../setup/fixture
 import { addToCart } from '../setup/fixtures/order-flow.fixture';
 import { createTestPrincipal } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 // A replay is also a 201, so the order and hold counts are the verdict. Ample stock lets a duplicate
 // order show up as a second row instead of a shortfall 409.

@@ -1,11 +1,11 @@
 import { BadRequestException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
-import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
+import { ParseEntityIdPipe } from '@jcool/platform/interface';
 import type { CartSnapshotLine, CartSnapshotReader } from '../../application/public/cart-snapshot.port';
 import { CartLinesInternalController } from './cart-lines.internal.controller';
 
-const USER_ID = '137465797020397179';
-const SKU_ID = '137465797020397180';
+const USER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122401';
+const SKU_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122402';
 
 function build(lines: CartSnapshotLine[]) {
   const carts = { getLines: vi.fn<CartSnapshotReader['getLines']>().mockResolvedValue(lines) };
@@ -14,7 +14,7 @@ function build(lines: CartSnapshotLine[]) {
 
 describe('CartLinesInternalController', () => {
   it.each(['42', 'not-an-id', ''])('refuses the user id %j in the path', (userId) => {
-    expect(() => new ParseSnowflakeIdPipe().transform(userId)).toThrow(BadRequestException);
+    expect(() => new ParseEntityIdPipe().transform(userId)).toThrow(BadRequestException);
   });
 
   it('answers a user with no cart with no lines', async () => {

@@ -18,7 +18,7 @@ import {
   obliterateQueueBeforeEach,
   resetDatabaseBeforeEach,
 } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { orderEventsQueue, relayOutbox } from '../setup/order-events';
 import { checkoutSessionCompleted, checkoutSessionExpired, signWebhook } from '../setup/sign-webhook.helper';
 

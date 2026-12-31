@@ -16,7 +16,8 @@
     "test:cov": "vitest run --coverage"
   },
   "dependencies": {
-    "@jcool/metrics-port": "workspace:*"
+    "@jcool/metrics-port": "workspace:*",
+    "uuid": "^11.1.0"
   },
   "peerDependencies": {
     "@nestjs/config": "^4.0.4",

@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { describe, expect, it } from 'vitest';
+import { NOT_ENTITY_IDS } from '@jcool/testing/entity-ids';
 import {
   MAX_ORDER_LIST_CURSOR_LENGTH,
   decodeOrderListCursor,
@@ -7,8 +8,7 @@ import {
   toOrderListQuery,
 } from './order-list-cursor';
 
-const CURSOR = { createdAt: '2026-12-16T05:51:54.208123Z', id: '137465797020397179' };
-const MAX_ID = '9223372036854775807';
+const CURSOR = { createdAt: '2026-12-16T05:51:54.208123Z', id: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' };
 
 const encodeRaw = (payload: unknown): string => Buffer.from(JSON.stringify(payload)).toString('base64url');
 
@@ -36,8 +36,8 @@ describe('order list cursor', () => {
     expect(decodeOrderListCursor(encodeOrderListCursor(earlier)).createdAt).toBe('2026-12-16T05:51:54.208122Z');
   });
 
-  it('stays within the length limit for the widest id and stamp', () => {
-    const raw = encodeOrderListCursor({ createdAt: '9999-12-31T23:59:59.999999Z', id: MAX_ID });
+  it('stays within the length limit', () => {
+    const raw = encodeOrderListCursor(CURSOR);
 
     expect(raw.length).toBeLessThanOrEqual(MAX_ORDER_LIST_CURSOR_LENGTH);
   });
@@ -55,9 +55,10 @@ describe('order list cursor', () => {
     ['hour 24', encodeRaw({ c: '2026-12-16T24:00:00.000000Z', i: CURSOR.id })],
     ['year 0026, which Date.UTC reads as 1926', encodeRaw({ c: '0026-12-16T05:51:54.208123Z', i: CURSOR.id })],
     ['an id as a JSON number', encodeRaw({ c: CURSOR.createdAt, i: 137465797020397 })],
-    ['an id below the routable range', encodeRaw({ c: CURSOR.createdAt, i: '42' })],
-    ['an id with a leading zero', encodeRaw({ c: CURSOR.createdAt, i: `0${CURSOR.id}` })],
-    ['an id past bigint', encodeRaw({ c: CURSOR.createdAt, i: '9223372036854775808' })],
+    ...NOT_ENTITY_IDS.map((id): [string, string] => [
+      `the id ${JSON.stringify(id)}`,
+      encodeRaw({ c: CURSOR.createdAt, i: id }),
+    ]),
     ['an oversize value', 'A'.repeat(MAX_ORDER_LIST_CURSOR_LENGTH + 1)],
   ])('answers 400 INVALID_CURSOR for %s', (_case, raw) => {
     expect(rejectionOf(() => decodeOrderListCursor(raw))).toMatchObject({ code: 'INVALID_CURSOR' });

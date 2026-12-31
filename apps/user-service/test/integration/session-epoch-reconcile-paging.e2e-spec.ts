@@ -2,6 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { SESSION_EPOCH_KEY_PREFIX } from '@jcool/auth-verifier';
+import { testId } from '@jcool/testing/entity-ids';
 import type { DrizzleDB } from '../../src/database';
 import {
   REVOKED_SESSIONS,
@@ -15,7 +16,6 @@ import { SessionEpochReconciler } from '../../src/modules/user/application/servi
 import { refreshTokens, users } from '../../src/modules/user/infrastructure/schema/user.schema';
 import { closeAppAfterAll, createTestAppWithPool, redisOf, resetDatabaseBeforeEach } from '../setup/harness';
 import { publishedEpoch } from '../setup/session-epoch.helper';
-import { inProcessIdGenerator } from '../setup/test-app.factory';
 
 // SessionEpochReconciler's page size.
 const PAGE_SIZE = 500;
@@ -32,11 +32,12 @@ describe('Session epoch reconcile paging (integration, real Postgres)', () => {
   resetDatabaseBeforeEach(() => pool);
 
   async function seedUsers(count: number, updatedAt: Date): Promise<string[]> {
-    const rows = [];
-    for (let i = 0; i < count; i++) {
-      const [id] = await inProcessIdGenerator.mint();
-      rows.push({ id, email: `paging-${i}@test.local`, passwordHash: 'not-a-real-hash', updatedAt });
-    }
+    const rows = Array.from({ length: count }, (_, i) => ({
+      id: testId(),
+      email: `paging-${i}@test.local`,
+      passwordHash: 'not-a-real-hash',
+      updatedAt,
+    }));
     await db.insert(users).values(rows);
     return rows.map((row) => row.id);
   }
@@ -64,7 +65,7 @@ describe('Session epoch reconcile paging (integration, real Postgres)', () => {
   it('reads every session revoked at one instant, page by page, and none that only rotated', async () => {
     const at = new Date();
     const [owner] = await seedUsers(1, at);
-    const ids = await inProcessIdGenerator.mint(5);
+    const ids = Array.from({ length: 5 }, testId);
     const rotated = ids[2];
     await db.insert(refreshTokens).values(
       ids.map((id) => ({

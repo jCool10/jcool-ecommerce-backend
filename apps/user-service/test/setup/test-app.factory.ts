@@ -2,11 +2,9 @@ import type { INestApplication, Type } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { Logger } from 'nestjs-pino';
-import { SCRIPTS_NODE_ID, SnowflakeGenerator } from '@jcool/id-generator';
 import { RedisService } from '@jcool/platform/redis';
 import { AppModule } from '../../src/app.module';
 import { configureApp } from '../../src/app.setup';
-import { ID_GENERATOR, type IdGeneratorPort } from '../../src/modules/user/application/ports/id-generator.port';
 import { E2E_BASE_ENV } from './e2e-env';
 import { waitForRedisReady } from './redis-ready';
 import { es256KeysEnv } from './signing-keys';
@@ -19,19 +17,9 @@ export type ProviderOverride =
 export interface TestAppOptions {
   /** Test-only routes, mounted under the same global guards as the real ones. */
   controllers?: Type[];
-  /** Keep the shipped id-service adapter instead of minting in process. */
-  realIdService?: boolean;
   /** Return the app without waiting for a Redis the test keeps away. */
   redisUnreachable?: boolean;
 }
-
-// Shared by every app in this worker: a second generator on the same node id replays the sequence,
-// and some suites hold two apps open against one database.
-const generator = SnowflakeGenerator.create({ nodeId: SCRIPTS_NODE_ID });
-
-export const inProcessIdGenerator: IdGeneratorPort = {
-  mint: (count = 1) => Promise.resolve(Array.from({ length: count }, () => generator.generate())),
-};
 
 // Config is read when the module compiles, so overrides are applied before compile and restored
 // after: one app's env never reaches the next.
@@ -59,14 +47,9 @@ export async function createTestApp(
     process.env[key] = value;
   }
 
-  const overrides =
-    options.realIdService || providerOverrides.some((override) => override.provide === ID_GENERATOR)
-      ? providerOverrides
-      : [{ provide: ID_GENERATOR, useValue: inProcessIdGenerator }, ...providerOverrides];
-
   try {
     let builder = Test.createTestingModule({ imports: [AppModule], controllers: options.controllers ?? [] });
-    for (const override of overrides) {
+    for (const override of providerOverrides) {
       const by = builder.overrideProvider(override.provide);
       builder =
         'useValue' in override

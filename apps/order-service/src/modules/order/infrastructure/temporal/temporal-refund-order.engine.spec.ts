@@ -7,8 +7,8 @@ import { START_WAIT_MS } from './temporal-checkout-saga.engine';
 import { TemporalRefundOrderEngine } from './temporal-refund-order.engine';
 
 const NOW = Date.parse('2026-11-09T10:00:00.000Z');
-const ORDER_ID = '137465797020397179';
-const ADMIN_ID = '137465797020397182';
+const ORDER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122401';
+const ADMIN_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122404';
 
 const CONFIG = {
   activityTimeoutMs: 60_000,

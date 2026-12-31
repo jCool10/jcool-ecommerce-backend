@@ -7,9 +7,9 @@ import { encodeOrderListCursor } from '../../src/modules/order/interface/order-l
 import { authHeader } from '../setup/bearer.helper';
 import { insertOrderRows, newestFirst, stampAt, walkOrderList } from '../setup/fixtures/order-list.fixture';
 import { buyerWithCart, checkout, readOrder, readStock, seedSellableSku } from '../setup/fixtures/order-flow.fixture';
-import { createTestAdminPrincipal, mintTestUserId } from '../setup/fixtures/principal.fixture';
+import { createTestAdminPrincipal } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { resetDatabase } from '../setup/reset-database';
 
 const STOCK = 40;
@@ -89,7 +89,7 @@ describe('Admin orders (integration, real Postgres)', () => {
     });
 
     it('walks one status by cursor across buyers, each order once, ending on a full page', async () => {
-      const buyers = [mintTestUserId(), mintTestUserId(), mintTestUserId()];
+      const buyers = [testId(), testId(), testId()];
       const rows = await insertOrderRows(
         pool,
         Array.from({ length: 35 }, (_, i) => ({
@@ -110,7 +110,7 @@ describe('Admin orders (integration, real Postgres)', () => {
     });
 
     it('applies the request filters to a cursor page, never ones carried over from the first', async () => {
-      const [buyer, other] = [mintTestUserId(), mintTestUserId()];
+      const [buyer, other] = [testId(), testId()];
       const rows = await insertOrderRows(
         pool,
         Array.from({ length: 6 }, (_, i) => ({ userId: i % 2 === 0 ? buyer : other, createdAt: stampAt(i) })),
@@ -126,7 +126,7 @@ describe('Admin orders (integration, real Postgres)', () => {
     });
 
     it('answers 400 for a malformed cursor or a cursor sent with page', async () => {
-      const [row] = await insertOrderRows(pool, [{ userId: mintTestUserId(), createdAt: stampAt(0) }]);
+      const [row] = await insertOrderRows(pool, [{ userId: testId(), createdAt: stampAt(0) }]);
       const cursor = encodeOrderListCursor({ createdAt: row.createdAt, id: row.id });
 
       const garbage = await asAdmin('/admin/orders?cursor=%7B%7D').expect(400);

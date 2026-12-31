@@ -13,7 +13,6 @@ import { requireIntConfig } from '@jcool/platform/config';
 import type { DrizzleTx } from '../../../database';
 import { InsufficientStockError } from '../domain/errors/insufficient-stock.error';
 import { ReservationConflictError } from '../domain/errors/reservation-conflict.error';
-import { IdMintUnavailableError } from '../domain/errors/id-mint-unavailable.error';
 import { ReservationDeadlineError } from '../domain/errors/reservation-deadline.error';
 import { decideReservationFence } from '../domain/reservation-order-fence';
 import type { ReservationOrderStatus } from '../domain/reservation-order-status';
@@ -74,9 +73,7 @@ export class InventoryParticipantService implements InventoryParticipant {
 
   tryReserve({ orderId, lines, holdUntil }: TryReserveInput): Promise<TryReserveOutcome> {
     return this.observe('try', async () => {
-      // Outside the tx: no lock may be held across a network call.
-      const reservationIds = await this.mintReservationIds(lines.length);
-      // Started after the mint, so a slow id-service cannot spend the lock budget.
+      const reservationIds = await this.idGenerator.mint(lines.length);
       const deadline = Date.now() + this.budgetMs;
       let begunAt: number | undefined;
       let levels: StockStamp[] = [];
@@ -131,14 +128,6 @@ export class InventoryParticipantService implements InventoryParticipant {
       return await this.stockRepo[RESERVE_METHOD[this.strategy]](tx, orderId, lines, options);
     } finally {
       this.metrics.observeStockReserveDuration(this.strategy, secondsSince(startedAt));
-    }
-  }
-
-  private async mintReservationIds(count: number): Promise<string[]> {
-    try {
-      return await this.idGenerator.mint(count);
-    } catch (error) {
-      throw new IdMintUnavailableError({ cause: error });
     }
   }
 

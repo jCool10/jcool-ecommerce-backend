@@ -1,6 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { DrizzleTx } from '../../../../database';
-import { ID_GENERATOR, type IdGeneratorPort, mintOne } from '../ports/id-generator.port';
 import { PaymentStatus } from '../../domain/payment-status';
 import type { Payment } from '../../domain/payment.entity';
 import { readCheckoutSession } from '../mappers/read-checkout-session';
@@ -30,8 +29,8 @@ type Applied = Pick<TccWebhookResult, 'outcome' | 'reason'>;
 
 /**
  * The webhook for payments opened through the participant. It asks Stripe before writing (under
- * manual capture only the intent shows the hold), so the round-trip and every mint happen first and
- * the transaction only logs the event and applies.
+ * manual capture only the intent shows the hold), so the round-trip happens first and the
+ * transaction only logs the event and applies.
  */
 @Injectable()
 export class ProcessTccWebhookEventUseCase {
@@ -42,7 +41,6 @@ export class ProcessTccWebhookEventUseCase {
     @Inject(WEBHOOK_EVENT_REPOSITORY) private readonly webhookEvents: WebhookEventRepositoryPort,
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGatewayPort,
     private readonly recordAuthorization: RecordAuthorizationUseCase,
-    @Inject(ID_GENERATOR) private readonly idGenerator: IdGeneratorPort,
   ) {}
 
   /** Null when the event is not about a participant payment. */
@@ -68,17 +66,14 @@ export class ProcessTccWebhookEventUseCase {
     const authorization = await this.gateway.retrieveAuthorization(payment.providerSessionId);
     const hold = heldCharge(authorization);
     if (!hold) {
-      return this.logged(event, await mintOne(this.idGenerator), () =>
-        Promise.resolve({ outcome: 'skipped', reason: 'awaiting_payment' }),
-      );
+      return this.logged(event, () => Promise.resolve({ outcome: 'skipped', reason: 'awaiting_payment' }));
     }
 
     try {
       const prepared = await this.recordAuthorization.prepare(payment, hold, new Date());
-      const eventId = await mintOne(this.idGenerator);
       // Counted after commit, and not at all for a duplicate delivery.
       let recorded: AuthorizationOutcome | undefined;
-      const applied = await this.logged(event, eventId, async (tx) => {
+      const applied = await this.logged(event, async (tx) => {
         recorded = await this.recordAuthorization.apply(tx, prepared);
         return recorded === 'recorded' || recorded === 'recorded_late'
           ? { outcome: 'processed' }
@@ -92,9 +87,8 @@ export class ProcessTccWebhookEventUseCase {
     }
   }
 
-  private async expired(event: ValidEvent, payment: Payment): Promise<Applied> {
-    const eventId = await mintOne(this.idGenerator);
-    return this.logged(event, eventId, async (tx) => {
+  private expired(event: ValidEvent, payment: Payment): Promise<Applied> {
+    return this.logged(event, async (tx) => {
       await this.headers.findForUpdate(tx, payment.orderId);
       await this.payments.findByProviderSessionId(payment.providerSessionId, tx);
       const expired = await this.payments.updateStatus(payment.id as string, PaymentStatus.EXPIRED, {
@@ -106,11 +100,10 @@ export class ProcessTccWebhookEventUseCase {
   }
 
   /** Logs the event and applies it in one transaction; a duplicate delivery applies nothing. */
-  private logged(event: ValidEvent, eventId: string, apply: (tx: DrizzleTx) => Promise<Applied>): Promise<Applied> {
+  private logged(event: ValidEvent, apply: (tx: DrizzleTx) => Promise<Applied>): Promise<Applied> {
     return this.transactionRunner.run(async (tx) => {
-      const { inserted } = await this.webhookEvents.insertIfNew(
+      const { inserted, event: logged } = await this.webhookEvents.insertIfNew(
         {
-          id: eventId,
           provider: this.gateway.provider,
           providerEventId: event.providerEventId,
           type: event.type,
@@ -122,9 +115,9 @@ export class ProcessTccWebhookEventUseCase {
 
       const applied = await apply(tx);
       if (applied.outcome === 'processed') {
-        await this.webhookEvents.markProcessed(eventId, tx);
+        await this.webhookEvents.markProcessed(logged.id as string, tx);
       } else {
-        await this.webhookEvents.markSkipped(eventId, tx);
+        await this.webhookEvents.markSkipped(logged.id as string, tx);
       }
       return applied;
     });

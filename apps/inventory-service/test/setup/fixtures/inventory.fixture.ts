@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import type { Pool } from 'pg';
 import { DRIZZLE, type DrizzleDB } from '../../../src/database';
 import * as schema from '../../../src/database/schema';
-import { testId } from '../id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { sleep } from '../sleep';
 
 const LOCK_POLL_MS = 20;

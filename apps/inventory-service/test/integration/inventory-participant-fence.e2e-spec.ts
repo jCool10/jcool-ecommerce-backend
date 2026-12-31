@@ -19,7 +19,7 @@ import {
   seedStock,
 } from '../setup/fixtures/inventory.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { sleep } from '../setup/sleep';
 
 const BUDGET_MS = 1_000;

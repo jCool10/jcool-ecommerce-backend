@@ -14,7 +14,7 @@ import {
 } from '../setup/fixtures/catalog.fixture';
 import { createTestAdminPrincipal, type TestPrincipal } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const ABSENT_ID = testId();
 const RACE_ROUNDS = 5;

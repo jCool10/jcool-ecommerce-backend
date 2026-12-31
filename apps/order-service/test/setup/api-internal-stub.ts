@@ -1,9 +1,9 @@
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { isRoutableId } from '@jcool/id-codec';
+import { isEntityId } from '@jcool/kernel';
 import { type CartLineBody, MAX_SKU_VIEW_BATCH, type SkuViewBody, apiReadRoutes } from '@jcool/internal-contracts';
 import { CURRENCY, type CatalogSkuSeed } from '@jcool/internal-contracts/testing';
-import { testId } from './id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 export type ApiStubRoute = 'cartLines' | 'skuViews';
 
@@ -168,7 +168,7 @@ export class ApiInternalStub {
       return void reply(res, 401, { statusCode: 401, message: 'Unauthorized' });
     }
     if (route.name === 'cartLines') {
-      if (!isRoutableId(route.userId)) return void badRequest(res);
+      if (!isEntityId(route.userId)) return void badRequest(res);
       return void reply(res, 200, { lines: this.cartOf(route.userId) });
     }
 
@@ -200,7 +200,7 @@ function isSkuBatch(value: unknown): value is string[] {
     Array.isArray(value) &&
     value.length >= 1 &&
     value.length <= MAX_SKU_VIEW_BATCH &&
-    value.every((id) => typeof id === 'string' && isRoutableId(id))
+    value.every((id) => typeof id === 'string' && isEntityId(id))
   );
 }
 

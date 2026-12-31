@@ -3,10 +3,8 @@ import { fakeMetricsPort } from '@jcool/testing/fake-metrics-port';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import { PaymentStatus } from '../../domain/payment-status';
 import { PaymentOrderStatus } from '../../domain/payment-order-status';
-import { WebhookEvent } from '../../domain/webhook-event.entity';
 import { PaymentGatewayError, type PaymentGatewayPort, type VerifiedEvent } from '../ports/payment-gateway.port';
-import type { WebhookEventRepositoryPort } from '../ports/webhook-event-repository.port';
-import { fakePaymentGateway } from '../../testing/payment-port.doubles';
+import { fakePaymentGateway, fakeWebhookEventRepository } from '../../testing/payment-port.doubles';
 import { InMemoryParticipantStore } from '../../testing/in-memory-participant-store';
 import { ProcessTccWebhookEventUseCase } from './process-tcc-webhook-event.use-case';
 import { RecordAuthorizationUseCase } from './record-authorization.use-case';
@@ -32,38 +30,13 @@ function event(type: string, providerEventId = 'evt_1'): Extract<VerifiedEvent, 
   };
 }
 
-function fakeWebhookEvents() {
-  const seen = new Set<string>();
-  const insertIfNew = vi.fn<WebhookEventRepositoryPort['insertIfNew']>((input) => {
-    const inserted = !seen.has(input.providerEventId);
-    seen.add(input.providerEventId);
-    const row = WebhookEvent.rehydrate({
-      id: input.id ?? 'unminted',
-      provider: input.provider,
-      providerEventId: input.providerEventId,
-      type: input.type,
-      payload: input.payload,
-      status: 'RECEIVED',
-      receivedAt: new Date(),
-      processedAt: null,
-    });
-    return Promise.resolve({ inserted, event: row });
-  });
-  return {
-    insertIfNew,
-    markProcessed: vi.fn<WebhookEventRepositoryPort['markProcessed']>().mockResolvedValue(undefined),
-    markSkipped: vi.fn<WebhookEventRepositoryPort['markSkipped']>().mockResolvedValue(undefined),
-    deleteReceivedBefore: vi.fn<WebhookEventRepositoryPort['deleteReceivedBefore']>(),
-  };
-}
-
 function setup(withHeader = true) {
   const store = new InMemoryParticipantStore();
   if (withHeader) store.seedHeader(ORDER_ID, PaymentOrderStatus.OPEN);
   store.seedPayment({ id: PAYMENT_ID, orderId: ORDER_ID, status: PaymentStatus.PENDING, sessionId: SESSION_ID });
   const retrieveAuthorization = vi.fn<PaymentGatewayPort['retrieveAuthorization']>().mockResolvedValue(HELD);
   const gateway = fakePaymentGateway({ retrieveAuthorization });
-  const webhookEvents = fakeWebhookEvents();
+  const webhookEvents = fakeWebhookEventRepository();
   const metrics = fakeMetricsPort();
   const record = new RecordAuthorizationUseCase(
     store.txRunner,
@@ -71,7 +44,6 @@ function setup(withHeader = true) {
     store.paymentRepo,
     gateway,
     store.outboxWriter,
-    store.idGenerator,
     metrics,
     fakePinoLogger(),
   );
@@ -82,7 +54,6 @@ function setup(withHeader = true) {
     webhookEvents,
     gateway,
     record,
-    store.idGenerator,
   );
   return { store, useCase, retrieveAuthorization, webhookEvents, metrics };
 }
@@ -102,7 +73,7 @@ describe('ProcessTccWebhookEventUseCase', () => {
     await expect(useCase.execute(event('payment_intent.succeeded'))).resolves.toBeNull();
   });
 
-  it('records the hold Stripe confirms, logging the event under an id minted before the transaction', async () => {
+  it('records the hold Stripe confirms and marks the event processed', async () => {
     const { store, useCase, webhookEvents, metrics } = setup();
 
     await expect(useCase.execute(event('checkout.session.completed'))).resolves.toMatchObject({
@@ -111,11 +82,8 @@ describe('ProcessTccWebhookEventUseCase', () => {
       orderId: ORDER_ID,
     });
 
-    expect(webhookEvents.insertIfNew).toHaveBeenCalledWith(
-      expect.objectContaining({ id: expect.any(String) as unknown }),
-      expect.anything(),
-    );
     expect(webhookEvents.markProcessed).toHaveBeenCalledOnce();
+    expect(webhookEvents.markProcessed).toHaveBeenCalledWith('log_evt_1', expect.anything());
     expect(store.payment(PAYMENT_ID).status).toBe(PaymentStatus.AUTHORIZED);
     expect(store.outbox.map(({ record }) => record.eventType)).toEqual(['payment.authorized']);
     expect(metrics.recordTccBranch).toHaveBeenCalledWith('payment', 'record_authorization', 'recorded');

@@ -11,7 +11,7 @@ import {
   type StockRepositoryPort,
 } from '../../src/modules/inventory/application/ports/stock-repository.port';
 import { readStock, releaseOnceBlocked, seedStock } from '../setup/fixtures/inventory.fixture';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { resetDatabase } from '../setup/reset-database';
 import { createTestApp } from '../setup/test-app.factory';
 

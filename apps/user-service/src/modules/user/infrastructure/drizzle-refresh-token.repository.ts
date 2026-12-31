@@ -52,23 +52,12 @@ export class DrizzleRefreshTokenRepository implements RefreshTokenRepositoryPort
   }
 
   async findOwner(tokenHash: string): Promise<RefreshTokenOwner | null> {
-    const [row] = await this.db
-      .select({
-        userId: refreshTokens.userId,
-        familyId: refreshTokens.familyId,
-        revokedAt: refreshTokens.revokedAt,
-        replacedByTokenId: refreshTokens.replacedByTokenId,
-        expiresAt: refreshTokens.expiresAt,
-      })
+    const [owner] = await this.db
+      .select({ userId: refreshTokens.userId, familyId: refreshTokens.familyId })
       .from(refreshTokens)
       .where(eq(refreshTokens.tokenHash, tokenHash))
       .limit(1);
-    if (!row) return null;
-    return {
-      userId: row.userId,
-      familyId: row.familyId,
-      rotatable: row.revokedAt === null && row.replacedByTokenId === null && row.expiresAt.getTime() > Date.now(),
-    };
+    return owner ?? null;
   }
 
   /**
@@ -121,11 +110,6 @@ export class DrizzleRefreshTokenRepository implements RefreshTokenRepositoryPort
         return { status: 'invalid' };
       }
 
-      // Unreachable while retirement and expiry stay one-way; refused rather than trusted.
-      if (input.successorId === null) {
-        return { status: 'invalid' };
-      }
-
       // Owner's role + epoch in the same tx, so the new token's claims are atomic with the rotation (no TOCTOU).
       const [owner] = await tx
         .select({ role: users.role, tokenEpoch: users.tokenEpoch })
@@ -136,7 +120,7 @@ export class DrizzleRefreshTokenRepository implements RefreshTokenRepositoryPort
       const [successor] = await tx
         .insert(refreshTokens)
         .values({
-          id: input.successorId,
+          id: await this.idGeneratorService.mintId(),
           userId: record.userId,
           tokenHash: input.newTokenHash,
           familyId: record.familyId,

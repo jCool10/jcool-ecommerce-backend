@@ -5,7 +5,6 @@ import { fakeMetricsPort } from '@jcool/testing/fake-metrics-port';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import type { DrizzleTx } from '../../../database';
 import { InsufficientStockError } from '../domain/errors/insufficient-stock.error';
-import { IdMintUnavailableError } from '../domain/errors/id-mint-unavailable.error';
 import { ReservationConflictError } from '../domain/errors/reservation-conflict.error';
 import { ReservationDeadlineError } from '../domain/errors/reservation-deadline.error';
 import { ReservationTimeoutError } from '../domain/errors/reservation-timeout.error';
@@ -18,13 +17,13 @@ import type { StockGateService } from './stock-gate.service';
 
 const NOW = new Date('2026-10-20T10:00:00.000Z');
 const BUDGET_MS = 2_000;
-const ORDER = '6627369374971904';
+const ORDER = '01a2ba95-d0b7-7450-b3d4-369374971904';
 const LINES = [
-  { variantId: '6627369380742144', quantity: 2 },
-  { variantId: '6627369380742145', quantity: 1 },
+  { variantId: '01a2ba95-d0b7-7450-b3d4-369380742144', quantity: 2 },
+  { variantId: '01a2ba95-d0b7-7450-b3d4-369380742145', quantity: 1 },
 ];
 const HOLD_UNTIL = new Date('2026-10-20T12:00:00.000Z');
-const IDS = ['6627369380742200', '6627369380742201'];
+const IDS = ['01a2ba95-d0b7-7450-b3d4-369380742200', '01a2ba95-d0b7-7450-b3d4-369380742201'];
 
 function build(repo: Partial<StockRepositoryPort> = {}, strategy = 'pessimistic') {
   const mint = vi.fn<IdGeneratorPort['mint']>().mockResolvedValue(IDS);
@@ -162,67 +161,23 @@ describe('InventoryParticipantService', () => {
       );
     });
 
-    it('throws DB and id-service faults, counting them as errors', async () => {
-      const db = build({ reservePessimistic: () => Promise.reject(new Error('connection terminated')) });
-      const ids = build();
-      ids.mint.mockRejectedValue(new Error('id service unavailable'));
+    it('throws a DB fault, counting it as an error', async () => {
+      const { service, metrics } = build({
+        reservePessimistic: () => Promise.reject(new Error('connection terminated')),
+      });
 
-      await expect(db.service.tryReserve({ orderId: ORDER, lines: LINES, holdUntil: HOLD_UNTIL })).rejects.toThrow(
+      await expect(service.tryReserve({ orderId: ORDER, lines: LINES, holdUntil: HOLD_UNTIL })).rejects.toThrow(
         'connection terminated',
       );
-      await expect(
-        ids.service.tryReserve({ orderId: ORDER, lines: LINES, holdUntil: HOLD_UNTIL }),
-      ).rejects.toBeInstanceOf(IdMintUnavailableError);
-      expect(db.metrics.recordTccBranch).toHaveBeenCalledWith('inventory', 'try', 'error');
-      expect(ids.metrics.recordTccBranch).toHaveBeenCalledWith('inventory', 'try', 'error');
+      expect(metrics.recordTccBranch).toHaveBeenCalledWith('inventory', 'try', 'error');
     });
 
-    it('mints before the transaction opens, never inside it', async () => {
-      const calls: string[] = [];
-      const { service, mint, transaction } = build({
-        insertHeader: () => {
-          calls.push('insertHeader');
-          return Promise.resolve(true);
-        },
-      });
-      mint.mockImplementation(() => {
-        calls.push('mint');
-        return Promise.resolve(IDS);
-      });
-      transaction.mockImplementation((work) => {
-        calls.push('transaction');
-        return work(FAKE_TX);
-      });
+    it('gives the transaction the whole lock budget', async () => {
+      const { service, transaction } = build();
 
       await service.tryReserve({ orderId: ORDER, lines: LINES, holdUntil: HOLD_UNTIL });
 
-      expect(calls).toEqual(['mint', 'transaction', 'insertHeader']);
-      expect(mint).toHaveBeenCalledWith(LINES.length);
-    });
-
-    it('keeps the id-service failure as the cause of the mint error', async () => {
-      const { service, mint } = build();
-      const cause = new Error('id service unavailable');
-      mint.mockRejectedValue(cause);
-
-      const error = await service
-        .tryReserve({ orderId: ORDER, lines: LINES, holdUntil: HOLD_UNTIL })
-        .catch((e: unknown) => e);
-
-      expect((error as IdMintUnavailableError).cause).toBe(cause);
-    });
-
-    // A slow id-service is not lock contention: the lock budget starts once the ids are in hand.
-    it('starts the lock budget after the mint, not before', async () => {
-      const { service, mint, transaction } = build();
-      mint.mockImplementation(() => {
-        vi.advanceTimersByTime(1_500);
-        return Promise.resolve(IDS);
-      });
-
-      await service.tryReserve({ orderId: ORDER, lines: LINES, holdUntil: HOLD_UNTIL });
-
-      expect(transaction).toHaveBeenCalledWith(expect.any(Function), { deadline: NOW.getTime() + 1_500 + BUDGET_MS });
+      expect(transaction).toHaveBeenCalledWith(expect.any(Function), { deadline: NOW.getTime() + BUDGET_MS });
     });
 
     it('writes nothing when the transaction only starts after the deadline', async () => {

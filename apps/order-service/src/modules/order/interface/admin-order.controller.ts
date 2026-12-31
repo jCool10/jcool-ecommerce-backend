@@ -28,7 +28,7 @@ import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { ORDER_THROTTLE, UserThrottlerGuard } from '@jcool/platform/throttler';
 import { CurrentUser, Role, Roles, type AuthenticatedUser } from '@jcool/platform/rbac';
-import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
+import { ParseEntityIdPipe } from '@jcool/platform/interface';
 import { CancelOrderUseCase, RefundOrderUseCase, SettleRefundDebtUseCase } from '../application/use-cases';
 import { OrderQueryService } from '../application/order-query.service';
 import { ApiCheckoutUnavailableResponse, CheckoutUnavailableFilter } from './checkout-unavailable.filter';
@@ -71,10 +71,10 @@ export class AdminOrderController {
   }
 
   @Get(':id')
-  @ApiParam({ name: 'id', example: '137465797020397179' })
+  @ApiParam({ name: 'id', example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' })
   @ApiOkResponse({ type: OrderResponseDto })
   @ApiNotFoundResponse({ description: 'Order not found' })
-  async getOne(@Param('id', ParseSnowflakeIdPipe) id: string): Promise<OrderResponseDto> {
+  async getOne(@Param('id', ParseEntityIdPipe) id: string): Promise<OrderResponseDto> {
     return OrderResponseDto.fromView(await this.orderQueryService.adminGetOne(id));
   }
 
@@ -85,12 +85,12 @@ export class AdminOrderController {
   @Throttle(ORDER_THROTTLE)
   @UseGuards(UserThrottlerGuard)
   @HttpCode(HttpStatus.OK)
-  @ApiParam({ name: 'id', example: '137465797020397179' })
+  @ApiParam({ name: 'id', example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' })
   @ApiOkResponse({ type: OrderResponseDto })
   @ApiNotFoundResponse({ description: 'Order not found' })
   @ApiConflictResponse({ description: 'Order has already settled and can no longer be cancelled' })
   @ApiCheckoutUnavailableResponse('The cancel could not be confirmed in time; retry')
-  async cancel(@Param('id', ParseSnowflakeIdPipe) id: string): Promise<OrderResponseDto> {
+  async cancel(@Param('id', ParseEntityIdPipe) id: string): Promise<OrderResponseDto> {
     return OrderResponseDto.fromView(await this.cancelOrder.cancelAsAdmin(id));
   }
 
@@ -99,7 +99,7 @@ export class AdminOrderController {
   @Post(':id/refund')
   @Throttle(ORDER_THROTTLE)
   @UseGuards(UserThrottlerGuard)
-  @ApiParam({ name: 'id', example: '137465797020397179' })
+  @ApiParam({ name: 'id', example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' })
   @ApiOkResponse({
     type: OrderResponseDto,
     description:
@@ -117,7 +117,7 @@ export class AdminOrderController {
   })
   @ApiCheckoutUnavailableResponse('The refund could not be started in time and the order did not move; retry')
   async refund(
-    @Param('id', ParseSnowflakeIdPipe) id: string,
+    @Param('id', ParseEntityIdPipe) id: string,
     @CurrentUser() admin: AuthenticatedUser,
     @Res() res: Response,
   ): Promise<void> {
@@ -134,7 +134,7 @@ export class AdminOrderController {
     summary: 'Record that a refund the provider failed was paid back by hand',
     description: 'Moves no money: pay the buyer first. Recorded once; a repeat keeps the first record.',
   })
-  @ApiParam({ name: 'id', example: '137465797020397179' })
+  @ApiParam({ name: 'id', example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' })
   @ApiOkResponse({ type: OrderResponseDto, description: 'Recorded; the order itself does not change' })
   @ApiNotFoundResponse({ description: 'Order not found' })
   @ApiConflictResponse({
@@ -143,7 +143,7 @@ export class AdminOrderController {
   })
   @ApiCheckoutUnavailableResponse('What is owed could not be read from the provider, so nothing was recorded; retry')
   async settleRefund(
-    @Param('id', ParseSnowflakeIdPipe) id: string,
+    @Param('id', ParseEntityIdPipe) id: string,
     @CurrentUser() admin: AuthenticatedUser,
     @Body() { amountMinor, note }: SettleRefundDebtDto,
   ): Promise<OrderResponseDto> {

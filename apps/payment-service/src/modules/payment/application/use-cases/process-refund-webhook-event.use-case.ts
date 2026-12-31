@@ -12,7 +12,6 @@ import { applyRefundSettlement } from '../apply-refund-settlement';
 import { type ChargeReading, ChargeStandingRecorder } from '../charge-standing-recorder';
 import { applyLoggedEvent, type ValidEvent } from '../logged-webhook-event';
 import { readRefundEvent, REFUND_EVENT_TYPES } from '../mappers/read-refund-event';
-import { ID_GENERATOR, type IdGeneratorPort, mintOne } from '../ports/id-generator.port';
 import { PAYMENT_GATEWAY, type PaymentGatewayPort, type ProviderRefund } from '../ports/payment-gateway.port';
 import { PAYMENT_ORDER_REPOSITORY, type PaymentOrderRepositoryPort } from '../ports/payment-order-repository.port';
 import {
@@ -71,7 +70,6 @@ export class ProcessRefundWebhookEventUseCase {
     @Inject(PAYMENT_REFUND_REPOSITORY) private readonly refunds: PaymentRefundRepositoryPort,
     @Inject(WEBHOOK_EVENT_REPOSITORY) private readonly webhookEvents: WebhookEventRepositoryPort,
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGatewayPort,
-    @Inject(ID_GENERATOR) private readonly idGenerator: IdGeneratorPort,
     @Inject(METRICS) private readonly metrics: MetricsPort,
     private readonly standings: ChargeStandingRecorder,
     private readonly logger: PinoLogger,
@@ -100,9 +98,8 @@ export class ProcessRefundWebhookEventUseCase {
     const bound = payment as Payment;
     const { orderId } = bound;
     const debt = await this.readDebt(bound, reported);
-    const eventId = await mintOne(this.idGenerator);
     let effect: Effect | undefined;
-    const applied = await this.logged(event, eventId, async (tx) => {
+    const applied = await this.logged(event, async (tx) => {
       const decided = await this.settle(tx, orderId, reported, refundId);
       effect = decided.effect;
       const recorded = await this.recordDebt(tx, bound, debt);
@@ -196,19 +193,17 @@ export class ProcessRefundWebhookEventUseCase {
     return { applied: { outcome: 'skipped', reason: 'unbound' } };
   }
 
-  private async skipped(event: ValidEvent, reason: RefundWebhookSkip): Promise<Applied | { outcome: 'duplicate' }> {
-    const eventId = await mintOne(this.idGenerator);
-    return this.logged(event, eventId, () => Promise.resolve({ outcome: 'skipped', reason }));
+  private skipped(event: ValidEvent, reason: RefundWebhookSkip): Promise<Applied | { outcome: 'duplicate' }> {
+    return this.logged(event, () => Promise.resolve({ outcome: 'skipped', reason }));
   }
 
   private logged(
     event: ValidEvent,
-    eventId: string,
     apply: (tx: DrizzleTx) => Promise<Applied>,
   ): Promise<Applied | { outcome: 'duplicate' }> {
     const { transactionRunner, webhookEvents } = this;
     const { provider } = this.gateway;
-    return applyLoggedEvent({ transactionRunner, webhookEvents, provider }, event, eventId, apply);
+    return applyLoggedEvent({ transactionRunner, webhookEvents, provider }, event, apply);
   }
 
   /** Anything that happens to a charge whose refund failed changes what the buyer is owed. */

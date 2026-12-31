@@ -28,9 +28,8 @@ function build(items: CartItem[], views: CartSkuView[]): CartService {
 }
 
 describe('CartService.view', () => {
-  // Creating a cart mints an id, so a read must not depend on the id service being up.
   it('shows an empty cart to a user who has none without creating one', async () => {
-    const ensureCartId = vi.fn().mockRejectedValue(new Error('id service unavailable'));
+    const ensureCartId = vi.fn().mockRejectedValue(new Error('a read created a cart'));
     const service = new CartService(
       {
         ensureCartId,

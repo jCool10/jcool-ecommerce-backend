@@ -69,7 +69,7 @@ describe('RegisterUserUseCase', () => {
   });
 
   it('still returns the created user when the verification mail cannot be issued', async () => {
-    emailVerification.outcome = () => Promise.reject(new Error('id service unavailable'));
+    emailVerification.outcome = () => Promise.reject(new Error('database unavailable'));
 
     await expect(useCase.execute({ email: 'user@example.com', password: 'supersecret' })).resolves.toMatchObject({
       id: 'new-id',

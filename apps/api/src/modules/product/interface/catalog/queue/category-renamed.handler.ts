@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { isRoutableId } from '@jcool/id-codec';
+import { isEntityId } from '@jcool/kernel';
 import { PinoLogger } from 'nestjs-pino';
 import { type DomainEventJob, PermanentError } from '@jcool/messaging';
 import { ProductSearchSyncService } from '../../../application/catalog/services/product-search-sync.service';
@@ -17,7 +17,7 @@ export class CategoryRenamedHandler {
 
   /** An engine failure throws through, so the delivery goes back on its retry ladder. */
   async apply(job: DomainEventJob): Promise<void> {
-    if (!isRoutableId(job.aggregateId)) {
+    if (!isEntityId(job.aggregateId)) {
       throw new PermanentError(`catalog.category.renamed without a usable category id (message ${job.outboxId})`);
     }
     const products = await this.productSearchSyncService.syncCategory(job.aggregateId);

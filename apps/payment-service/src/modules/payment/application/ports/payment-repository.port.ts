@@ -24,8 +24,7 @@ export interface UpdatePaymentStatusOptions {
 }
 
 export interface PaymentRepositoryPort {
-  /** `id` is minted by the caller when the insert runs inside a transaction; omitted, the repository mints. */
-  create(payment: Payment, tx?: DrizzleTx, id?: string): Promise<Payment>;
+  create(payment: Payment, tx?: DrizzleTx): Promise<Payment>;
 
   /** The latest payment for an order — a retried checkout leaves older rows behind. */
   findByOrderId(orderId: string, tx?: DrizzleTx): Promise<Payment | null>;

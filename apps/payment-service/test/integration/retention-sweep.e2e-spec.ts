@@ -5,7 +5,7 @@ import { RetentionSweepRegistry, type RetentionSweep } from '@jcool/platform/ret
 import type { DrizzleDB } from '../../src/database';
 import * as schema from '../../src/database/schema';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const DAY_MS = 86_400_000;
 const daysAgo = (days: number) => new Date(Date.now() - days * DAY_MS);

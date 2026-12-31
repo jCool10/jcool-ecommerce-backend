@@ -7,7 +7,6 @@ const BASE = {
   NODE_ENV: 'test',
   DATABASE_URL: 'postgresql://u:p@localhost:5432/inventory',
   REDIS_URL: 'redis://localhost:6379',
-  ID_SERVICE_URL: 'http://gateway:4000',
   AUTH_JWKS_URL: 'http://user-service:3000/.well-known/jwks.json',
   JWT_ISSUER: 'https://users.test.invalid',
   JWT_AUDIENCE: 'jcool-api',
@@ -29,7 +28,6 @@ function refusal(env: Record<string, unknown>): string | null {
 describe('validate', () => {
   it('accepts the minimal set and names each required variable that is missing', () => {
     const required = [
-      'ID_SERVICE_URL',
       'AUTH_JWKS_URL',
       'JWT_ISSUER',
       'JWT_AUDIENCE',

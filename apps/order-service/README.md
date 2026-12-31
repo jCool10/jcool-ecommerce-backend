@@ -28,8 +28,6 @@ There is no separate "place" call: `POST /orders` takes the order `DRAFT → RES
   <img alt="Order lifecycle: POST /orders moves DRAFT to RESERVING, or a discarded draft goes to CANCELLED; the checkout saga writes every later edge: RESERVING to PENDING once the stock Try holds, else REJECTED, hidden from the buyer; PENDING to CONFIRMING on an authorized payment, EXPIRED at the deadline, or CANCELLED; CONFIRMING to PAID once stock commits and the payment captures, else FAILED; the refund run then moves PAID to REFUNDING on an admin refund, REFUNDING to REFUNDED once the money and then the stock are back, or REFUNDING back to PAID when Stripe fails the refund" src="../../docs/diagrams/order-lifecycle.svg">
 </picture>
 
-The diagram predates refunds and does not draw `REFUNDING` or `REFUNDED`; its source is not in git, so it cannot be regenerated, and the text above is authoritative.
-
 The whole checkout saga is drawn in [engineering-highlights.md → Distributed systems](../../docs/engineering-highlights.md#distributed-systems), and the decision behind it is in [system-architecture.md](../../docs/system-architecture.md#checkout-saga-orchestration-on-temporal-tcc-on-stock-and-payment).
 
 ## How a checkout runs
@@ -49,7 +47,7 @@ The admin route starts the `RefundOrder` workflow `refund-<order id>` on the sam
 
 ## Ids
 
-Every id is minted by the id-service through `ID_SERVICE_URL` with `x-caller: order-service`, before the transaction opens. There is no local generator in `src/`.
+Row ids are UUIDv7, minted in process behind `ID_GENERATOR` and stored as `uuid`. The inbox takes events of this service's outbox and of the payment-service's and tells them apart by outbox id, which is why an id has to be unique across databases.
 
 ## Build
 
@@ -63,7 +61,6 @@ Besides the platform variables (`NODE_ENV`, `PORT`, `DATABASE_URL`, `DB_*`, `RED
 | --- | --- | --- |
 | `DB_POOL_MAX` | `32` | Must cover `QUEUE_WORKER_CONCURRENCY` + `SAGA_ACTIVITY_CONCURRENCY` + `SAGA_LOCAL_ACTIVITY_CONCURRENCY` + 5, which is 30 at the defaults; a lower value fails the boot. Per replica, so count them all against `max_connections` ([RUNBOOK](../../RUNBOOK.md#cross-service-settings)). |
 | `TRUST_PROXY` | required in production | The per-IP throttle would otherwise key every buyer on the gateway. |
-| `ID_SERVICE_URL`, `ID_SERVICE_TIMEOUT_MS` | required, `2000` | The gateway's internal listener, never a replica. |
 | `AUTH_JWKS_URL`, `JWT_ISSUER`, `JWT_AUDIENCE` | required | What the user-service signs. |
 | `USER_SERVICE_URL`, `USER_SERVICE_TOKEN` | required | Session epochs on a Redis miss and the buyer's address for `order.paid` and `order.refunded`. The token is the user-service's `INTERNAL_CALLER_TOKEN_ORDER_SERVICE`, at least 32 characters. |
 | `USER_SERVICE_TIMEOUT_MS`, `USER_DIRECTORY_NOT_FOUND_GRACE` | `500`, `10m` | |
@@ -98,7 +95,7 @@ Env validation checks every rule between these at boot, among them `SAGA_ACTIVIT
 
 ## Local
 
-On the host it listens on 3006, with `order-postgres` on 5437. It needs Redis, Temporal, the id-service and the four services it calls:
+On the host it listens on 3006, with `order-postgres` on 5437. It needs Redis, Temporal and the four services it calls:
 
 ```bash
 cp apps/order-service/.env.example apps/order-service/.env
@@ -112,6 +109,6 @@ pnpm queue:replay-dlq:order --queue order-events   # dry run of order-events-dlq
 SCALE=1000000 pnpm --filter @jcool/order-service db:seed:perf-orders   # synthetic orders for query plans
 ```
 
-`db:seed:perf-orders` writes `SCALE` orders (default 1,000,000, at most 50,000,000) with one to three items each, spread over the last `MONTHS` (default 12, clamped to the id epoch), inside Postgres with `generate_series`, then analyzes both tables. Buyers are skewed: the busiest of the 100,000 synthetic ones holds about 2% of all orders. Ids carry each row's own timestamp on the node reserved for scripts, so they never collide with minted ones. A rerun with a larger `SCALE` tops up, keeping the rows already there and the first run's window whatever `MONTHS` says. A million orders into an empty table take under a minute, while a top-up into a table that already holds millions runs at the speed of its indexes, about 75 seconds per 100,000 orders at two million. `--clean` deletes every order whose idempotency key starts with `perf-`, items included. It refuses to run with `NODE_ENV=production`.
+`db:seed:perf-orders` writes `SCALE` orders (default 1,000,000, at most 50,000,000) with one to three items each, spread over the last `MONTHS` (default 12), inside Postgres with `generate_series`, then analyzes both tables. Buyers are skewed: the busiest of the 100,000 synthetic ones holds about 2% of all orders. Ids are UUIDv7 stamped with each row's own timestamp, with the order's number where a minted one is random, so a rerun computes the same ids. A rerun with a larger `SCALE` tops up, keeping the rows already there and the first run's window whatever `MONTHS` says. A million orders into an empty table take under a minute, while a top-up into a table that already holds millions runs at the speed of its indexes, about 75 seconds per 100,000 orders at two million. `--clean` deletes every order whose idempotency key starts with `perf-`, items included. It refuses to run with `NODE_ENV=production`.
 
 In Compose, `docker compose up -d --build` runs it in-network as `order-service:3000` (published on 127.0.0.1:3006) after the one-shot `order-migrate`, with `NODE_ENV=production`, and the gateway on 8080 routes the order paths to it. Its tokens there are fixed local values that match the callees'.

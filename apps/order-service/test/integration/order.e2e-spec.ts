@@ -2,8 +2,6 @@ import type { INestApplication } from '@nestjs/common';
 import type { Pool } from 'pg';
 import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { encode } from '@jcool/id-codec';
-import { LEASED_NODE_MAX } from '@jcool/id-generator';
 import { encodeOrderListCursor } from '../../src/modules/order/interface/order-list-cursor';
 import { apiInternalStub } from '../setup/api-internal-stub';
 import { authHeader } from '../setup/bearer.helper';
@@ -14,7 +12,7 @@ import { insertOrderRows, newestFirst, stampAt, walkOrderList } from '../setup/f
 import { addToCart } from '../setup/fixtures/order-flow.fixture';
 import { createTestAdminPrincipal, createTestPrincipal, newPrincipalToken } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const ABSENT_ID = testId();
 
@@ -57,12 +55,8 @@ describe('Order (integration, real Postgres + Redis)', () => {
       });
     });
 
-    // A live-minted id stays under 2^53 for a while yet, so the owner id is built past it explicitly:
-    // a Number() on the way to the api or into Postgres would drop digits.
-    it("keeps every digit of the caller's id on the cart read and the order it becomes", async () => {
-      const { user, accessToken } = await createTestPrincipal(app, {
-        id: encode({ tsMs: Date.UTC(2030, 0, 1), nodeId: LEASED_NODE_MAX, sequence: 1 }),
-      });
+    it("carries the caller's id to the cart read and to the order it becomes", async () => {
+      const { user, accessToken } = await createTestPrincipal(app);
       const { variantId } = await createTestProduct(app, { priceMinor: 100_000 });
       await seedStock(app, variantId, 5);
       await addToCart(app, accessToken, variantId, 1);
@@ -70,14 +64,10 @@ describe('Order (integration, real Postgres + Redis)', () => {
       const res = await request(server()).post('/orders').set(authHeader(accessToken)).set(idempotencyKeyHeader());
       expect(res.status).toBe(201);
 
-      expect(BigInt(user.id)).toBeGreaterThan(BigInt(Number.MAX_SAFE_INTEGER));
       expect((await apiInternalStub()).requests('cartLines').map(({ url }) => url)).toEqual([
         `/internal/v1/carts/${user.id}/lines`,
       ]);
-      const owners = await pool.query<{ user_id: string; type: string }>(
-        `SELECT user_id::text, pg_typeof(user_id)::text AS type FROM orders`,
-      );
-      expect(owners.rows).toEqual([{ user_id: user.id, type: 'bigint' }]);
+      expect((await pool.query('SELECT user_id FROM orders')).rows).toEqual([{ user_id: user.id }]);
     });
 
     it('rejects checkout from an empty cart with 400', async () => {

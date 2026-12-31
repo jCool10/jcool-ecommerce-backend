@@ -4,7 +4,7 @@ import { type DomainEventJob, PermanentError } from '@jcool/messaging';
 import type { CatalogSearchPort, ProductSearchStatePort } from '../../../application/catalog/ports';
 import { ProductSearchSyncService } from '../../../application/catalog/services/product-search-sync.service';
 import { fakeCatalogSearch, fakeProductSearchState } from '../../../testing/catalog-port.doubles';
-import { sampleId } from '@shared/testing/id-generator.double';
+import { NOT_ENTITY_IDS, sampleId } from '@jcool/testing/entity-ids';
 import { ProductChangedHandler } from './product-changed.handler';
 
 const PRODUCT_ID = sampleId(1);
@@ -48,7 +48,7 @@ describe('ProductChangedHandler', () => {
   it('refuses a malformed product id as permanent before reading anything', async () => {
     const { handler, findByIds } = build();
 
-    for (const aggregateId of ['', 'not-an-id', '0198f0d8-4444-7000-8000-000000000001', `${PRODUCT_ID}' OR '1'='1`]) {
+    for (const aggregateId of ['', ...NOT_ENTITY_IDS, `${PRODUCT_ID}' OR '1'='1`]) {
       await expect(handler.apply(job(aggregateId))).rejects.toBeInstanceOf(PermanentError);
     }
     expect(findByIds).not.toHaveBeenCalled();

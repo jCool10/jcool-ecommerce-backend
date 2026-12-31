@@ -21,7 +21,6 @@ export const E2E_BASE_ENV: Record<string, string> = {
   METRICS_TOKEN: E2E_METRICS_TOKEN,
   AUTH_JWKS_URL: `${NOTHING_LISTENS}/.well-known/jwks.json`,
   USER_SERVICE_URL: NOTHING_LISTENS,
-  ID_SERVICE_URL: NOTHING_LISTENS,
   CATALOG_PUBLIC_URL: NOTHING_LISTENS,
   // A suite that needs the sweep drives the use case directly.
   INVENTORY_HOLD_SWEEP_ENABLED: 'false',

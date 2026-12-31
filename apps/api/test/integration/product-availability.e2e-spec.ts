@@ -3,7 +3,7 @@ import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createTestProduct } from '../setup/fixtures/catalog.fixture';
 import { createTestAppWithPool } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { type InventoryServiceStub, inventoryServiceStub } from '../setup/inventory-service-stub';
 import { E2E_METRICS_TOKEN, scrapeMetrics } from '../setup/metrics.helper';
 import { resetCatalogCache } from '../setup/reset-cache';

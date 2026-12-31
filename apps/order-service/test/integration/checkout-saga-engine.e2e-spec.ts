@@ -37,7 +37,7 @@ import {
 import { readReservationOrder, seedStock } from '../setup/fixtures/inventory.fixture';
 import { readOrder, readPaymentOrder, readStock, reservationsFor } from '../setup/fixtures/order-flow.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetSagasAndDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { type InventoryServiceStub, inventoryServiceStub } from '../setup/inventory-service-stub';
 import { type PaymentServiceStub, paymentServiceStub } from '../setup/payment-service-stub';
 import { sleep } from '../setup/sleep';

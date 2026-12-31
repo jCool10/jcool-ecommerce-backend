@@ -29,6 +29,13 @@
       "when": 1798608546373,
       "tag": "0003_refund_settlement",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798679022597,
+      "tag": "0004_uuid_ids",
+      "breakpoints": true
     }
   ]
 }

@@ -5,7 +5,6 @@ import type { ChargeStanding } from '../../domain/charge-standing';
 import { ChargeStandingRecorder } from '../charge-standing-recorder';
 import { applyLoggedEvent, type ValidEvent } from '../logged-webhook-event';
 import { isDisputeEvent, readDisputeEvent } from '../mappers/read-dispute-event';
-import { ID_GENERATOR, type IdGeneratorPort, mintOne } from '../ports/id-generator.port';
 import { PAYMENT_GATEWAY, type PaymentGatewayPort } from '../ports/payment-gateway.port';
 import { PAYMENT_ORDER_REPOSITORY, type PaymentOrderRepositoryPort } from '../ports/payment-order-repository.port';
 import { PAYMENT_REFUND_REPOSITORY, type PaymentRefundRepositoryPort } from '../ports/payment-refund-repository.port';
@@ -45,7 +44,6 @@ export class ProcessDisputeWebhookEventUseCase {
     @Inject(PAYMENT_REFUND_REPOSITORY) private readonly refunds: PaymentRefundRepositoryPort,
     @Inject(WEBHOOK_EVENT_REPOSITORY) private readonly webhookEvents: WebhookEventRepositoryPort,
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGatewayPort,
-    @Inject(ID_GENERATOR) private readonly idGenerator: IdGeneratorPort,
     private readonly standings: ChargeStandingRecorder,
     private readonly logger: PinoLogger,
   ) {
@@ -73,8 +71,7 @@ export class ProcessDisputeWebhookEventUseCase {
 
     const { orderId } = payment;
     const reading = await this.standings.read(payment);
-    const eventId = await mintOne(this.idGenerator);
-    const applied = await this.logged(event, eventId, async (tx) => {
+    const applied = await this.logged(event, async (tx) => {
       await this.headers.findForUpdate(tx, orderId);
       const refund = await this.refunds.findByOrderId(orderId, tx);
       const standing = await this.standings.record(tx, payment, refund, reading);
@@ -91,21 +88,19 @@ export class ProcessDisputeWebhookEventUseCase {
     return { ...located, outcome: 'processed' };
   }
 
-  private async skipped(
+  private skipped(
     event: ValidEvent,
     reason: DisputeWebhookSkip,
   ): Promise<Pick<DisputeWebhookResult, 'outcome' | 'reason'>> {
-    const eventId = await mintOne(this.idGenerator);
-    return this.logged<Skipped>(event, eventId, () => Promise.resolve({ outcome: 'skipped', reason }));
+    return this.logged<Skipped>(event, () => Promise.resolve({ outcome: 'skipped', reason }));
   }
 
   private logged<T extends Applied = Applied>(
     event: ValidEvent,
-    eventId: string,
     apply: (tx: DrizzleTx) => Promise<T>,
   ): Promise<T | { outcome: 'duplicate' }> {
     const { transactionRunner, webhookEvents } = this;
     const { provider } = this.gateway;
-    return applyLoggedEvent({ transactionRunner, webhookEvents, provider }, event, eventId, apply);
+    return applyLoggedEvent({ transactionRunner, webhookEvents, provider }, event, apply);
   }
 }

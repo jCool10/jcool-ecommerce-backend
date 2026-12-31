@@ -2,12 +2,12 @@ import type { INestApplication } from '@nestjs/common';
 import type { Pool } from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { NOT_ENTITY_IDS, testId } from '@jcool/testing/entity-ids';
 import { authHeader } from '../setup/auth.helper';
 import { E2E_CSRF_SECRET, E2E_INTERNAL_API_TOKEN, E2E_JWT_AUDIENCE, E2E_JWT_ISSUER } from '../setup/e2e-env';
 import { createTestUser } from '../setup/fixtures/user.fixture';
 import { createTestAppWithPool, redisOf, resetDatabaseBeforeEach } from '../setup/harness';
 import { publishedEpoch } from '../setup/session-epoch.helper';
-import { inProcessIdGenerator } from '../setup/test-app.factory';
 
 const PREVIOUS_INTERNAL_API_TOKEN = 'e2e-internal-api-token-previous-not-a-secret-0';
 const INVENTORY_SERVICE_TOKEN = 'e2e-inventory-service-caller-token-not-a-secret';
@@ -45,9 +45,6 @@ describe('Internal service-to-service API (integration)', () => {
     const req = request(app.getHttpServer()).get(`/internal/v1${path}`);
     return token === null ? req : req.set(authHeader(token));
   };
-
-  // A real id shape, so the 404 comes from the lookup and not from the id pipe.
-  const unknownUserId = async (): Promise<string> => (await inProcessIdGenerator.mint())[0];
 
   describe('service token', () => {
     it('refuses a call with no token or a wrong one with 401', async () => {
@@ -118,7 +115,16 @@ describe('Internal service-to-service API (integration)', () => {
     });
 
     it('404s an unknown user', async () => {
-      await internal(`/users/${await unknownUserId()}/summary`, ORDER_SERVICE_TOKEN).expect(404);
+      await internal(`/users/${testId()}/summary`, ORDER_SERVICE_TOKEN).expect(404);
+    });
+
+    it('400s a path segment that is no id', async () => {
+      const statuses: number[] = [];
+      for (const id of NOT_ENTITY_IDS) {
+        statuses.push((await internal(`/users/${encodeURIComponent(id)}/summary`, ORDER_SERVICE_TOKEN)).status);
+      }
+
+      expect(statuses).toEqual(NOT_ENTITY_IDS.map(() => 400));
     });
   });
 
@@ -135,11 +141,29 @@ describe('Internal service-to-service API (integration)', () => {
     });
 
     it('404s an unknown user and publishes nothing', async () => {
-      const userId = await unknownUserId();
+      const userId = testId();
 
       await internal(`/sessions/${userId}/epoch`).expect(404);
 
       expect(await publishedEpoch(app, userId)).toBeNull();
+    });
+
+    it('400s a path segment that is no id', async () => {
+      const statuses: number[] = [];
+      for (const id of NOT_ENTITY_IDS)
+        statuses.push((await internal(`/sessions/${encodeURIComponent(id)}/epoch`)).status);
+
+      expect(statuses).toEqual(NOT_ENTITY_IDS.map(() => 400));
+    });
+
+    // Under a second key, a bump published to the first would leave the other one behind.
+    it('publishes under one key, however the id is spelled', async () => {
+      const { user } = await createTestUser(app);
+
+      await internal(`/sessions/${user.id.toUpperCase()}/epoch`).expect(200);
+
+      expect(await publishedEpoch(app, user.id)).toBe(0);
+      expect(await publishedEpoch(app, user.id.toUpperCase())).toBeNull();
     });
   });
 

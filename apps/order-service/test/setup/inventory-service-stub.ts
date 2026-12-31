@@ -1,6 +1,6 @@
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { isRoutableId } from '@jcool/id-codec';
+import { isEntityId } from '@jcool/kernel';
 import {
   COMMAND_OUTCOME_STATUS,
   LOCK_BUDGET_EXHAUSTED,
@@ -306,7 +306,7 @@ export class InventoryServiceStub {
     if (req.headers.authorization !== `Bearer ${requiredEnv('INVENTORY_SERVICE_TOKEN')}`) {
       return void reply(res, 401, { statusCode: 401, message: 'Unauthorized' });
     }
-    if ('orderId' in route && !isRoutableId(route.orderId)) return void badRequest(res);
+    if ('orderId' in route && !isEntityId(route.orderId)) return void badRequest(res);
     const body = parse(raw);
 
     if (route.name === 'gate-admit') {
@@ -370,7 +370,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 function isStatusBody(body: unknown): body is { orderIds: string[] } {
   if (!isRecord(body) || !Array.isArray(body.orderIds)) return false;
   const { orderIds } = body;
-  return orderIds.length > 0 && orderIds.length <= MAX_STATUS_BATCH && orderIds.every(isRoutableId);
+  return orderIds.length > 0 && orderIds.length <= MAX_STATUS_BATCH && orderIds.every(isEntityId);
 }
 
 function isTryBody(body: unknown): body is { lines: ReservationLineBody[]; holdUntil: string } {
@@ -381,22 +381,19 @@ function isTryBody(body: unknown): body is { lines: ReservationLineBody[]; holdU
 function isAdmitBody(body: unknown): body is GateAdmitBody {
   if (!isRecord(body) || !areLines(body.lines)) return false;
   const { orderId, userId, userLimit, holdMs, audit } = body;
-  if (!isRoutableId(orderId) || !isRoutableId(userId)) return false;
+  if (!isEntityId(orderId) || !isEntityId(userId)) return false;
   if (audit !== undefined && typeof audit !== 'boolean') return false;
   if (!Number.isInteger(userLimit) || !Number.isInteger(holdMs)) return false;
   return (userLimit as number) >= 1 && (holdMs as number) >= MIN_GATE_HOLD_MS && (holdMs as number) <= MAX_GATE_HOLD_MS;
 }
 
-const isCancelBody = (body: unknown): body is GateCancelBody => isRecord(body) && isRoutableId(body.orderId);
+const isCancelBody = (body: unknown): body is GateCancelBody => isRecord(body) && isEntityId(body.orderId);
 
 function areLines(lines: unknown): lines is ReservationLineBody[] {
   if (!Array.isArray(lines) || lines.length === 0) return false;
   const valid = lines.every(
     (line) =>
-      isRecord(line) &&
-      isRoutableId(line.variantId) &&
-      Number.isInteger(line.quantity) &&
-      (line.quantity as number) >= 1,
+      isRecord(line) && isEntityId(line.variantId) && Number.isInteger(line.quantity) && (line.quantity as number) >= 1,
   );
   return valid && new Set(lines.map((line) => (line as ReservationLineBody).variantId)).size === lines.length;
 }

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { type JWK, SignJWT, exportJWK, generateKeyPair } from 'jose';
-import { isRoutableId } from '@jcool/id-codec';
+import { isEntityId } from '@jcool/kernel';
 import type { Role } from '@jcool/platform/rbac';
 
 export interface StubUser {
@@ -97,7 +97,7 @@ export class UserServiceStub {
     if (route.name === 'jwks') return void reply(res, 200, { keys: [this.jwk] });
     // This service calls as `inventory-service`, with the token the real allowlist names.
     if (req.headers.authorization !== `Bearer ${requiredEnv('USER_SERVICE_TOKEN')}`) return void reply(res, 401, {});
-    if (!isRoutableId(route.userId)) return void reply(res, 400, {});
+    if (!isEntityId(route.userId)) return void reply(res, 400, {});
 
     const user = this.users.get(route.userId);
     if (!user) return void reply(res, 404, { statusCode: 404, message: 'Not Found' });

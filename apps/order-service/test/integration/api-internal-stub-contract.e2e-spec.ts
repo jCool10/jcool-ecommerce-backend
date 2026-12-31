@@ -6,7 +6,7 @@ import {
   runApiReadContractCase,
 } from '@jcool/internal-contracts/testing';
 import { type ApiInternalStub, apiInternalStub } from '../setup/api-internal-stub';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 // The same table the api's own read routes pass, so a checkout suite green on the stub is green on it.
 describe('Api internal-read stub against the shared contract', () => {

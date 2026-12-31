@@ -78,7 +78,7 @@ export class IdempotencyInterceptor implements NestInterceptor {
       expiresAt: new Date(Date.now() + IDEMPOTENCY_TTL_MS),
     };
 
-    // Looked up before claiming: a claim mints an id, and a replay must not need the id service.
+    // Looked up before claiming, so a replay writes nothing.
     let existing = await this.idempotencyStore.findByScopeAndKey(scope, key);
     if (!existing) {
       const inserted = await this.idempotencyStore.tryInsertInProgress(insertInput);

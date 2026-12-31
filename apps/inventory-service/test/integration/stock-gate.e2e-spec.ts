@@ -27,7 +27,7 @@ import {
   redisOf,
   resetDatabaseBeforeEach,
 } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { scrapeMetrics } from '../setup/metrics.helper';
 
 const admitBody = (variantId: string, overrides: Partial<GateAdmitBody> = {}): GateAdmitBody => ({

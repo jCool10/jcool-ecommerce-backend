@@ -6,7 +6,6 @@ import { RedisService } from '@jcool/platform/redis';
 import { AppModule } from '../../src/app.module';
 import { configureApp } from '../../src/app.setup';
 import { E2E_BASE_ENV } from './e2e-env';
-import { idServiceStub } from './id-service-stub';
 import { waitForRedisReady } from './redis-ready';
 import { userServiceStub } from './user-service-stub';
 import { workerDatabaseUrl, workerRedisUrl } from './worker-resources';
@@ -31,7 +30,6 @@ export async function createTestApp(
     REDIS_URL: workerRedisUrl(),
     AUTH_JWKS_URL: userService.jwksUrl,
     USER_SERVICE_URL: userService.url,
-    ID_SERVICE_URL: (await idServiceStub()).url,
   });
   // Read per request, so a throttle suite flips it around its own app.
   process.env.THROTTLE_ENABLED ??= 'false';

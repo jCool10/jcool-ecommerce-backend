@@ -12,7 +12,7 @@ import { InsufficientStockError } from '../../src/modules/inventory/domain/error
 import { ReservationConflictError } from '../../src/modules/inventory/domain/errors/reservation-conflict.error';
 import { countHeldReservations, readStock, releaseOnceBlocked, seedStock } from '../setup/fixtures/inventory.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 // The two optimistic branches a single-thread test can't reach: they only fire when a CAS actually
 // loses a version race, which `forceCasMiss` below makes deterministic. Stock is seeded well above

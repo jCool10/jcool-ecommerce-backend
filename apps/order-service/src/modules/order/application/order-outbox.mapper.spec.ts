@@ -40,7 +40,16 @@ describe('order outbox mapper', () => {
 
   it('maps a refund to order.refunded with the money returned, the payment and the admin who asked', () => {
     const record = toRefundedOutboxRecord(
-      new OrderRefundedEvent(ORDER_ID, USER_ID, 300_000, 'VND', 'pi_123', '137465797020397182', 'admin:refund', AT),
+      new OrderRefundedEvent(
+        ORDER_ID,
+        USER_ID,
+        300_000,
+        'VND',
+        'pi_123',
+        '01a2ba95-d0b7-7450-b3d4-8a7aea122404',
+        'admin:refund',
+        AT,
+      ),
     );
 
     expect(record).toEqual({
@@ -54,7 +63,7 @@ describe('order outbox mapper', () => {
         totalAmountMinor: 300_000,
         currency: 'VND',
         paymentRef: 'pi_123',
-        requestedBy: '137465797020397182',
+        requestedBy: '01a2ba95-d0b7-7450-b3d4-8a7aea122404',
         reason: 'admin:refund',
       },
     });

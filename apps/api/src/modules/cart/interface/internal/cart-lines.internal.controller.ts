@@ -2,7 +2,7 @@ import { Controller, Get, Inject, Param, UseGuards } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { SkipThrottle } from '@nestjs/throttler';
 import { API_INTERNAL_PREFIX, type CartLinesResponse } from '@jcool/internal-contracts';
-import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
+import { ParseEntityIdPipe } from '@jcool/platform/interface';
 import { CallerTokenGuard, InternalCallers } from '@jcool/platform/internal-api';
 import { Public } from '@jcool/platform/rbac';
 import { ACCOUNT_THROTTLER, DEFAULT_THROTTLER } from '@jcool/platform/throttler';
@@ -23,7 +23,7 @@ export class CartLinesInternalController {
 
   // No cart is an empty one: a 404 here would read as a misrouted call to the caller.
   @Get(':userId/lines')
-  async lines(@Param('userId', ParseSnowflakeIdPipe) userId: string): Promise<CartLinesResponse> {
+  async lines(@Param('userId', ParseEntityIdPipe) userId: string): Promise<CartLinesResponse> {
     const lines = await this.carts.getLines(userId);
     return { lines: lines.map(({ skuId, quantity }) => ({ skuId, quantity })) };
   }

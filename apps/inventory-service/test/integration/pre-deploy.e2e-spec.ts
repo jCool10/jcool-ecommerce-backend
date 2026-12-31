@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { testId } from '@jcool/testing/entity-ids';
 import { runPreDeploy } from '../../src/database/pre-deploy';
 import { CatalogFixture } from '../setup/catalog-fixture';
-import { idServiceStub, testId } from '../setup/id-service-stub';
 import { resetDatabase } from '../setup/reset-database';
 import { workerDatabaseUrl } from '../setup/worker-resources';
 
@@ -14,13 +14,11 @@ const NOTHING_LISTENS = 'http://127.0.0.1:1';
 describe('Pre-deploy step (integration, real Postgres)', () => {
   let pool: Pool;
   let catalog: CatalogFixture;
-  let idServiceUrl: string;
   let emptyFolder: string;
 
   beforeAll(async () => {
     pool = new Pool({ connectionString: workerDatabaseUrl(), max: 2 });
     catalog = await CatalogFixture.start();
-    idServiceUrl = (await idServiceStub()).url;
     emptyFolder = mkdtempSync(join(tmpdir(), 'no-migrations-'));
   });
 
@@ -46,7 +44,6 @@ describe('Pre-deploy step (integration, real Postgres)', () => {
         DATABASE_URL: workerDatabaseUrl(),
         SEED_DEMO_STOCK: seed,
         CATALOG_PUBLIC_URL: catalogUrl,
-        ID_SERVICE_URL: idServiceUrl,
       },
       migrationsFolder,
       log,

@@ -1,6 +1,6 @@
 # JCool E-commerce Backend
 
-A single-store e-commerce backend: a NestJS modular monolith plus five services extracted from it, each with its own Postgres. It is built to get the hard parts of commerce right — **never oversell, never double-charge, never lose an event when a process or a machine dies** — and to prove it with tests that kill services mid-checkout.
+A single-store e-commerce backend: a NestJS modular monolith plus four services extracted from it, each with its own Postgres. It is built to get the hard parts of commerce right — **never oversell, never double-charge, never lose an event when a process or a machine dies** — and to prove it with tests that kill services mid-checkout.
 
 <p>
   <a href="https://github.com/jCool10/jcool-ecommerce-backend/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/jCool10/jcool-ecommerce-backend/actions/workflows/ci.yml/badge.svg"></a>
@@ -15,7 +15,7 @@ A single-store e-commerce backend: a NestJS modular monolith plus five services 
 
 ## What this is
 
-A backend for a **single-store** shop, not a multi-vendor marketplace. It began as one NestJS process split into bounded contexts behind a boundary the build enforces, so that each context could later leave as bounded work rather than a rewrite. Identity, id minting, stock, payment and checkout have since left; Product, Cart and Media remain in the monolith.
+A backend for a **single-store** shop, not a multi-vendor marketplace. It began as one NestJS process split into bounded contexts behind a boundary the build enforces, so that each context could later leave as bounded work rather than a rewrite. Identity, stock, payment and checkout have since left; Product, Cart and Media remain in the monolith.
 
 Four invariants drive nearly every design decision:
 
@@ -36,7 +36,7 @@ The split and Temporal are here to learn, and to show, what they cost: a Try tha
 
 ## Architecture
 
-Six Node services, a Caddy gateway and a self-hosted Temporal server, built to deploy on Railway. Each service owns its database and shares no table and no foreign key with another. The public domain is on the gateway, which is the only way in: the api has no domain of its own ([RUNBOOK](./RUNBOOK.md#put-the-gateway-in-front-of-the-api)).
+Five Node services, a Caddy gateway and a self-hosted Temporal server, built to deploy on Railway. Each service owns its database and shares no table and no foreign key with another. The public domain is on the gateway, which is the only way in: the api has no domain of its own ([RUNBOOK](./RUNBOOK.md#put-the-gateway-in-front-of-the-api)).
 
 ```mermaid
 flowchart LR
@@ -71,8 +71,7 @@ flowchart LR
 | [inventory-service](./apps/inventory-service/README.md) | Stock levels and the checkout's TCC holds |
 | [payment-service](./apps/payment-service/README.md) | Payments, the Stripe integration and its webhook |
 | [order-service](./apps/order-service/README.md) | Orders and the checkout saga's Temporal worker |
-| [id-service](./apps/id-service/README.md) | 63-bit snowflake ids for every service, three replicas leasing node ids from etcd |
-| gateway | Caddy: public routing as drawn, and the private load balancer over the id-service |
+| gateway | Caddy: public routing as drawn, and load balancing over the replicas of the api, inventory-service and order-service |
 
 Queues are BullMQ on a shared Redis, which also carries session epochs and the token denylist. Internal routes answer `404` from outside, and each one admits named callers by a token of their own. Stripe, S3 and SMTP are the only systems outside the project. Inside each service, Clean Architecture layering is enforced in CI by `pnpm arch:check`. The boundaries, the layering contract and every durable decision with its rejected alternatives: [system-architecture.md](./docs/system-architecture.md).
 
@@ -88,7 +87,7 @@ The parts worth reading the code for. The full write-up, with the file behind ea
 - **Thundering herd** — a stale-while-revalidate cache behind a Redis single-flight rebuild lock; with Redis down, lookups in one process share a single Postgres read, and the rate limiter counts in process instead of failing the request. [code](./apps/api/src/shared/cache/swr-cache.service.ts)
 - **Overload** — the api sheds requests past 48 in flight with `503` and `Retry-After` before Nest runs, counting a request whose client hung up for as long as its handler works, and the gateway caps each upstream's connections. [code](./packages/platform/src/resilience/load-shedding.middleware.ts)
 - **Immediate token revocation** — stateless ES256 tokens are re-checked per request against a Redis denylist, by token and by session, and a per-user epoch, so ending one session stops its access token on the next request; a reused refresh token revokes its whole family. [code](./packages/auth-verifier/src/access-token.verifier.ts)
-- **63-bit ids** — `45 ts │ 8 node │ 10 seq` in a Postgres `bigint`, minted by a leased id-service and carried as a string past JSON's 53 bits. [code](./packages/id-codec/src/snowflake.codec.ts)
+- **UUIDv7 ids, minted in process** — unique across the databases whose events share one inbox, with nothing to call before a write. They replaced a minting service with leased node ids, and the record says why. [code](./packages/platform/src/identity/uuid-v7.generator.ts) · [decision](./docs/system-architecture.md#ids-are-uuidv7-minted-in-process)
 - **Alerts as code** — burn-rate SLOs and saga alerts with `promtool` tests that pin both firing and clearing, and one trace from the HTTP request through the outbox to the consumer. [rules](./infra/prometheus/rules) · [tests](./infra/prometheus/tests)
 
 ## Testing
@@ -114,7 +113,7 @@ pnpm install
 
 # env templates, the root .env linked into apps/api, and a signing key for the user-service
 cp .env.example .env
-for app in user-service id-service inventory-service payment-service order-service; do
+for app in user-service inventory-service payment-service order-service; do
   cp apps/$app/.env.example apps/$app/.env
 done
 pnpm dev:link-env
@@ -123,13 +122,12 @@ printf 'JWT_ES256_PRIVATE_KEYS=dev-1:%s\n' \
   >> apps/user-service/.env
 
 # infrastructure, then the gateway in front of the host
-docker compose up -d postgres redis elasticsearch mailpit minio minio-init temporal id-etcd inventory-postgres payment-postgres order-postgres
+docker compose up -d postgres redis elasticsearch mailpit minio minio-init temporal inventory-postgres payment-postgres order-postgres
 docker compose --profile user-service up -d user-postgres
 pnpm dev:gateway
 
-# build, lift the id-service's etcd floors, migrate every database, seed the catalog
+# build, migrate every database, seed the catalog
 pnpm build
-pnpm --filter @jcool/id-service lease:lift-floors --if-uninitialized
 pnpm db:migrate
 for app in user-service inventory-service payment-service order-service; do
   pnpm --filter @jcool/$app db:migrate
@@ -182,7 +180,6 @@ Stated plainly, because a reviewer will find them anyway. The reasoning behind e
 - **Checkout holds 3 paid orders a second** on the capped local rig, where the order-service has 0.75 CPU. Above that a run can collapse and stay down until the load stops, because placements that time out are tried again. The cap that refuses the excess (`CHECKOUT_MAX_IN_FLIGHT`) and the Redis stock gate are built but off by default and not yet measured.
 - **Alerts reach nobody yet.** The rules fire in Prometheus and Grafana, but no Alertmanager or contact point delivers them.
 - **Backups are a manual `pg_dump`.** Nothing runs or checks them on a schedule.
-- **Every write waits on the id-service.** No service mints ids in process, so a write answers `503` while the id-service is unreachable.
 - **Order confirmation and refund mail are at-most-once.** A failed send is counted, not retried, because a retry could send up to eight.
 - **Refunds are full, admin-initiated and Stripe-only; a refund Stripe fails is a person's job.** The order goes back to `PAID`, or stays `REFUNDED` when Stripe fails the refund after it had succeeded; the shop cannot retry it, so an alert fires until the money went back through Stripe or an admin recorded paying it by hand. Bank disputes are tracked, and block such a payment while they are open, but answering one is done in the Stripe dashboard.
 - **A pending refund is checked at most hourly.** The run asks Stripe again with backoff capped at an hour, so an order can read `REFUNDING` for up to an hour after Stripe settles its refund, even when the `refund.*` webhook already settled the payment side.
@@ -190,12 +187,11 @@ Stated plainly, because a reviewer will find them anyway. The reasoning behind e
 - **Registering reveals whether an email has an account**, through its `409`. Login, password reset and resending the verification mail do not.
 - **While an account is being guessed, its owner can log in only from a network they used before**; from a new one they wait up to 15 minutes or reset the password.
 - **A refresh token replayed within 20 seconds of its rotation is refused without ending the session**, so that two tabs do not log each other out.
-- **Checkout needs the api, stock, payment, the id-service and Temporal at once.** Temporal is one self-hosted server; while it is down, checkout and cancel answer `503` and catalog and cart keep serving.
+- **Checkout needs the api, stock, payment and Temporal at once.** Temporal is one self-hosted server; while it is down, checkout and cancel answer `503` and catalog and cart keep serving.
 - **The strongest checkout test runs locally only.** The fault-injecting system test needs several GB of RAM, so CI runs the integration tier instead.
-- **Ids have hard ceilings.** The id `CHECK` is a floor, not a type, and 1024 ids per node-millisecond and 254 leasable nodes are real limits.
 - **Search trails writes by about 1–2 s** and is not read-your-writes.
 - **There is no API version prefix**; changes are additive-only.
-- **Traces go to Grafana Cloud, sampled and scrubbed**; viewing one needs the Grafana Cloud login, and the user-service and the id-service appear only as their callers' client spans.
+- **Traces go to Grafana Cloud, sampled and scrubbed**; viewing one needs the Grafana Cloud login, and the user-service appears only as its callers' client spans.
 
 ## Documentation
 

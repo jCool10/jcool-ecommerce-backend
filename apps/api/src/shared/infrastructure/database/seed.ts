@@ -1,8 +1,8 @@
 import 'dotenv/config';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
+import { UuidV7Generator } from '@jcool/platform/identity';
 import * as schema from './schema';
-import { withScriptsMintLock } from './scripts-mint-lock';
 
 // Fail loudly if a prerequisite row is missing instead of inserting bad FKs.
 function must<T>(value: T | undefined, label: string): T {
@@ -19,9 +19,10 @@ async function seed(): Promise<void> {
   }
   const pool = new Pool({ connectionString });
   const db = drizzle(pool, { schema });
+  const ids = new UuidV7Generator();
 
   try {
-    await withScriptsMintLock(pool, (mint) => seedCatalog(db, mint));
+    await seedCatalog(db, () => ids.next());
   } finally {
     await pool.end();
   }

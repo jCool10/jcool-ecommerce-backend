@@ -11,7 +11,7 @@ import {
   SESSION_EPOCH_PUBLISHER,
   type SessionEpochPublisherPort,
 } from '../ports';
-import { type AuthTokens, AuthTokensService, IdGeneratorService } from '../services';
+import { type AuthTokens, AuthTokensService } from '../services';
 
 // One generic message for every failure branch so a caller can't probe validity.
 const INVALID_REFRESH_TOKEN = 'Invalid refresh token';
@@ -24,7 +24,6 @@ export class RefreshTokensUseCase {
 
   constructor(
     @Inject(REFRESH_TOKEN_REPOSITORY) private readonly refreshTokenRepo: RefreshTokenRepositoryPort,
-    private readonly idGeneratorService: IdGeneratorService,
     private readonly authTokensService: AuthTokensService,
     @Inject(AUTH_AUDIT) private readonly authAudit: AuthAuditPort,
     @Inject(SESSION_EPOCH_PUBLISHER) private readonly sessionEpochPublisher: SessionEpochPublisherPort,
@@ -43,14 +42,10 @@ export class RefreshTokensUseCase {
       throw new UnauthorizedException(INVALID_REFRESH_TOKEN);
     }
 
-    // A retired token skips the mint, so theft detection never waits on the id service. An id
-    // minted for a rotation that then loses the race is never used, which costs nothing.
-    const successorId = owner.rotatable ? await this.idGeneratorService.mintId() : null;
     const successor = this.authTokensService.newRefreshToken();
     const outcome = await this.refreshTokenRepo.rotate({
       presentedTokenHash,
       expectedUserId: owner.userId,
-      successorId,
       newTokenHash: successor.hash,
       newExpiresAt: successor.expiresAt,
       reuseGraceMs: this.reuseGraceMs,

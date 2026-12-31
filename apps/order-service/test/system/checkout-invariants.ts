@@ -117,7 +117,7 @@ async function paymentStanding(stack: CheckoutStack, orderId: string): Promise<P
          as authorized_payment_id,
        exists (select 1 from payments p where p.order_id = $1 and p.status = 'AUTHORIZED') as has_authorized_attempt,
        exists (select 1 from payments p where p.order_id = $1 and p.status = 'SUCCEEDED') as has_succeeded_attempt
-     from (select $1::bigint as order_id) ids
+     from (select $1::uuid as order_id) ids
      left join payment_orders po on po.order_id = ids.order_id`,
     [orderId],
   );

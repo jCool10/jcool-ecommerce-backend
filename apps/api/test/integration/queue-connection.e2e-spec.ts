@@ -7,7 +7,7 @@ import { QUEUE_CONNECTION, QueueLifecycle, queueToken } from '@jcool/messaging';
 import { RedisService } from '@jcool/platform/redis';
 import { API_EVENTS_QUEUE } from '../../src/shared/messaging/event-routes';
 import { closeAppAfterAll, obliterateQueueBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { createTestApp } from '../setup/test-app.factory';
 
 // The lifecycle tests boot their own app because each breaks or closes its connection.

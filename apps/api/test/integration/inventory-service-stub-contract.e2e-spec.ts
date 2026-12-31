@@ -5,7 +5,7 @@ import {
   askAvailability,
   runAvailabilityCase,
 } from '@jcool/internal-contracts/testing';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { inventoryServiceStub } from '../setup/inventory-service-stub';
 
 // The same table runs against the real service in its own suite, so the stub cannot drift from it.

@@ -2,6 +2,7 @@
 export * from './domain-error';
 export * from './to-error';
 export * from './duration-to-ms';
+export * from './entity-id';
 export * from './normalize-email';
 export * from './guard';
 export * from './value-object';

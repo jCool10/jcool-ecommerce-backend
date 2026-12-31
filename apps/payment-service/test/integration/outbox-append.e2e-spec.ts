@@ -13,7 +13,7 @@ import {
   internalPost,
   resetDatabaseBeforeEach,
 } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { checkoutSessionCompleted, signWebhook } from '../setup/sign-webhook.helper';
 
 const WEBHOOK_SECRET = 'whsec_e2e_outbox_secret_0123456789';

@@ -11,7 +11,7 @@ import { InsufficientStockError } from '../../src/modules/inventory/domain/error
 import type { DrizzleDB } from '../../src/database';
 import { readStock, reservationsFor, seedStock } from '../setup/fixtures/inventory.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const SKU_A = testId();
 const SKU_B = testId();

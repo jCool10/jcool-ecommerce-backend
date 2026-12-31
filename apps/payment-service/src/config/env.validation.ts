@@ -1,4 +1,4 @@
-import { IsEnum, IsIn, IsInt, IsNotEmpty, IsOptional, IsString, IsUrl, Max, Min, MinLength } from 'class-validator';
+import { IsEnum, IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Max, Min, MinLength } from 'class-validator';
 import {
   AppEnv,
   DatabaseEnv,
@@ -20,20 +20,8 @@ export enum PaymentProvider {
 
 const PlatformEnv = RetentionEnv(ResilienceEnv(ObservabilityEnv(RedisEnv(DatabaseEnv(AppEnv(EmptyEnv))))));
 
-const HTTP_URL = { require_tld: false, require_protocol: true, protocols: ['http', 'https'] };
-
 /** Bounds only; defaults live in configuration.ts. The shared ones match the other services'. */
 export class EnvironmentVariables extends PlatformEnv {
-  // The gateway's internal load balancer, never a single replica.
-  @IsUrl(HTTP_URL)
-  ID_SERVICE_URL!: string;
-
-  @IsOptional()
-  @StrictInt()
-  @IsInt()
-  @Min(100)
-  ID_SERVICE_TIMEOUT_MS?: number;
-
   // Optional, like every caller token: the guard is what refuses a boot with none.
   @IsOptional()
   @IsString()

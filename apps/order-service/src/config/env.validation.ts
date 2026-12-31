@@ -146,15 +146,6 @@ export class EnvironmentVariables extends CheckoutSagaEnv(PlatformEnv) {
   USER_DIRECTORY_NOT_FOUND_GRACE?: string;
 
   @IsUrl(HTTP_URL)
-  ID_SERVICE_URL!: string;
-
-  @IsOptional()
-  @StrictInt()
-  @IsInt()
-  @Min(100)
-  ID_SERVICE_TIMEOUT_MS?: number;
-
-  @IsUrl(HTTP_URL)
   API_SERVICE_URL!: string;
 
   // The api's INTERNAL_CALLER_TOKEN_ORDER_SERVICE.

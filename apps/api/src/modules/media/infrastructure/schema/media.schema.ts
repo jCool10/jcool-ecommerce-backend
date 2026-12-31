@@ -1,14 +1,14 @@
 import { sql } from 'drizzle-orm';
 import { bigint, index, pgEnum, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
-import { routableIdCheck, snowflakeId } from '@jcool/platform/database';
+import { entityId } from '@jcool/platform/database';
 
 // Infrastructure, never imported by domain. No FK to products: the reference points the other way,
 // and cross-context FKs are not used here.
 
 export const mediaAssetStatus = pgEnum('media_asset_status', ['PENDING', 'READY', 'ATTACHED', 'DETACHED', 'SWEEPING']);
 
-// No default: the id is minted by the id service, not the database.
-const id = () => snowflakeId('id').primaryKey();
+// No default: the id comes from ID_GENERATOR, not the database.
+const id = () => entityId('id').primaryKey();
 
 const stamps = {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -30,14 +30,12 @@ export const mediaAssets = pgTable(
     // the value comes from the bucket rather than from us.
     sizeBytes: bigint('size_bytes', { mode: 'number' }),
     status: mediaAssetStatus('status').notNull().default('PENDING'),
-    uploadedBy: snowflakeId('uploaded_by').notNull(),
+    uploadedBy: entityId('uploaded_by').notNull(),
     // Null only for ATTACHED. Every other state must stay selectable by the sweep's predicate.
     expiresAt: timestamp('expires_at', { withTimezone: true }),
     ...stamps,
   },
   (t) => [
-    routableIdCheck('ck_media_assets_id_routable', t.id),
-    routableIdCheck('ck_media_assets_uploaded_by_routable', t.uploadedBy),
     // Serves the expiry branch of the sweep's claim — keep this status set identical to
     // `RECLAIMABLE_STATUSES`, whose literals here are invisible to a grep for that constant. Partial,
     // so it stays proportional to what is reclaimable rather than to every asset uploaded.

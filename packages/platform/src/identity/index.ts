@@ -1,1 +1,1 @@
-export * from './id-service.http-adapter';
+export * from './uuid-v7.generator';

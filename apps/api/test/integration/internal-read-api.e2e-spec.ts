@@ -15,7 +15,7 @@ import { authHeader } from '../setup/bearer.helper';
 import { seedCart, seedCatalogSku } from '../setup/cart.helper';
 import { createTestPrincipal } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { createTestApp } from '../setup/test-app.factory';
 
 const ORDER_SERVICE_TOKEN = process.env.INTERNAL_CALLER_TOKEN_ORDER_SERVICE ?? '';

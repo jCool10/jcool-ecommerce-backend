@@ -46,8 +46,8 @@ const hasAvailable = (quantity: number) =>
   sql`${stockLevels.quantityOnHand} - ${stockLevels.quantityReserved} >= ${quantity}`;
 
 // Every path that writes stock rows takes them in this order, so two orders sharing SKUs cannot deadlock.
-// A JS string compare, not SQL: ORDER BY on the bigint column would sort numerically.
-const byVariantId = (a: { variantId: string }, b: { variantId: string }) => a.variantId.localeCompare(b.variantId);
+const byVariantId = (a: { variantId: string }, b: { variantId: string }) =>
+  a.variantId < b.variantId ? -1 : a.variantId > b.variantId ? 1 : 0;
 const byVariant = <T extends { variantId: string }>(lines: T[]): T[] => [...lines].sort(byVariantId);
 
 const ignoreStatement = (): void => undefined;
@@ -397,7 +397,7 @@ export class StockRepository implements StockRepositoryPort {
         and(
           eq(reservationOrders.status, ReservationOrderStatus.HELD),
           lt(reservationOrders.holdUntil, sql`now()`),
-          sql`${reservationOrders.orderId} <> ALL(${sql.param(excluding)}::bigint[])`,
+          sql`${reservationOrders.orderId} <> ALL(${sql.param(excluding)}::uuid[])`,
         ),
       )
       .orderBy(asc(reservationOrders.holdUntil))
@@ -409,7 +409,7 @@ export class StockRepository implements StockRepositoryPort {
     const rows = await this.db
       .select({ orderId: reservationOrders.orderId, status: reservationOrders.status })
       .from(reservationOrders)
-      .where(sql`${reservationOrders.orderId} = ANY(${sql.param(orderIds)}::bigint[])`);
+      .where(sql`${reservationOrders.orderId} = ANY(${sql.param(orderIds)}::uuid[])`);
     return new Map(rows.map((row) => [row.orderId, row.status]));
   }
 }

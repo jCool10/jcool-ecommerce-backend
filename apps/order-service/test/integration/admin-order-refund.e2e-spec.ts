@@ -24,7 +24,7 @@ import {
 } from '../setup/fixtures/order-flow.fixture';
 import { createTestAdminPrincipal, type TestPrincipal } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetSagasAndDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { type InventoryServiceStub, inventoryServiceStub } from '../setup/inventory-service-stub';
 import { E2E_METRICS_TOKEN, scrapeMetrics } from '../setup/metrics.helper';
 import { type PaymentServiceStub, paymentServiceStub } from '../setup/payment-service-stub';

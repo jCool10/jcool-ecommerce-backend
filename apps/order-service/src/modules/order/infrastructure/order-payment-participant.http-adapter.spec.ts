@@ -23,9 +23,9 @@ interface Received {
 
 type Reply = { status: number; body?: unknown; raw?: string; delayMs?: number } | 'hang';
 
-const ORDER_ID = '137465797020397179';
-const OTHER_ORDER_ID = '137465797020397180';
-const PAYMENT_ID = '137465797020397181';
+const ORDER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122401';
+const OTHER_ORDER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122402';
+const PAYMENT_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122403';
 const TOKEN = 'api-to-payment-token-api-to-payment-token-00';
 const EXPIRES_AT = new Date('2026-10-21T10:00:00.000Z');
 const SESSION_INPUT = { orderId: ORDER_ID, amountMinor: 125_000, currency: 'VND', expiresAt: EXPIRES_AT };
@@ -185,7 +185,7 @@ describe('OrderPaymentParticipantHttpAdapter', () => {
   });
 
   describe('refund', () => {
-    const ADMIN_ID = '137465797020397182';
+    const ADMIN_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122404';
 
     it.each<[number, Record<string, unknown>]>([
       [200, { outcome: 'REFUNDED' }],
@@ -228,7 +228,11 @@ describe('OrderPaymentParticipantHttpAdapter', () => {
   });
 
   describe('settleRefund', () => {
-    const SETTLEMENT = { settledBy: '137465797020397182', amountMinor: 125_000, note: 'bank transfer' };
+    const SETTLEMENT = {
+      settledBy: '01a2ba95-d0b7-7450-b3d4-8a7aea122404',
+      amountMinor: 125_000,
+      note: 'bank transfer',
+    };
 
     it.each<[number, Record<string, unknown>]>([
       [200, { outcome: 'SETTLED' }],

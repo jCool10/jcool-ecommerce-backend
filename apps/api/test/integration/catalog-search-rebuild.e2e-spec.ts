@@ -28,7 +28,7 @@ import { drainDomainEvents } from '../setup/domain-events';
 import { createTestCategory, type TestCategory } from '../setup/fixtures/catalog.fixture';
 import { createTestAdminPrincipal, type TestPrincipal } from '../setup/fixtures/principal.fixture';
 import { createTestAppWithPool } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { resetDatabase } from '../setup/reset-database';
 import {
   readAliasTargets,

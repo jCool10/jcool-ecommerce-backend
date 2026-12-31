@@ -27,7 +27,6 @@
     "test:cov": "vitest run --coverage"
   },
   "dependencies": {
-    "@jcool/id-codec": "workspace:*",
     "@jcool/kernel": "workspace:*",
     "@jcool/metrics-port": "workspace:*",
     "@jcool/platform": "workspace:*",

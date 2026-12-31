@@ -39,7 +39,7 @@ export const AVAILABILITY_CONTRACT_CASES: AvailabilityContractCase[] = [
     expect: { plenty: 'IN_STOCK', scarce: 'LOW_STOCK', gone: 'OUT_OF_STOCK', unknown: 'OUT_OF_STOCK' },
   },
   { name: 'an empty batch is refused', refused: () => ({ variantIds: [] }) },
-  { name: 'an id that is not routable is refused', refused: (newId) => ({ variantIds: [newId(), 'sku-1'] }) },
+  { name: 'an id that is none is refused', refused: (newId) => ({ variantIds: [newId(), 'sku-1'] }) },
   {
     name: 'a batch over the cap is refused',
     refused: (newId) => ({ variantIds: Array.from({ length: MAX_AVAILABILITY_BATCH + 1 }, newId) }),

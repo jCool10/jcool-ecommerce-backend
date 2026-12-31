@@ -51,9 +51,7 @@ export class RefundPaymentUseCase {
     const decision = decidePaymentOrderOp('refund', header?.status ?? null);
     if (decision !== 'refund' && decision !== 'resume') return this.answer(decision, orderId);
 
-    // Minted before the lock, never under it; wasted when the order turns out to be resumed.
-    const refundId = decision === 'refund' ? await mintOne(this.idGenerator) : null;
-    const started = await this.transactionRunner.run((tx) => this.start(tx, orderId, requestedBy, refundId));
+    const started = await this.transactionRunner.run((tx) => this.start(tx, orderId, requestedBy));
     if (started.kind === 'answered') return started.result;
 
     const { payment, refund } = started;
@@ -86,7 +84,7 @@ export class RefundPaymentUseCase {
     }
   }
 
-  private async start(tx: DrizzleTx, orderId: string, requestedBy: string, refundId: string | null): Promise<Started> {
+  private async start(tx: DrizzleTx, orderId: string, requestedBy: string): Promise<Started> {
     const header = await this.headers.findForUpdate(tx, orderId);
     const decision = decidePaymentOrderOp('refund', header?.status ?? null);
     if (decision !== 'refund' && decision !== 'resume') {
@@ -98,9 +96,9 @@ export class RefundPaymentUseCase {
       throw new Error(`order ${orderId} reads ${header?.status} but has no captured payment with an intent`);
     }
     // A concurrent call that read CAPTURED before this one flipped the header resumes this row.
-    if (decision === 'refund' && refundId !== null) {
+    if (decision === 'refund') {
       const inserted = await this.refunds.insert(tx, {
-        id: refundId,
+        id: await mintOne(this.idGenerator),
         orderId,
         paymentId: payment.id as string,
         requestedBy,

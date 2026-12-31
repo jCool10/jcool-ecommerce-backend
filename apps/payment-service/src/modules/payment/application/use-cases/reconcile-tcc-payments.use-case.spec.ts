@@ -28,7 +28,6 @@ function setup(lock: ReconcileSweepLockPort = freeLock) {
     store.paymentRepo,
     gateway,
     store.outboxWriter,
-    store.idGenerator,
     metrics,
     logger,
   );

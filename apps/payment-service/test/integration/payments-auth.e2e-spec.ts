@@ -5,7 +5,7 @@ import { paymentRoutes } from '@jcool/internal-contracts';
 import { INTERNAL_CALLERS_KEY } from '@jcool/platform/internal-api';
 import { PaymentsController } from '../../src/modules/payment/interface/internal/payments.controller';
 import { closeAppAfterAll, internalPost } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { createTestApp } from '../setup/test-app.factory';
 
 const PREVIOUS_TOKEN = 'e2e-order-service-caller-token-previous-0000';

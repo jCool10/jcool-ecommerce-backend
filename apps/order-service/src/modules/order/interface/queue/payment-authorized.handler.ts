@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { isRoutableId } from '@jcool/id-codec';
+import { isEntityId } from '@jcool/kernel';
 import { isPaymentAuthorizedPayload } from '@jcool/internal-contracts/events/payment-authorized';
 import { type DomainEventJob, PermanentError } from '@jcool/messaging';
 import type { PaymentAuthorization } from '../../domain/checkout-saga';
@@ -13,7 +13,7 @@ export class PaymentAuthorizedHandler {
   async forward(job: DomainEventJob): Promise<void> {
     const { payload } = job;
     // Another service writes this now, so the contract's guard decides the shape.
-    if (!isPaymentAuthorizedPayload(payload) || !isRoutableId(payload.orderId)) {
+    if (!isPaymentAuthorizedPayload(payload) || !isEntityId(payload.orderId)) {
       throw new PermanentError(`Unusable payment.authorized event ${job.outboxId}`);
     }
     const { orderId, paymentId, amountMinor, currency, authorizedAt } = payload;

@@ -31,7 +31,7 @@ import {
   untilOrderStatus,
 } from '../setup/fixtures/order-flow.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetSagasAndDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { E2E_METRICS_TOKEN, scrapeMetrics, type MetricsScrape } from '../setup/metrics.helper';
 import { UNREACHABLE_TEMPORAL_ADDRESS } from '../setup/temporal-server';
 import { temporalTaskQueueForCurrentSpec } from '../setup/temporal-task-queue';

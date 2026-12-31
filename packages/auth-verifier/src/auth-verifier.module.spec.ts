@@ -11,7 +11,7 @@ import { TOKEN_DENYLIST } from './token-denylist.port';
 const ISSUER = 'iss';
 const AUDIENCE = 'aud';
 const KID = 'test-key';
-const USER_ID = '137465797020397179';
+const USER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122401';
 let privateKey: CryptoKey;
 
 @Controller()

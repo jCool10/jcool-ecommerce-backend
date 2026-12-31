@@ -30,7 +30,6 @@ async function bootstrap(): Promise<void> {
       refreshTokenTtl: config.get<string>('auth.refreshTokenTtl'),
       emailVerificationTtl: config.get<string>('auth.emailVerificationTtl'),
       passwordResetTtl: config.get<string>('auth.passwordResetTtl'),
-      identityPinBootstrap: config.get<boolean>('identity.pinBootstrap'),
       sessionEpochReconcileEnabled: config.get<boolean>('sessionEpoch.reconcileEnabled'),
     },
     'application started',

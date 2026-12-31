@@ -85,7 +85,7 @@ export class DrizzlePaymentOrderRepository implements PaymentOrderRepositoryPort
           as has_authorized_attempt,
         exists (select 1 from ${payments} p where p.order_id = ids.order_id and p.status = 'SUCCEEDED')
           as has_succeeded_attempt
-      from unnest(${sql.param(orderIds)}::bigint[]) as ids(order_id)
+      from unnest(${sql.param(orderIds)}::uuid[]) as ids(order_id)
       left join ${paymentOrders} po on po.order_id = ids.order_id`);
 
     return new Map(

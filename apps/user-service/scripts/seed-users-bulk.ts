@@ -1,9 +1,7 @@
-import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import * as argon2 from 'argon2';
 import { Pool } from 'pg';
 import { normalizeEmail, type NormalizedEmail } from '@jcool/kernel';
-import type { IdGeneratorService } from '../src/modules/user/application/services/id-generator.service';
-import { withScriptsMintLock } from './scripts-mint-lock';
+import { UuidV7Generator } from '@jcool/platform/identity';
 
 // Grows `users` and its unique-email index to a target row count WITHOUT going through the API, so
 // the benchmark can read index size / cache residency / autovacuum behavior at scale. Every row
@@ -30,19 +28,14 @@ function intArg(name: string, fallback: number): number {
   return Number.isNaN(parsed) ? fallback : parsed;
 }
 
-async function mintBatch(
-  ids: IdGeneratorService,
-  hash: string,
-  start: number,
-  size: number,
-): Promise<{ sql: string; params: unknown[] }> {
+function insertOf(ids: UuidV7Generator, hash: string, start: number, size: number): { sql: string; params: unknown[] } {
   const values: string[] = [];
   const params: unknown[] = [];
   for (let r = 0; r < size; r++) {
     const base = r * 3;
     values.push(`($${base + 1}, $${base + 2}, $${base + 3})`);
     const email = emailFor(start + r);
-    params.push(await ids.mintId(), email, hash);
+    params.push(ids.next(), email, hash);
   }
   return {
     sql: `INSERT INTO users (id, email, password_hash) VALUES ${values.join(',')} ON CONFLICT (email) DO NOTHING`,
@@ -50,32 +43,19 @@ async function mintBatch(
   };
 }
 
-// Minting is clock-bound at 1024 ids/ms, so batch N+1 is minted while batch N's INSERT runs, with at
-// most one INSERT in flight.
 async function insertAll(
   pool: Pool,
-  ids: IdGeneratorService,
   hash: string,
   count: number,
   batch: number,
   onInserted: (size: number) => void,
 ): Promise<void> {
-  let inFlight: Promise<void> = Promise.resolve();
-  try {
-    for (let start = 0; start < count; start += batch) {
-      const size = Math.min(batch, count - start);
-      const { sql, params } = await mintBatch(ids, hash, start, size);
-      await inFlight;
-      inFlight = pool.query(sql, params).then(() => onInserted(size));
-      // Surfaced by the next await; this only stops a rejection during the next mint counting as unhandled.
-      inFlight.catch(() => undefined);
-      // pg-pool dispatches on process.nextTick, which the all-microtask mint loop starves until it ends.
-      await yieldToEventLoop();
-    }
-    await inFlight;
-  } finally {
-    // Settled before the mint lock is released, so the next run's floor sees these rows.
-    await inFlight.catch(() => undefined);
+  const ids = new UuidV7Generator();
+  for (let start = 0; start < count; start += batch) {
+    const size = Math.min(batch, count - start);
+    const { sql, params } = insertOf(ids, hash, start, size);
+    await pool.query(sql, params);
+    onInserted(size);
   }
 }
 
@@ -102,23 +82,21 @@ async function main(): Promise<void> {
     const batch = Math.max(1, Math.min(intArg('batch', 2_000), 20_000)); // ×3 params stays under pg's 65535 cap
     const hash = await argon2.hash(SEED_PASSWORD);
 
-    await withScriptsMintLock(pool, async (ids) => {
-      const startedAt = Date.now();
-      let inserted = 0;
-      await insertAll(pool, ids, hash, count, batch, (size) => {
-        inserted += size;
-        if (inserted % (batch * 20) === 0 || inserted === count) {
-          const secs = (Date.now() - startedAt) / 1000;
-          console.log(`  ${inserted}/${count} rows (${Math.round(inserted / Math.max(secs, 0.001))} rows/s)`);
-        }
-      });
-      const secs = (Date.now() - startedAt) / 1000;
-      console.log(
-        `Bulk seed complete: ${inserted} synthetic users in ${secs.toFixed(1)}s ` +
-          `(${Math.round(inserted / Math.max(secs, 0.001))} rows/s). Prefix '${EMAIL_PREFIX}', domain '${EMAIL_DOMAIN}'.`,
-      );
-      console.log(`Clean up later with: pnpm seed:users:bulk --clean`);
+    const startedAt = Date.now();
+    let inserted = 0;
+    await insertAll(pool, hash, count, batch, (size) => {
+      inserted += size;
+      if (inserted % (batch * 20) === 0 || inserted === count) {
+        const secs = (Date.now() - startedAt) / 1000;
+        console.log(`  ${inserted}/${count} rows (${Math.round(inserted / Math.max(secs, 0.001))} rows/s)`);
+      }
     });
+    const secs = (Date.now() - startedAt) / 1000;
+    console.log(
+      `Bulk seed complete: ${inserted} synthetic users in ${secs.toFixed(1)}s ` +
+        `(${Math.round(inserted / Math.max(secs, 0.001))} rows/s). Prefix '${EMAIL_PREFIX}', domain '${EMAIL_DOMAIN}'.`,
+    );
+    console.log(`Clean up later with: pnpm seed:users:bulk --clean`);
   } finally {
     await pool.end();
   }

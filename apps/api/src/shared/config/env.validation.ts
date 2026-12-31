@@ -276,16 +276,6 @@ export class EnvironmentVariables extends PlatformEnv {
   @Min(100)
   USER_SERVICE_TIMEOUT_MS?: number;
 
-  // The gateway's internal load balancer, never a single replica. Every write mints its ids here.
-  @IsUrl(HTTP_URL)
-  ID_SERVICE_URL!: string;
-
-  @IsOptional()
-  @StrictInt()
-  @IsInt()
-  @Min(100)
-  ID_SERVICE_TIMEOUT_MS?: number;
-
   // Stock levels for the product page.
   @IsUrl(HTTP_URL)
   INVENTORY_SERVICE_URL!: string;

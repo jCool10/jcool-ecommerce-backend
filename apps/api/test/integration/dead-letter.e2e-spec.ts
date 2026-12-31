@@ -23,7 +23,7 @@ import {
   resetDatabaseBeforeEach,
 } from '../setup/harness';
 import { spyOnEffect } from '../setup/dispatcher-effect.helper';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const ATTEMPTS = 3;
 // Collapsed from the shipped 1s so a whole budget elapses inside a test: 100ms, then 200ms.

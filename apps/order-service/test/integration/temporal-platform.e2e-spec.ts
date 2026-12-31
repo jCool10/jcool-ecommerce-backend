@@ -43,7 +43,7 @@ import { seedStock } from '../setup/fixtures/inventory.fixture';
 import { readOrder } from '../setup/fixtures/order-flow.fixture';
 import { newPrincipalToken } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetSagasAndDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { sleep } from '../setup/sleep';
 import { UNREACHABLE_TEMPORAL_ADDRESS, TEMPORAL_TEST_NAMESPACE } from '../setup/temporal-server';
 import { temporalTaskQueueForCurrentSpec } from '../setup/temporal-task-queue';

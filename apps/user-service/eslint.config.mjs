@@ -25,11 +25,8 @@ const logCallShape = [
   },
 ];
 
-// An id from a general-purpose generator is not a snowflake id: it does not fit the `bigint` id
-// columns or pass the `ck_*_routable` checks, and the failure only shows at insert time. `jti` is not
-// a row id and stays on uuidv7 in application/.
-const rowIdMessage =
-  'Row ids must be minted through IdGeneratorService: a uuid does not fit the bigint id columns or the routable-id checks.';
+// `jti` is not a row id and stays on uuidv7 in application/.
+const rowIdMessage = 'Row ids come from IdGeneratorService; randomUUID is v4.';
 const uuidImportBan = { group: ['uuid', 'uuid/*'], message: rowIdMessage };
 const randomUuidBan = [
   { selector: "ImportSpecifier[imported.name='randomUUID']", message: rowIdMessage },

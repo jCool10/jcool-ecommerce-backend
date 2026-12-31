@@ -7,7 +7,6 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
-import { ClockStalledError } from '@jcool/id-generator/errors';
 import { DomainError } from '@jcool/kernel';
 import type { ClsService } from 'nestjs-cls';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -140,7 +139,7 @@ describe('HttpExceptionFilter', () => {
   describe('status mapping', () => {
     it('tells the client of a 503 when to retry, unless the route already did', () => {
       const plain = makeHost('POST', '/orders');
-      filter.catch(new ServiceUnavailableException('id service down'), plain.host);
+      filter.catch(new ServiceUnavailableException('stock service down'), plain.host);
       expect(plain.response.setHeader).toHaveBeenCalledWith('Retry-After', '2');
 
       const decided = makeHost('POST', '/orders');
@@ -151,17 +150,6 @@ describe('HttpExceptionFilter', () => {
       const broken = makeHost('POST', '/orders');
       filter.catch(new Error('bug'), broken.host);
       expect(broken.response.setHeader).not.toHaveBeenCalledWith('Retry-After', expect.anything());
-    });
-
-    it('answers 503 for a stalled identity clock, not 500', () => {
-      const { host, response } = makeHost('POST', '/auth/register');
-
-      filter.catch(new ClockStalledError('deadline'), host);
-
-      expect(response.status).toHaveBeenCalledWith(503);
-      expect(response.json).toHaveBeenCalledWith(
-        expect.objectContaining({ statusCode: 503, message: 'Service unavailable' }),
-      );
     });
 
     it('answers 422 for a DomainError and keeps its rule message', () => {

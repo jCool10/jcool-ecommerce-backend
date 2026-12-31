@@ -11,7 +11,7 @@ import { DomainEventDispatcher } from '../../src/shared/messaging/handlers/domai
 import { spyOnEffect } from '../setup/dispatcher-effect.helper';
 import { resetDatabase } from '../setup/reset-database';
 import { createTestApp } from '../setup/test-app.factory';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 // One attempt, so a rejected dispatch reaches the failed set on the first delivery.
 const ATTEMPTS = '1';

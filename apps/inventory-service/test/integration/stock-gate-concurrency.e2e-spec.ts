@@ -6,7 +6,7 @@ import {
   type StockGatePort,
 } from '../../src/modules/inventory/application/ports/stock-gate.port';
 import { closeAppAfterAll, redisOf } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { sleep } from '../setup/sleep';
 import { createTestApp } from '../setup/test-app.factory';
 

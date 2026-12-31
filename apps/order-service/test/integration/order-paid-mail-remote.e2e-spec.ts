@@ -14,13 +14,13 @@ import {
 } from '@jcool/messaging';
 import type { DrizzleDB } from '../../src/database';
 import * as schema from '../../src/database/schema';
-import { createTestPrincipal, mintTestUserId } from '../setup/fixtures/principal.fixture';
+import { createTestPrincipal } from '../setup/fixtures/principal.fixture';
 import { createTestAppWithPool } from '../setup/harness';
 import { startMailServer, type StartedMailServer } from '../setup/mail-server';
 import { E2E_METRICS_TOKEN, metricsAuthHeader } from '../setup/metrics.helper';
 import { resetDatabase } from '../setup/reset-database';
 import { type UserServiceStub, userServiceStub } from '../setup/user-service-stub';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const MAIL_FROM = 'no-reply@jcool.test';
 const MAIL_TIMEOUT_MS = '20000';
@@ -151,7 +151,7 @@ describe('Order confirmation mail against the user directory (integration, real 
 
   it('retries a buyer the directory has not copied yet, then confirms', async () => {
     const email = `late-${Date.now()}@test.local`;
-    const user = { id: mintTestUserId(), email, role: 'CUSTOMER' as const };
+    const user = { id: testId(), email, role: 'CUSTOMER' as const };
 
     const jobId = await publishPaid(user.id);
     await waitForFailedAttempts(jobId, 2);

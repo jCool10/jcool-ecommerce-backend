@@ -3,9 +3,6 @@ import { RedisContainer } from '@testcontainers/redis';
 import { Pool } from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SnowflakeGenerator } from '@jcool/id-generator';
-import { IdServiceHttpAdapter } from '@jcool/platform/identity';
-import { ID_GENERATOR } from '../../src/modules/user/application/ports/id-generator.port';
 import { REDIS_IMAGE } from '../setup/global-setup';
 import { resetDatabase } from '../setup/reset-database';
 import { createTestApp } from '../setup/test-app.factory';
@@ -39,17 +36,6 @@ describe('Boot checks (integration)', () => {
 
   beforeEach(async () => {
     await resetDatabase(pool);
-  });
-
-  // A local generator would mint on a node id the id service's fleet already holds.
-  it('builds no in-process id generator: every id comes from the id service', async () => {
-    const app = await createTestApp({}, [], { realIdService: true });
-    try {
-      expect(() => app.get(SnowflakeGenerator)).toThrow();
-      expect(app.get(ID_GENERATOR)).toBeInstanceOf(IdServiceHttpAdapter);
-    } finally {
-      await app.close();
-    }
   });
 
   it('refuses a Redis that runs without an append-only file', async () => {
@@ -97,15 +83,4 @@ describe('Boot checks (integration)', () => {
       await closeServer(relay);
     }
   }, 60_000);
-
-  // With bootstrap off the pin is only compared, never written.
-  it('writes no layout pin on an empty database while IDENTITY_PIN_BOOTSTRAP is off', async () => {
-    const app = await createTestApp({ IDENTITY_PIN_BOOTSTRAP: 'false' });
-    try {
-      const { rows } = await pool.query(`SELECT 1 FROM identity_key_pin`);
-      expect(rows).toHaveLength(0);
-    } finally {
-      await app.close();
-    }
-  });
 });

@@ -20,7 +20,7 @@ import 'dotenv/config';
 import { and, eq, inArray, like, notInArray, sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
-import { type ScriptsMint, withScriptsMintLock } from '../src/shared/infrastructure/database/scripts-mint-lock';
+import { UuidV7Generator } from '@jcool/platform/identity';
 import {
   categories,
   prices,
@@ -37,6 +37,8 @@ const PRODUCT_SLUG_PREFIX = 'perf-prod-';
 const SKU_PREFIX = 'PERF-';
 const IMAGE_KEY_PREFIX = 'perf/';
 const PERF_USER_EMAIL = 'perf@loadtest.jcool.local';
+
+type Mint = () => string;
 
 // Same default as user-service's seed; overridable because the account authenticates over HTTP.
 function perfUserPassword(): string {
@@ -117,7 +119,7 @@ function priceFor(i: number): number {
   return 50_000 + (i % 500) * 1_000;
 }
 
-async function seedCategories(db: Db, mint: ScriptsMint): Promise<Map<string, string>> {
+async function seedCategories(db: Db, mint: Mint): Promise<Map<string, string>> {
   const rows = Array.from({ length: CATEGORY_COUNT }, (_, i) => ({
     id: mint(),
     name: `Perf Category ${i}`,
@@ -135,7 +137,7 @@ async function seedCategories(db: Db, mint: ScriptsMint): Promise<Map<string, st
 
 async function seedProducts(
   db: Db,
-  mint: ScriptsMint,
+  mint: Mint,
   scale: number,
   categoryIds: Map<string, string>,
 ): Promise<Map<string, string>> {
@@ -166,12 +168,7 @@ async function seedProducts(
   return new Map(stored.map((p) => [p.slug, p.id]));
 }
 
-async function seedVariants(
-  db: Db,
-  mint: ScriptsMint,
-  scale: number,
-  productIds: Map<string, string>,
-): Promise<string[]> {
+async function seedVariants(db: Db, mint: Mint, scale: number, productIds: Map<string, string>): Promise<string[]> {
   const rows: { id: string; sku: string; name: string; productId: string }[] = [];
   for (let i = 0; i < scale; i++) {
     const productId = productIds.get(`${PRODUCT_SLUG_PREFIX}${i}`);
@@ -200,7 +197,7 @@ async function seedVariants(
   return stored.map((v) => v.id);
 }
 
-async function seedPrices(db: Db, mint: ScriptsMint, variantIds: readonly string[]): Promise<void> {
+async function seedPrices(db: Db, mint: Mint, variantIds: readonly string[]): Promise<void> {
   const priceRows = variantIds.map((variantId, i) => ({
     id: mint(),
     variantId,
@@ -216,7 +213,7 @@ async function seedPrices(db: Db, mint: ScriptsMint, variantIds: readonly string
 // `storage:verify` reports every one of these as missing.
 async function seedImages(
   db: Db,
-  mint: ScriptsMint,
+  mint: Mint,
   scale: number,
   productIds: Map<string, string>,
   uploadedBy: string,
@@ -267,7 +264,7 @@ async function seedImages(
 }
 
 // The cart is deliberately fat, so `GET /cart` shows the per-line SKU fan-out.
-async function seedPerfUserCart(db: Db, mint: ScriptsMint, userId: string, cartLines: number): Promise<number> {
+async function seedPerfUserCart(db: Db, mint: Mint, userId: string, cartLines: number): Promise<number> {
   await db.insert(carts).values({ id: mint(), userId }).onConflictDoNothing();
   const [cart] = await db.select({ id: carts.id }).from(carts).where(eq(carts.userId, userId));
   if (!cart) throw new Error(`Seed precondition failed: cart for ${PERF_USER_EMAIL} not found`);
@@ -368,18 +365,18 @@ async function main(): Promise<void> {
     const startedAt = Date.now();
 
     const userId = await perfUserId();
-    const lines = await withScriptsMintLock(pool, async (mint) => {
-      const categoryIds = await seedCategories(db, mint);
-      console.log(`  categories: ${categoryIds.size}`);
-      const productIds = await seedProducts(db, mint, scale, categoryIds);
-      console.log(`  products:   ${productIds.size}`);
-      const variantIds = await seedVariants(db, mint, scale, productIds);
-      console.log(`  variants:   ${variantIds.length}`);
-      await seedPrices(db, mint, variantIds);
-      console.log(`  prices:     ${variantIds.length}`);
-      console.log(`  images:     ${await seedImages(db, mint, scale, productIds, userId)}`);
-      return seedPerfUserCart(db, mint, userId, cartLines);
-    });
+    const ids = new UuidV7Generator();
+    const mint: Mint = () => ids.next();
+    const categoryIds = await seedCategories(db, mint);
+    console.log(`  categories: ${categoryIds.size}`);
+    const productIds = await seedProducts(db, mint, scale, categoryIds);
+    console.log(`  products:   ${productIds.size}`);
+    const variantIds = await seedVariants(db, mint, scale, productIds);
+    console.log(`  variants:   ${variantIds.length}`);
+    await seedPrices(db, mint, variantIds);
+    console.log(`  prices:     ${variantIds.length}`);
+    console.log(`  images:     ${await seedImages(db, mint, scale, productIds, userId)}`);
+    const lines = await seedPerfUserCart(db, mint, userId, cartLines);
     console.log(`  cart:       ${lines} lines for ${PERF_USER_EMAIL} (user ${userId})`);
 
     // Autovacuum has not run yet, so without this the planner still describes the pre-seed table

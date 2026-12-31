@@ -26,7 +26,6 @@ function setup(header: PaymentOrderStatus = PaymentOrderStatus.OPEN, payment: Pa
     store.paymentRepo,
     fakePaymentGateway({ voidIntent }),
     store.outboxWriter,
-    store.idGenerator,
     metrics,
     fakePinoLogger(),
   );
@@ -34,7 +33,7 @@ function setup(header: PaymentOrderStatus = PaymentOrderStatus.OPEN, payment: Pa
 }
 
 describe('RecordAuthorizationUseCase', () => {
-  it('records the hold of the current attempt once, under the outbox id minted before the transaction', async () => {
+  it('records the hold of the current attempt once', async () => {
     const { store, useCase, metrics } = setup();
 
     await expect(useCase.record(store.payment(PAYMENT_ID), HOLD, AUTHORIZED_AT)).resolves.toBe('recorded');
@@ -46,7 +45,6 @@ describe('RecordAuthorizationUseCase', () => {
     });
     expect(store.outbox).toEqual([
       {
-        id: '9000',
         record: expect.objectContaining({
           eventType: 'payment.authorized',
           aggregateId: PAYMENT_ID,
@@ -141,6 +139,18 @@ describe('RecordAuthorizationUseCase', () => {
 
     expect(voidIntent).not.toHaveBeenCalled();
     expect(store.header(ORDER_ID)).toMatchObject({ status: PaymentOrderStatus.OPEN, authorizedAt: null });
+    expect(store.outbox).toEqual([]);
+  });
+
+  it('never records a hold it already gave back as stray', async () => {
+    const { store, useCase, voidIntent } = setup(PaymentOrderStatus.OPEN, PaymentStatus.EXPIRED);
+    const prepared = await useCase.prepare(store.payment(PAYMENT_ID), HOLD, AUTHORIZED_AT);
+    expect(voidIntent).toHaveBeenCalledOnce();
+    store.setPaymentStatus(PAYMENT_ID, PaymentStatus.PENDING);
+
+    await expect(store.txRunner.run((tx) => useCase.apply(tx, prepared))).rejects.toThrow(WebhookRetryLaterError);
+
+    expect(store.payment(PAYMENT_ID).status).toBe(PaymentStatus.PENDING);
     expect(store.outbox).toEqual([]);
   });
 

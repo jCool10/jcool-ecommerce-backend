@@ -1,12 +1,11 @@
 module.exports = {
   forbidden: [
     {
-      name: 'no-local-id-generator',
+      name: 'row-ids-come-from-the-port',
       severity: 'error',
-      comment:
-        'Ids come from the id service. An in-process generator would mint on a node id the fleet already uses; only test/ may run one, on the node reserved for it.',
-      from: { path: '^src/' },
-      to: { path: '^node_modules/@jcool/id-generator/' },
+      comment: 'Only the module that binds ID_GENERATOR names the generator behind it, so a spec can always decide the ids.',
+      from: { path: '^src/', pathNot: '/identity\\.module\\.ts$' },
+      to: { path: '^node_modules/@jcool/platform/dist/identity/' },
     },
     {
       name: 'runtime-never-loads-contract-cases',

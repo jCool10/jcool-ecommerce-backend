@@ -25,7 +25,6 @@
   },
   "dependencies": {
     "@jcool/auth-verifier": "workspace:*",
-    "@jcool/id-codec": "workspace:*",
     "@jcool/internal-contracts": "workspace:*",
     "@jcool/kernel": "workspace:*",
     "@jcool/metrics-port": "workspace:*",
@@ -64,7 +63,6 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@jcool/id-generator": "workspace:*",
     "@jcool/testing": "workspace:*",
     "@nestjs/testing": "^11.0.1",
     "@swc/core": "^1.16.21",

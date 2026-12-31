@@ -20,7 +20,7 @@ import {
   obliterateQueueBeforeEach,
   resetDatabaseBeforeEach,
 } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { orderEventsQueue, queuedOrderEvents } from '../setup/order-events';
 import { checkoutSessionCompleted, signWebhook } from '../setup/sign-webhook.helper';
 import { sleep } from '../setup/sleep';

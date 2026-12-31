@@ -1,5 +1,5 @@
-# Two of each service the gateway resolves itself (the api, the inventory-service and the
-# order-service), and the id-service at three. On top of the base file:
+# Two of each service the gateway resolves itself: the api, the inventory-service and the
+# order-service. On top of the base file:
 #
 #   docker compose -f docker-compose.yml -f docker-compose.replicas.yml up -d
 #
@@ -22,7 +22,3 @@ services:
     ports: !reset []
     deploy:
       replicas: 2
-
-  id-service:
-    deploy:
-      replicas: 3

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
-import { RecordingIdGenerator, sampleId } from '@shared/testing/id-generator.double';
+import { RecordingIdGenerator, sampleId } from '@jcool/testing/entity-ids';
 import type { MediaAsset } from '../../domain/media-asset.entity';
 import { fakeMediaAssetRepository, fakeObjectStorage } from '../../testing/media-port.doubles';
 import { InitiateUploadUseCase } from './initiate-upload.use-case';

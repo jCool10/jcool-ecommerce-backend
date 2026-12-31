@@ -25,7 +25,7 @@ An authorization recorded from a webhook writes `payment.authorized` to `outbox`
 
 ## Ids
 
-Every id is minted by the id-service through `ID_SERVICE_URL` with `x-caller: payment-service`, before the transaction opens. There is no local generator in `src/`.
+Row ids are UUIDv7, minted in process behind `ID_GENERATOR` and stored as `uuid`. Outbox ids must also differ from the order-service's: its inbox takes events of both and drops a repeated id as a redelivery.
 
 ## Configuration
 
@@ -33,8 +33,6 @@ Besides the platform variables (`NODE_ENV`, `PORT`, `DATABASE_URL`, `DB_*`, `RED
 
 | Variable | Default | |
 | --- | --- | --- |
-| `ID_SERVICE_URL` | required | The gateway's internal listener, never a replica. |
-| `ID_SERVICE_TIMEOUT_MS` | `2000` | |
 | `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` | required | The order-service's `PAYMENT_SERVICE_TOKEN`, at least 32 characters. Optional to env validation, but the guard refuses to boot without it. |
 | `INTERNAL_CALLER_TOKEN_ORDER_SERVICE_PREVIOUS` | unset | Also accepted, while the order-service moves to a new token. |
 | `QUEUE_PREFIX` | `bull` | Must equal the order-service's. |

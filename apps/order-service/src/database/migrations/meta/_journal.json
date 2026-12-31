@@ -29,6 +29,13 @@
       "when": 1798617121165,
       "tag": "0003_saga_finalized_at_index",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798679022602,
+      "tag": "0004_uuid_ids",
+      "breakpoints": true
     }
   ]
 }

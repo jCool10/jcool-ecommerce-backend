@@ -1,6 +1,4 @@
 import { Pool } from 'pg';
-import { EPOCH_MS, NODE_BITS, SEQUENCE_BITS } from '@jcool/id-codec';
-import { SCRIPTS_NODE_ID } from '@jcool/id-generator';
 
 // Grows `orders` and `order_items` to a size where the order lists' plans mean something: every
 // row is built inside Postgres by generate_series, so ten million orders take minutes, not hours.
@@ -10,11 +8,10 @@ import { SCRIPTS_NODE_ID } from '@jcool/id-generator';
 // slot comes from a Weyl sequence over SLOTS, a bijection, so no two orders share a millisecond and
 // any prefix of `i` spreads across the whole window instead of piling up at one end.
 //
-// Ids use the snowflake layout from each row's own timestamp, on the node reserved for scripts,
-// which no id-service replica can lease. Buyers are synthetic ids stamped in the first 100 ms after
-// the epoch, which no real account carries. Every order's idempotency key starts with `perf-`, so
-// `--clean` never touches a real one. Nothing here mints, so the scripts' mint lock is not taken: two
-// runs at once compute the same ids and skip each other's rows.
+// Order and item ids are UUIDv7 stamped with the row's own millisecond, with `i` where a real one is
+// random, so a rerun computes the same ids and skips them. Buyers and SKUs are numbered ids stamped in
+// 1970, which nothing real carries. Every order's idempotency key starts with `perf-`, so `--clean`
+// never touches a real one.
 
 const KEY_PREFIX = 'perf-';
 const USERS = 100_000;
@@ -26,9 +23,6 @@ const MAX_SCALE = 50_000_000;
 const MAX_MONTHS = 120;
 const CHUNK = 100_000;
 const CLEAN_USER_SLICE = 2_000;
-
-const TIMESTAMP_SHIFT = SEQUENCE_BITS + NODE_BITS;
-const NODE_PART = SCRIPTS_NODE_ID << SEQUENCE_BITS;
 
 function intEnv(name: string, fallback: number, max: number): number {
   const raw = process.env[name];
@@ -45,8 +39,13 @@ function intEnv(name: string, fallback: number, max: number): number {
 const buyerIndexSql = (i: string) =>
   `floor(${USERS} * power(((${i} * 1103515245 + 12345) % ${SLOTS})::float8 / ${SLOTS}, 3))::bigint`;
 
-const userIdSql = (u: string) =>
-  `(((1 + ${u} / ${2 ** SEQUENCE_BITS}) << ${TIMESTAMP_SHIFT}) | ${NODE_PART} | (${u} % ${2 ** SEQUENCE_BITS}))`;
+const hexSql = (value: string, digits: number) => `lpad(to_hex(${value}), ${digits}, '0')`;
+const userIdSql = (u: string) => `('00000000-0001-7000-8000-' || ${hexSql(u, 12)})::uuid`;
+const skuIdSql = (sku: string) => `('00000000-0002-7000-8000-' || ${hexSql(sku, 12)})::uuid`;
+const createdMsSql = (createdAt: string) => `floor(extract(epoch FROM ${createdAt}) * 1000)::bigint`;
+// Line 0 is the order itself.
+const orderIdSql = (ms: string, i: string, line = '0') =>
+  `(${hexSql(ms, 12)} || '7' || ${hexSql(line, 3)} || '8000' || ${hexSql(i, 12)})::uuid`;
 
 // Order 0 lands in bucket 0 (PAID), so the anchor row is never one the retention sweep deletes.
 const STATUS_SQL = `CASE
@@ -69,7 +68,7 @@ WITH src AS (
   FROM generate_series($1::bigint, $2::bigint) AS i
 ), placed AS (
   INSERT INTO orders (id, user_id, status, currency, total_amount, idempotency_key, placed_at, finalized_at, created_at, updated_at)
-  SELECT ((ms - ${EPOCH_MS}) << ${TIMESTAMP_SHIFT}) | ${NODE_PART},
+  SELECT ${orderIdSql('ms', 'i')},
          ${userIdSql('u')},
          status, 'VND',
          (SELECT sum(${unitPriceSql(skuSql('i', 'j'))} * ${quantitySql('i', 'j')}) FROM generate_series(1, lines) AS j),
@@ -78,15 +77,14 @@ WITH src AS (
          CASE WHEN status = 'PENDING' THEN NULL ELSE ts + interval '10 minutes' END,
          ts, ts
   FROM src,
-       LATERAL (SELECT timestamptz '${new Date(EPOCH_MS).toISOString()}'
-                       + ((ms - ${EPOCH_MS}) * 1000 + micros) * interval '1 microsecond' AS ts) AS stamp,
+       LATERAL (SELECT timestamptz 'epoch' + (ms * 1000 + micros) * interval '1 microsecond' AS ts) AS stamp,
        LATERAL (SELECT ${STATUS_SQL} AS status) AS s
   ON CONFLICT DO NOTHING
   RETURNING id, created_at, substr(idempotency_key, ${KEY_PREFIX.length + 1})::bigint AS i
 ), added_items AS (
   INSERT INTO order_items (id, order_id, sku_id, product_name, unit_price, quantity, created_at, updated_at)
-  SELECT placed.id + j, placed.id,
-         ${userIdSql(skuSql('placed.i', 'j'))},
+  SELECT ${orderIdSql(createdMsSql('placed.created_at'), 'placed.i', 'j')}, placed.id,
+         ${skuIdSql(skuSql('placed.i', 'j'))},
          'Perf product ' || ${skuSql('placed.i', 'j')},
          ${unitPriceSql(skuSql('placed.i', 'j'))},
          ${quantitySql('placed.i', 'j')},
@@ -98,10 +96,10 @@ SELECT (SELECT count(*) FROM placed)::int AS orders, (SELECT count(*) FROM added
 
 // Orders 0 and 1 pin the window an earlier run chose: order 0 sits at its end and order 1 one Weyl
 // step back. A top-up must reuse both, whatever MONTHS says now, or its rows would land on the
-// existing ones' milliseconds. Read from the ids, which carry the millisecond exactly.
+// existing ones' milliseconds.
 async function existingWindow(pool: Pool): Promise<{ endMs: number; slotMs: number } | null> {
   const { rows } = await pool.query<{ key: string; ms: string }>(
-    `SELECT idempotency_key AS key, ((id >> ${TIMESTAMP_SHIFT}) + ${EPOCH_MS})::text AS ms FROM orders
+    `SELECT idempotency_key AS key, ${createdMsSql('created_at')}::text AS ms FROM orders
      WHERE (user_id = ${userIdSql(buyerIndexSql('0'))} AND idempotency_key = $1)
         OR (user_id = ${userIdSql(buyerIndexSql('1'))} AND idempotency_key = $2)`,
     [`${KEY_PREFIX}0`, `${KEY_PREFIX}1`],
@@ -115,18 +113,13 @@ async function existingWindow(pool: Pool): Promise<{ endMs: number; slotMs: numb
 async function seed(pool: Pool, scale: number, months: number): Promise<void> {
   const existing = await existingWindow(pool);
   const endMs = existing?.endMs ?? Date.now();
-  const spanMs = Math.min(months * AVERAGE_MONTH_MS, endMs - EPOCH_MS - 1);
-  const slotMs = existing?.slotMs ?? Math.floor(spanMs / SLOTS);
-  if (slotMs < 1) throw new Error(`the window since the id epoch is too short for ${SLOTS} slots`);
-  if (existing && existing.slotMs !== Math.floor(spanMs / SLOTS)) {
+  const wantedSlotMs = Math.floor((months * AVERAGE_MONTH_MS) / SLOTS);
+  const slotMs = existing?.slotMs ?? wantedSlotMs;
+  if (slotMs !== wantedSlotMs) {
     console.log(`MONTHS=${months} ignored: topping up keeps the window of the orders already seeded`);
   }
   const from = new Date(endMs - slotMs * (SLOTS - 1)).toISOString();
-  const clamped = !existing && spanMs < months * AVERAGE_MONTH_MS;
-  console.log(
-    `Seeding ${scale} orders between ${from} and ${new Date(endMs).toISOString()}` +
-      (clamped ? ` (MONTHS=${months} clamped to the id epoch)` : ''),
-  );
+  console.log(`Seeding ${scale} orders between ${from} and ${new Date(endMs).toISOString()}`);
 
   const startedAt = Date.now();
   let orders = 0;

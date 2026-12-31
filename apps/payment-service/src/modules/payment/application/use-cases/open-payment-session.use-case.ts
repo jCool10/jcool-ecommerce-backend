@@ -4,7 +4,6 @@ import { PinoLogger } from 'nestjs-pino';
 import { v7 as uuidv7 } from 'uuid';
 import { toError } from '@jcool/kernel';
 import { requireIntConfig } from '@jcool/platform/config';
-import { ID_GENERATOR, type IdGeneratorPort, mintOne } from '../ports/id-generator.port';
 import { decidePaymentOrderOp } from '../../domain/payment-order-fence';
 import { PaymentOrderStatus } from '../../domain/payment-order-status';
 import { PaymentStatus } from '../../domain/payment-status';
@@ -46,7 +45,6 @@ export class OpenPaymentSessionUseCase {
     @Inject(PAYMENT_REPOSITORY) private readonly payments: PaymentRepositoryPort,
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGatewayPort,
     private readonly recordAuthorization: RecordAuthorizationUseCase,
-    @Inject(ID_GENERATOR) private readonly idGenerator: IdGeneratorPort,
     config: ConfigService,
     private readonly logger: PinoLogger,
   ) {
@@ -65,7 +63,6 @@ export class OpenPaymentSessionUseCase {
     // Only a new session needs the lead; one the buyer already has open stays good to its last minute.
     if (this.tooLateToOpen(expiresAt)) return CLOSED;
 
-    const paymentId = await mintOne(this.idGenerator);
     let session: GatewaySession;
     try {
       session = await this.gateway.createSession({
@@ -82,7 +79,7 @@ export class OpenPaymentSessionUseCase {
       return { outcome: 'REFUSED', reason: error.reason };
     }
 
-    const created = await this.insertIfStillOpen(input, currency, session, paymentId, probe.retiring);
+    const created = await this.insertIfStillOpen(input, currency, session, probe.retiring);
     if (!created) {
       // The URL never left this service, so a session we cannot close is unreachable anyway.
       await this.gateway.expireSession(session.providerSessionId).catch((error: unknown) => {
@@ -93,7 +90,7 @@ export class OpenPaymentSessionUseCase {
     }
     return {
       outcome: 'OPENED',
-      paymentId,
+      paymentId: created.id as string,
       providerSessionId: session.providerSessionId,
       redirectUrl: session.redirectUrl,
       clientSecret: session.clientSecret,
@@ -162,7 +159,6 @@ export class OpenPaymentSessionUseCase {
     input: OpenSessionInput,
     currency: string,
     session: GatewaySession,
-    paymentId: string,
     retiring: Payment | null,
   ): Promise<Payment | null> {
     try {
@@ -187,7 +183,7 @@ export class OpenPaymentSessionUseCase {
           amountMinor: input.amountMinor,
           currency,
         });
-        return this.payments.create(payment, tx, paymentId);
+        return this.payments.create(payment, tx);
       });
     } catch (error) {
       // An active payment the pre-saga /pay left on this order; it never took the header lock.

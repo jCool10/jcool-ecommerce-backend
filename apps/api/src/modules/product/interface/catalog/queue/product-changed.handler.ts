@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { isRoutableId } from '@jcool/id-codec';
+import { isEntityId } from '@jcool/kernel';
 import { type DomainEventJob, PermanentError } from '@jcool/messaging';
 import { ProductSearchSyncService } from '../../../application/catalog/services/product-search-sync.service';
 
@@ -9,7 +9,7 @@ export class ProductChangedHandler {
 
   /** An engine failure throws through, so the delivery goes back on its retry ladder. */
   async apply(job: DomainEventJob): Promise<void> {
-    if (!isRoutableId(job.aggregateId)) {
+    if (!isEntityId(job.aggregateId)) {
       throw new PermanentError(`catalog.product.changed without a usable product id (message ${job.outboxId})`);
     }
     await this.productSearchSyncService.syncProduct(job.aggregateId);

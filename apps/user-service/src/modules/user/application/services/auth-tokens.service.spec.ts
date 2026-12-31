@@ -1,17 +1,16 @@
 import { createHash } from 'node:crypto';
-import { encode, isRoutableId } from '@jcool/id-codec';
 import { useFakeClock } from '@jcool/testing/fake-clock';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { User } from '../../domain/entities/user.entity';
 import { EchoAccessTokenSigner, claimsOf } from '../../testing/access-token-signer.double';
-import { RecordingIdGenerator } from '../../testing/id-generator.double';
+import { RecordingIdGenerator, sampleId } from '@jcool/testing/entity-ids';
 import { FakeRefreshTokenRepository } from '../../testing/refresh-token-repository.double';
 import { AuthTokensService } from './auth-tokens.service';
 import { IdGeneratorService } from './id-generator.service';
 
 const NOW = new Date('2026-09-24T08:00:00.000Z');
 const SEVEN_DAYS_MS = 7 * 86_400_000;
-const USER_ID = encode({ tsMs: NOW.getTime(), nodeId: 1, sequence: 0 });
+const USER_ID = sampleId(100);
 
 describe('AuthTokensService', () => {
   useFakeClock(NOW);
@@ -65,7 +64,7 @@ describe('AuthTokensService', () => {
     await issued();
 
     expect(ids.requests).toEqual([1]);
-    expect(isRoutableId(repo.created[0].familyId)).toBe(true);
+    expect(repo.created[0].familyId).toBe(sampleId(0));
   });
 
   it('hands out the raw refresh token and persists only its sha256 hash, bound to the verified hash', async () => {

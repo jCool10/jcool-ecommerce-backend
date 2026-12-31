@@ -4,11 +4,7 @@ import { ROLES } from '@jcool/platform/rbac';
 
 /** Always build through `fromEntity`: naming the safe fields is what keeps `passwordHash` from leaking. */
 export class UserResponseDto {
-  @ApiProperty({
-    example: '137465797020397179',
-    description:
-      'User id — a 63-bit integer, sent as a decimal string because it can exceed what a JSON number holds exactly.',
-  })
+  @ApiProperty({ example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' })
   id!: string;
 
   @ApiProperty({ example: 'user@example.com', format: 'email' })

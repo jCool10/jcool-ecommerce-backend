@@ -25,16 +25,6 @@ const HTTP_URL = { require_tld: false, require_protocol: true, protocols: ['http
 
 /** Bounds only; defaults live in configuration.ts. */
 export class EnvironmentVariables extends PlatformEnv {
-  // The gateway's internal load balancer, never a single replica.
-  @IsUrl(HTTP_URL)
-  ID_SERVICE_URL!: string;
-
-  @IsOptional()
-  @StrictInt()
-  @IsInt()
-  @Min(100)
-  ID_SERVICE_TIMEOUT_MS?: number;
-
   @IsUrl(HTTP_URL)
   AUTH_JWKS_URL!: string;
 

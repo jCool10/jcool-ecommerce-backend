@@ -14,7 +14,7 @@ import type { FakeSignerGatewayAdapter } from '../../src/modules/payment/infrast
 import { RECONCILE_SWEEP_LOCK_KEY } from '../../src/modules/payment/infrastructure/pg-advisory-reconcile-sweep-lock';
 import { postWebhook, readPayment, readPaymentOrder } from '../setup/fixtures/payment.fixture';
 import { closeAppAfterAll, createTestAppWithFakeGateway, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { checkoutSessionCompleted, signWebhook } from '../setup/sign-webhook.helper';
 
 const WEBHOOK_SECRET = 'whsec_e2e_reconcile_tcc_secret_01';

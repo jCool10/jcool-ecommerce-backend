@@ -200,13 +200,6 @@ jobs:
       # readiness includes Temporal) stops the run while the old api still serves. The gateway goes
       # last because its healthcheck is the api's: an api release that fixes a broken api must not
       # wait behind it.
-      - name: Deploy id-service
-        env:
-          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
-        run: |
-          railway up --ci --service id-service --environment "$RAILWAY_ENVIRONMENT"
-          scripts/railway-wait-for-rollout.sh id-service
-
       - name: Deploy user-service
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}

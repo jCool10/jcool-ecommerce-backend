@@ -7,7 +7,7 @@ import { ORDER_THROTTLE, PAYMENT_SESSION_THROTTLE, USER_THROTTLER } from '@jcool
 import { authHeader } from '../setup/bearer.helper';
 import { createTestAdminPrincipal, createTestPrincipal } from '../setup/fixtures/principal.fixture';
 import { createTestAppWithPool } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { idempotencyKeyHeader } from '../setup/idempotency.helper';
 import { E2E_METRICS_TOKEN, metricsAuthHeader } from '../setup/metrics.helper';
 import { resetDatabase } from '../setup/reset-database';
@@ -15,7 +15,6 @@ import { resetDatabase } from '../setup/reset-database';
 // Read from the shipped config, so retuning the limit retunes the suite instead of breaking it.
 const USER_LIMIT = ORDER_THROTTLE[USER_THROTTLER].limit;
 const PAY_LIMIT = PAYMENT_SESSION_THROTTLE[USER_THROTTLER].limit;
-// Routable, so the id pipe passes it through to a real 404.
 const ABSENT_ORDER_ID = testId();
 
 // Rate limiting is off in the default harness, so this suite opts in explicitly with its own app.

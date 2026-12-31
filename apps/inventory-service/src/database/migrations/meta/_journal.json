@@ -15,6 +15,13 @@
       "when": 1798644981560,
       "tag": "0001_drop_unused_reservation_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798679022576,
+      "tag": "0002_uuid_ids",
+      "breakpoints": true
     }
   ]
 }

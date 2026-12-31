@@ -29,11 +29,6 @@ export default () => ({
     pollMs: parseIntOr(process.env.OUTBOX_POLL_MS, 1000),
     batchSize: parseIntOr(process.env.OUTBOX_BATCH_SIZE, 100),
   },
-  idService: {
-    url: process.env.ID_SERVICE_URL,
-    // Covers the gateway's retries across replicas, not one attempt.
-    timeoutMs: parseIntOr(process.env.ID_SERVICE_TIMEOUT_MS, 2_000),
-  },
   internalApi: {
     callers: callerTokensFromEnv(['order-service']),
   },

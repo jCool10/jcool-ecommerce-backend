@@ -17,7 +17,7 @@ import { Order } from '../../src/modules/order/domain/order.entity';
 import { MAX_PENDING_ORDERS_PER_USER } from '../../src/modules/order/order.constants';
 import { reservationsFor } from '../setup/fixtures/order-flow.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const DEADLINE_MS = 60 * 60_000;
 

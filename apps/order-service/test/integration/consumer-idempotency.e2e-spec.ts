@@ -9,7 +9,7 @@ import { OrderEventsDispatcher } from '../../src/shared/messaging/order-events.h
 import { spyOnEffect } from '../setup/dispatcher-effect.helper';
 import { createTestPrincipal } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const MESSAGE_ID = testId();
 const ORDER_ID = testId();

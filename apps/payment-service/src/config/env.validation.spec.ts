@@ -8,7 +8,6 @@ const BASE_ENV = {
   NODE_ENV: NodeEnv.Test,
   DATABASE_URL: 'postgresql://user:pw@localhost:5432/payment',
   REDIS_URL: 'redis://localhost:6379',
-  ID_SERVICE_URL: 'http://gateway.railway.internal:4000',
 };
 
 const STRIPE_ENV = {
@@ -32,7 +31,7 @@ describe('env validation', () => {
   });
 
   it('accepts the minimal set and names each required variable that is missing', () => {
-    const required = ['DATABASE_URL', 'REDIS_URL', 'ID_SERVICE_URL'];
+    const required = ['DATABASE_URL', 'REDIS_URL'];
 
     expect(refusal(BASE_ENV)).toBeNull();
     expect(required.filter((name) => refusal({ ...BASE_ENV, [name]: undefined })?.includes(name))).toEqual(required);

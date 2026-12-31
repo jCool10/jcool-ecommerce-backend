@@ -26,7 +26,7 @@ import {
 import { Throttle } from '@nestjs/throttler';
 import { ORDER_THROTTLE, PAYMENT_SESSION_THROTTLE, UserThrottlerGuard } from '@jcool/platform/throttler';
 import { CurrentUser, type AuthenticatedUser } from '@jcool/platform/rbac';
-import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
+import { ParseEntityIdPipe } from '@jcool/platform/interface';
 import { CancelOrderUseCase, CheckoutOrderUseCase, PayOrderUseCase } from '../application/use-cases';
 import { OrderQueryService } from '../application/order-query.service';
 import { ApiCheckoutUnavailableResponse, CheckoutUnavailableFilter } from './checkout-unavailable.filter';
@@ -93,7 +93,7 @@ export class OrderController {
   // well as per IP: one account can't turn a retry loop into outbound load we pay for.
   @Throttle(PAYMENT_SESSION_THROTTLE)
   @UseGuards(UserThrottlerGuard)
-  @ApiParam({ name: 'id', example: '137465797020397179', description: 'Order id to pay' })
+  @ApiParam({ name: 'id', example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401', description: 'Order id to pay' })
   // Also 201 when a still-open session is handed back. Responses as documented before the route
   // moved here, so the published contract does not change.
   @ApiCreatedResponse({ type: CreatePaymentSessionResponseDto })
@@ -104,7 +104,7 @@ export class OrderController {
   })
   async pay(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseSnowflakeIdPipe) id: string,
+    @Param('id', ParseEntityIdPipe) id: string,
   ): Promise<CreatePaymentSessionResponseDto> {
     return CreatePaymentSessionResponseDto.from(await this.payOrder.execute(id, user.userId));
   }
@@ -115,25 +115,25 @@ export class OrderController {
   @Throttle(ORDER_THROTTLE)
   @UseGuards(UserThrottlerGuard)
   @HttpCode(HttpStatus.OK)
-  @ApiParam({ name: 'id', example: '137465797020397179' })
+  @ApiParam({ name: 'id', example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' })
   @ApiOkResponse({ type: OrderResponseDto })
   @ApiNotFoundResponse({ description: 'Order not found, or not yours' })
   @ApiConflictResponse({ description: 'Order has already settled and can no longer be cancelled' })
   @ApiCheckoutUnavailableResponse('The cancel could not be confirmed in time; retry')
   async cancel(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseSnowflakeIdPipe) id: string,
+    @Param('id', ParseEntityIdPipe) id: string,
   ): Promise<OrderResponseDto> {
     return OrderResponseDto.fromView(await this.cancelOrder.cancelOwn(id, user.userId));
   }
 
   @Get(':id')
-  @ApiParam({ name: 'id', example: '137465797020397179' })
+  @ApiParam({ name: 'id', example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' })
   @ApiOkResponse({ type: OrderResponseDto })
   @ApiNotFoundResponse({ description: 'Order not found' })
   async getOne(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id', ParseSnowflakeIdPipe) id: string,
+    @Param('id', ParseEntityIdPipe) id: string,
   ): Promise<OrderResponseDto> {
     return OrderResponseDto.fromView(await this.orderQueryService.getOne(user.userId, id));
   }

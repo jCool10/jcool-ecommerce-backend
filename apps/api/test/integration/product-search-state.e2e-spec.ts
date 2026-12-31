@@ -15,7 +15,7 @@ import {
   type TestProduct,
 } from '../setup/fixtures/catalog.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const ABSENT_ID = testId();
 
@@ -123,8 +123,7 @@ describe('Product search state (integration, real Postgres)', () => {
       return Object.fromEntries(rows.map((row) => [row.id, row.version]));
     }
 
-    const ascendingIds = (howMany: number): string[] =>
-      Array.from({ length: howMany }, () => testId()).sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
+    const ascendingIds = (howMany: number): string[] => Array.from({ length: howMany }, () => testId()).sort();
 
     // Stored in the order given. The cases give the highest id first, so storage order runs against
     // id order and only the ORDER BY yields ascending pages.

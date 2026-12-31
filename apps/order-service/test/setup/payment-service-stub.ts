@@ -2,7 +2,7 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import type { AddressInfo } from 'node:net';
 import { Queue } from 'bullmq';
 import { Redis } from 'ioredis';
-import { isRoutableId } from '@jcool/id-codec';
+import { isEntityId } from '@jcool/kernel';
 import {
   CANCEL_OUTCOME_STATUS,
   CAPTURE_OUTCOME_STATUS,
@@ -29,7 +29,7 @@ import {
 } from '@jcool/internal-contracts/events/payment-authorized';
 import { ORDER_EVENTS_QUEUE, orderEventsJobOptions } from '@jcool/internal-contracts/queues/order-events';
 import { type DomainEventJob, buildJobOptions, jobIdFor } from '@jcool/messaging';
-import { testId } from './id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { workerRedisUrl } from './worker-resources';
 
 export type PaymentStubRoute = 'session' | 'capture' | 'cancel' | 'refund' | 'refund-settlement' | 'status';
@@ -565,7 +565,7 @@ export class PaymentServiceStub {
     if (req.headers.authorization !== `Bearer ${requiredEnv('PAYMENT_SERVICE_TOKEN')}`) {
       return void reply(res, 401, { statusCode: 401, message: 'Unauthorized' });
     }
-    if (route.name !== 'status' && !isRoutableId(route.orderId)) return void badRequest(res);
+    if (route.name !== 'status' && !isEntityId(route.orderId)) return void badRequest(res);
     const body = parse(raw);
 
     switch (route.name) {
@@ -655,7 +655,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 function isStatusBody(body: unknown): body is { orderIds: string[] } {
   if (!isRecord(body) || !Array.isArray(body.orderIds)) return false;
   const { orderIds } = body;
-  return orderIds.length > 0 && orderIds.length <= MAX_STATUS_BATCH && orderIds.every(isRoutableId);
+  return orderIds.length > 0 && orderIds.length <= MAX_STATUS_BATCH && orderIds.every(isEntityId);
 }
 
 function isSessionBody(body: unknown): body is { amountMinor: number; currency: string; expiresAt: string } {
@@ -678,7 +678,7 @@ function isRefundBody(body: unknown): body is { requestedBy: string } {
     isRecord(body) &&
     Object.keys(body).every((key) => key === 'requestedBy') &&
     typeof body.requestedBy === 'string' &&
-    isRoutableId(body.requestedBy)
+    isEntityId(body.requestedBy)
   );
 }
 
@@ -689,7 +689,7 @@ function isSettlementBody(body: unknown): body is SettleRefundBody {
   const { settledBy, amountMinor, note } = body;
   return (
     typeof settledBy === 'string' &&
-    isRoutableId(settledBy) &&
+    isEntityId(settledBy) &&
     Number.isInteger(amountMinor) &&
     (amountMinor as number) >= 1 &&
     typeof note === 'string' &&

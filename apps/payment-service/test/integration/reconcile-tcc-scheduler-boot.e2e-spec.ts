@@ -13,7 +13,7 @@ import type { FakeSignerGatewayAdapter } from '../../src/modules/payment/infrast
 import { eventually } from '../setup/eventually';
 import { readPayment, readPaymentOrder } from '../setup/fixtures/payment.fixture';
 import { closeAppAfterAll, createTestAppWithFakeGateway, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const WEBHOOK_SECRET = 'whsec_e2e_reconcile_tcc_boot_0001';
 

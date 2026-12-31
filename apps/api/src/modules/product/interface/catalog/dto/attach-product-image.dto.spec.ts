@@ -1,6 +1,6 @@
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
-import { sampleId } from '@shared/testing/id-generator.double';
+import { sampleId } from '@jcool/testing/entity-ids';
 import { AttachProductImageDto } from './attach-product-image.dto';
 
 const ASSET_ID = sampleId();

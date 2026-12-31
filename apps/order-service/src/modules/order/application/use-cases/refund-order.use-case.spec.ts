@@ -10,9 +10,9 @@ import type { OrderRefundEnginePort, RefundRunResult } from '../ports/order-refu
 import type { OrderRepositoryPort } from '../ports/order-repository.port';
 import { RefundOrderUseCase } from './refund-order.use-case';
 
-const ORDER_ID = '137465797020397179';
-const ADMIN_ID = '137465797020397182';
-const OTHER_ADMIN_ID = '137465797020397190';
+const ORDER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122401';
+const ADMIN_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122404';
+const OTHER_ADMIN_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122410';
 
 function order(status: OrderStatus): Order {
   return Order.rehydrate({

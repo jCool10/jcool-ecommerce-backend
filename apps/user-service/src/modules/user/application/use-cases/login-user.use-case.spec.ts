@@ -1,9 +1,8 @@
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
-import { encode } from '@jcool/id-codec';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { User } from '../../domain/entities/user.entity';
 import { EchoAccessTokenSigner, claimsOf } from '../../testing/access-token-signer.double';
-import { RecordingIdGenerator } from '../../testing/id-generator.double';
+import { RecordingIdGenerator, sampleId } from '@jcool/testing/entity-ids';
 import { FakeLoginBackoff } from '../../testing/login-backoff.double';
 import { PlainPasswordHasher } from '../../testing/plain-password-hasher.double';
 import { FakeRefreshTokenRepository } from '../../testing/refresh-token-repository.double';
@@ -12,7 +11,7 @@ import { LoginTemporarilyBlockedError, PasswordHasherBusyError } from '../ports'
 import { type AuthTokens, AuthTokensService, IdGeneratorService } from '../services';
 import { LoginUserUseCase } from './login-user.use-case';
 
-const USER_ID = encode({ tsMs: Date.UTC(2026, 8, 1), nodeId: 1, sequence: 0 });
+const USER_ID = sampleId(100);
 const EMAIL = 'user@example.com';
 const IP = '203.0.113.7';
 const ATTEMPT = { email: EMAIL, ip: IP };

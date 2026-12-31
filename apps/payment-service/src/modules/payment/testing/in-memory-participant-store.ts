@@ -27,8 +27,7 @@ export const CHARGE = { amountMinor: 150_000, currency: 'VND' } as const;
 
 /**
  * Headers, payments, refunds and the outbox in memory, for the participant's use-case specs. A
- * transaction rolls back when its work throws, and minting an id inside one throws, so a spec fails
- * the moment a use case mints under a lock.
+ * transaction rolls back when its work throws.
  */
 export class InMemoryParticipantStore {
   readonly headers = new Map<string, PaymentOrderHeader>();
@@ -37,7 +36,7 @@ export class InMemoryParticipantStore {
   readonly refunds = new Map<string, StoredRefund>();
   /** `dispute_stage` and `charge_read_at`, keyed by payment. */
   readonly chargeReadings = new Map<string, { stage: DisputeStage | null; readAt: Date }>();
-  readonly outbox: Array<{ id?: string; record: OutboxRecord }> = [];
+  readonly outbox: Array<{ record: OutboxRecord }> = [];
   /** Stand-in for `updated_at`: every write to a payment moves it to the back. */
   readonly touchedAt = new Map<string, number>();
   transactions = 0;
@@ -48,15 +47,12 @@ export class InMemoryParticipantStore {
   readonly txRunner: TransactionRunnerPort = { run: (work) => this.transaction(work) };
 
   readonly idGenerator: IdGeneratorPort = {
-    mint: (count = 1) => {
-      if (this.inTransaction) return Promise.reject(new Error('id minted inside a transaction'));
-      return Promise.resolve(Array.from({ length: count }, () => String(this.nextId++)));
-    },
+    mint: (count = 1) => Promise.resolve(Array.from({ length: count }, () => String(this.nextId++))),
   };
 
   readonly outboxWriter: OutboxWriterPort = {
-    append: (_tx, record, options) => {
-      this.outbox.push({ id: options?.id, record });
+    append: (_tx, record) => {
+      this.outbox.push({ record });
       return Promise.resolve();
     },
   };
@@ -79,10 +75,10 @@ export class InMemoryParticipantStore {
   };
 
   readonly paymentRepo: PaymentRepositoryPort = {
-    create: async (payment, _tx, mintedId) => {
+    create: async (payment) => {
       const active = [...this.payments.values()].find((p) => p.orderId === payment.orderId && !RETIRED.has(p.status));
       if (active) throw new DuplicateActivePaymentError(payment.orderId);
-      const id = mintedId ?? (await this.idGenerator.mint(1))[0];
+      const [id] = await this.idGenerator.mint(1);
       return this.write(rehydrate(payment, { id }));
     },
     findByOrderId: (orderId) => Promise.resolve(this.byOrder(orderId).at(-1) ?? null),

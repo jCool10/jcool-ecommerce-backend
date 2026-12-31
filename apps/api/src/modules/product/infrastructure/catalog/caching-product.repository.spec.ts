@@ -35,7 +35,7 @@ const HARD_TTL_MS = 90_000;
 // code under test calls would hold for any implementation of it. `lookup` is what the key generator
 // should already have normalised (uuids folded to lower case).
 function detailKey(version: string, lookup: string): string {
-  return `catalog:v4:${version}:product:${createHash('sha256').update(lookup).digest('hex').slice(0, 32)}`;
+  return `catalog:v5:${version}:product:${createHash('sha256').update(lookup).digest('hex').slice(0, 32)}`;
 }
 
 function buildProduct(slug = 'headphones'): Product {
@@ -234,7 +234,7 @@ describe('CachingProductRepository', () => {
     ctx.source.findActiveCategories.mockResolvedValue(categories);
 
     await expect(ctx.repo.findActiveCategories()).resolves.toEqual(categories);
-    expect(ctx.writtenKeys()).toEqual(['catalog:v4:g1:categories']);
+    expect(ctx.writtenKeys()).toEqual(['catalog:v5:g1:categories']);
 
     ctx.cache.read.mockResolvedValue(fresh(categories));
     await expect(ctx.repo.findActiveCategories()).resolves.toEqual(categories);

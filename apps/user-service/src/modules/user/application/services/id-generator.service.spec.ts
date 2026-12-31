@@ -1,4 +1,4 @@
-import { RecordingIdGenerator } from '../../testing/id-generator.double';
+import { RecordingIdGenerator } from '@jcool/testing/entity-ids';
 import { IdGeneratorService } from './id-generator.service';
 
 describe('IdGeneratorService', () => {

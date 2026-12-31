@@ -4,6 +4,7 @@ import type { INestApplication } from '@nestjs/common';
 import type { Pool } from 'pg';
 import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { testId } from '@jcool/testing/entity-ids';
 import {
   PASSWORD_HASHER,
   type PasswordHasherPort,
@@ -19,7 +20,6 @@ import { createTestUser, type TestUser } from '../setup/fixtures/user.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
 import { waitForLockWaiters } from '../setup/lock-waiters.helper';
 import { storedEpoch } from '../setup/session-epoch.helper';
-import { inProcessIdGenerator } from '../setup/test-app.factory';
 
 const RACE_ROUNDS = 50;
 const RACE_TIMEOUT_MS = 120_000;
@@ -42,11 +42,10 @@ describe('Password reset commits whole or not at all (integration, real Postgres
   // Straight into the table: an account gets one link in five minutes, and several here must be live at once.
   async function issueResetToken({ user }: TestUser): Promise<string> {
     const raw = randomBytes(32).toString('base64url');
-    const [id] = await inProcessIdGenerator.mint();
     await pool.query(
       `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)
        VALUES ($1, $2, $3, now() + interval '1 hour')`,
-      [id, user.id, sha256Hex(raw)],
+      [testId(), user.id, sha256Hex(raw)],
     );
     return raw;
   }

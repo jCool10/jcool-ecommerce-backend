@@ -39,11 +39,11 @@ export async function assertNoCycle(tx: DrizzleTx, categoryId: string, parentId:
   // ends the walk instead of running forever.
   const { rows } = await tx.execute(sql`
     with recursive ancestors as (
-      select id, parent_id from categories where id = ${parentId}::bigint
+      select id, parent_id from categories where id = ${parentId}::uuid
       union
       select parent.id, parent.parent_id from categories parent join ancestors on parent.id = ancestors.parent_id
     )
-    select 1 from ancestors where id = ${categoryId}::bigint`);
+    select 1 from ancestors where id = ${categoryId}::uuid`);
   if (rows.length > 0) {
     throw new ConflictException('A category cannot be moved under itself or one of its descendants');
   }

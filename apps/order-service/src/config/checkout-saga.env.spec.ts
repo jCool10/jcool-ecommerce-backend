@@ -12,7 +12,6 @@ const BASE_ENV = {
   JWT_AUDIENCE: 'jcool',
   USER_SERVICE_URL: 'http://user-service.railway.internal:3000',
   USER_SERVICE_TOKEN: 'user-service-token-not-a-real-secret-00000',
-  ID_SERVICE_URL: 'http://gateway.railway.internal:4000',
   API_SERVICE_URL: 'http://api.railway.internal:8080',
   API_SERVICE_TOKEN: 'api-service-token-not-a-real-secret-000000',
   INVENTORY_SERVICE_URL: 'http://inventory-service.railway.internal:3000',

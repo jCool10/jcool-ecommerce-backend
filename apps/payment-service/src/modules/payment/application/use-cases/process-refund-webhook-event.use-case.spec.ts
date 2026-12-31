@@ -40,7 +40,6 @@ function setup(header: PaymentOrderStatus = PaymentOrderStatus.REFUNDING) {
     store.refundRepo,
     webhookEvents,
     stripe.port,
-    store.idGenerator,
     metrics,
     new ChargeStandingRecorder(stripe.port, store.paymentRepo, store.refundRepo),
     fakePinoLogger(log),

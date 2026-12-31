@@ -9,7 +9,7 @@ import {
   type Client,
   type WorkflowStartOptions,
 } from '@temporalio/client';
-import { isRoutableId } from '@jcool/id-codec';
+import { isEntityId } from '@jcool/kernel';
 import type { CheckoutSagaConfig } from '../../../../config/checkout-saga.config';
 import {
   CheckoutCancelRejectedError,
@@ -107,8 +107,8 @@ export class TemporalCheckoutSagaEngine implements CheckoutSagaEnginePort {
     if (orderIds.length > MAX_VISIBILITY_IDS) {
       throw new RangeError(`at most ${MAX_VISIBILITY_IDS} order ids per visibility query, got ${orderIds.length}`);
     }
-    // Spliced into the query, so only a snowflake gets in.
-    const stray = orderIds.find((orderId) => !isRoutableId(orderId));
+    // Spliced into the query, so nothing but an id gets in.
+    const stray = orderIds.find((orderId) => !isEntityId(orderId));
     if (stray !== undefined) throw new Error(`${JSON.stringify(stray)} is not an order id`);
 
     const workflowIds = orderIds.map((orderId) => `'${checkoutWorkflowId(orderId)}'`).join(', ');

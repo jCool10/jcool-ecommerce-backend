@@ -2,7 +2,6 @@ import { Inject, Injectable } from '@nestjs/common';
 import { PinoLogger } from 'nestjs-pino';
 import { METRICS, type MetricsPort, type TccBranchOutcome } from '@jcool/metrics-port';
 import type { DrizzleTx } from '../../../../database';
-import { ID_GENERATOR, type IdGeneratorPort, mintOne } from '../ports/id-generator.port';
 import { OUTBOX_WRITER, type OutboxWriterPort } from '@jcool/messaging/outbox-port';
 import { decideAuthorization } from '../../domain/authorization-decision';
 import { PaymentOrderStatus } from '../../domain/payment-order-status';
@@ -44,8 +43,6 @@ export interface PreparedAuthorization {
   hold: HeldCharge;
   authorizedAt: Date;
   strayVoided: boolean;
-  /** Minted only when the unlocked read says this hold gets recorded. */
-  outboxId: string | null;
 }
 
 /** A completed session whose card now holds the money, waiting for capture. */
@@ -61,8 +58,8 @@ export function heldCharge(authorization: SessionAuthorization): HeldCharge | nu
 
 /**
  * Turns a hold Stripe reports into `payment.authorized`, at most once per order. Split in two so the
- * webhook can run `apply` inside its own transaction: `prepare` reads unlocked, voids a stray hold
- * and mints, all outside any transaction; `apply` decides again on the locked rows and writes.
+ * webhook can run `apply` inside its own transaction: `prepare` reads unlocked and voids a stray
+ * hold outside any transaction; `apply` decides again on the locked rows and writes.
  */
 @Injectable()
 export class RecordAuthorizationUseCase {
@@ -72,7 +69,6 @@ export class RecordAuthorizationUseCase {
     @Inject(PAYMENT_REPOSITORY) private readonly payments: PaymentRepositoryPort,
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGatewayPort,
     @Inject(OUTBOX_WRITER) private readonly outbox: OutboxWriterPort,
-    @Inject(ID_GENERATOR) private readonly idGenerator: IdGeneratorPort,
     @Inject(METRICS) private readonly metrics: MetricsPort,
     private readonly logger: PinoLogger,
   ) {
@@ -100,24 +96,16 @@ export class RecordAuthorizationUseCase {
       throw new Error(`payment ${read.id} or its payment_orders header is missing`);
     }
 
-    const prepared: PreparedAuthorization = {
+    const stray = decideAuthorization({ payment, header, charge: hold }) === 'STRAY';
+    if (stray) await this.voidStray(payment, hold.intentId);
+    return {
       paymentId: payment.id as string,
       orderId: payment.orderId,
       providerSessionId: payment.providerSessionId,
       hold,
       authorizedAt,
-      strayVoided: false,
-      outboxId: null,
+      strayVoided: stray,
     };
-    const decision = decideAuthorization({ payment, header, charge: hold });
-    if (decision === 'STRAY') {
-      await this.voidStray(payment, hold.intentId);
-      return { ...prepared, strayVoided: true };
-    }
-    if (decision === 'RECORD' || decision === 'RECORD_LATE') {
-      return { ...prepared, outboxId: await mintOne(this.idGenerator) };
-    }
-    return prepared;
   }
 
   async apply(tx: DrizzleTx, prepared: PreparedAuthorization): Promise<AuthorizationOutcome> {
@@ -144,7 +132,8 @@ export class RecordAuthorizationUseCase {
         }
         return 'stray_voided';
     }
-    if (prepared.outboxId === null) {
+    // `prepare` gave this hold back, so there is no money left to record.
+    if (prepared.strayVoided) {
       throw new WebhookRetryLaterError(`authorization of payment ${paymentId} became recordable under the lock`);
     }
 
@@ -168,7 +157,6 @@ export class RecordAuthorizationUseCase {
         currency: payment.currency,
         authorizedAt,
       }),
-      { id: prepared.outboxId },
     );
     return decision === 'RECORD' ? 'recorded' : 'recorded_late';
   }

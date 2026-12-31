@@ -1,4 +1,4 @@
-import { IsInt, IsNotEmpty, IsOptional, IsString, IsUrl, Matches, Min, MinLength } from 'class-validator';
+import { IsInt, IsNotEmpty, IsOptional, IsString, Matches, Min, MinLength } from 'class-validator';
 import {
   AppEnv,
   DatabaseEnv,
@@ -27,10 +27,6 @@ const DURATION_MESSAGE = '$property must be a number with a unit (ms, s, m, h or
 
 /** Bounds only; defaults live in configuration.ts. */
 export class EnvironmentVariables extends PlatformEnv {
-  @IsOptional()
-  @IsStrictBoolean()
-  IDENTITY_PIN_BOOTSTRAP?: string;
-
   // `kid:pem` entries, comma-separated; parsed and checked when the signer is built.
   @IsString()
   @IsNotEmpty()
@@ -124,16 +120,6 @@ export class EnvironmentVariables extends PlatformEnv {
   @IsInt()
   @Min(0)
   ARGON2_MAX_QUEUED?: number;
-
-  // The gateway's internal load balancer, never a single replica.
-  @IsUrl({ require_tld: false, require_protocol: true, protocols: ['http', 'https'] })
-  ID_SERVICE_URL!: string;
-
-  @IsOptional()
-  @StrictInt()
-  @IsInt()
-  @Min(100)
-  ID_SERVICE_TIMEOUT_MS?: number;
 
   @IsString()
   @MinLength(32)

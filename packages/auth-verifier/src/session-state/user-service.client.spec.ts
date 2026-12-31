@@ -21,7 +21,7 @@ interface Received {
 
 type Reply = { status: number; body: unknown } | 'hang';
 
-const USER_ID = '137465797020397179';
+const USER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122401';
 const TOKEN = 'internal-token-internal-token-internal';
 const SUMMARY = { id: USER_ID, email: 'buyer@example.com', role: 'CUSTOMER' };
 

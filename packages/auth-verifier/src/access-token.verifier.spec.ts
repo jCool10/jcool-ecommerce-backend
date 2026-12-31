@@ -13,6 +13,7 @@ import {
   generateKeyPair,
 } from 'jose';
 import type { Mock } from 'vitest';
+import { NOT_ENTITY_IDS } from '@jcool/testing/entity-ids';
 import { AccessTokenVerifier } from './access-token.verifier';
 import type { AuthVerifierOptions } from './auth-verifier.options';
 import type { SessionEpochReader } from './session-epoch.port';
@@ -20,7 +21,7 @@ import type { TokenDenylistReader } from './token-denylist.port';
 
 const ISSUER = 'https://users.test.invalid';
 const AUDIENCE = 'jcool-test';
-const USER_ID = '137465797020397179';
+const USER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122401';
 const CLAIMS = { sub: USER_ID, role: 'CUSTOMER', jti: 'jti-1', epoch: 2 };
 const MALFORMED = 'token claims are malformed';
 
@@ -183,14 +184,20 @@ describe('AccessTokenVerifier', () => {
     await expectRefused(es256(current, { notBefore: '10m' }), { cause: errors.JWTClaimValidationFailed });
   });
 
-  // Every id column downstream throws on a non-routable id, which would surface as a 500.
-  it('refuses a signed token whose subject is not a routable id', async () => {
-    await expectRefused(es256(current, { claims: { ...CLAIMS, sub: '0197c8f4-3a1b-8c2d-8e4f-1a2b3c4d5e6f' } }), {
-      cause: MALFORMED,
-    });
-    await expectRefused(es256(current, { claims: { ...CLAIMS, sub: '42' } }), { cause: MALFORMED });
+  // Every id column downstream throws on anything but an id, which would surface as a 500.
+  it('refuses a signed token whose subject is no id', async () => {
+    for (const sub of NOT_ENTITY_IDS) {
+      await expectRefused(es256(current, { claims: { ...CLAIMS, sub } }), { cause: MALFORMED });
+    }
 
     expect(epochs.current).not.toHaveBeenCalled();
+  });
+
+  it('hands on the subject in its canonical spelling, which keys the epoch and every query', async () => {
+    const token = await es256(current, { claims: { ...CLAIMS, sub: USER_ID.toUpperCase() } });
+
+    await expect(verifier().verify(token)).resolves.toMatchObject({ userId: USER_ID });
+    expect(epochs.current).toHaveBeenCalledWith(USER_ID);
   });
 
   it('refuses a missing or unparsable bearer token', async () => {

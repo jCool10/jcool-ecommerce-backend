@@ -82,7 +82,7 @@ describe('createLoggerParams', () => {
   });
 
   it('adds requestId, job and userId from the CLS context when present', () => {
-    const authenticated = { user: { userId: '7318349394477056', role: 'CUSTOMER' } };
+    const authenticated = { user: { userId: '01a2ba95-d0b7-7450-b3d4-349394477056', role: 'CUSTOMER' } };
 
     expect([
       mixinFields(stdoutOptions()),
@@ -93,7 +93,7 @@ describe('createLoggerParams', () => {
       {},
       { requestId: 'req-1' },
       { requestId: 'req-2', job: 'retention-sweep' },
-      { requestId: 'req-3', userId: '7318349394477056' },
+      { requestId: 'req-3', userId: '01a2ba95-d0b7-7450-b3d4-349394477056' },
     ]);
   });
 

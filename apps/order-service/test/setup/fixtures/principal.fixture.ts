@@ -1,25 +1,17 @@
 import type { INestApplication } from '@nestjs/common';
 import { SESSION_EPOCH_KEY_PREFIX } from '@jcool/auth-verifier';
-import { LEASED_NODE_MAX, SnowflakeGenerator } from '@jcool/id-generator';
 import { normalizeEmail } from '@jcool/kernel';
 import type { Role } from '@jcool/platform/rbac';
 import { RedisService } from '@jcool/platform/redis';
+import { testId } from '@jcool/testing/entity-ids';
 import { type StubUser, userServiceStub } from '../user-service-stub';
 
-// Stands in for the user-service's own generator, which mints on a leased node id.
-const ids = SnowflakeGenerator.create({ nodeId: LEASED_NODE_MAX });
 let seq = 0;
 
 export interface TestPrincipalOptions {
-  /** Overrides the minted id, for a spec that needs one the live generator cannot produce yet. */
   id?: string;
   email?: string;
   role?: Role;
-}
-
-/** An id the user-service could have minted, for a caller this service is not meant to know yet. */
-export function mintTestUserId(): string {
-  return ids.generate();
 }
 
 export interface TestPrincipal {
@@ -38,7 +30,7 @@ export async function createTestPrincipal(
 ): Promise<TestPrincipal> {
   const email = normalizeEmail(options.email ?? `principal-${Date.now()}-${seq++}@test.local`);
   const user: StubUser = {
-    id: options.id ?? mintTestUserId(),
+    id: options.id ?? testId(),
     email,
     role: options.role ?? 'CUSTOMER',
   };

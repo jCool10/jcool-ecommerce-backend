@@ -13,7 +13,7 @@ import {
 } from 'class-validator';
 import type { ReservationLineBody, TryReservationBody } from '@jcool/internal-contracts';
 import { MAX_RESERVATION_LINES } from '../../../domain/stock-limits';
-import { IsSnowflakeId } from '@jcool/platform/interface';
+import { IsEntityId } from '@jcool/platform/interface';
 
 function IsInTheFuture(options?: ValidationOptions): PropertyDecorator {
   return ValidateBy(
@@ -29,7 +29,7 @@ function IsInTheFuture(options?: ValidationOptions): PropertyDecorator {
 }
 
 export class ReservationLineDto implements ReservationLineBody {
-  @IsSnowflakeId()
+  @IsEntityId()
   variantId!: string;
 
   @IsInt()

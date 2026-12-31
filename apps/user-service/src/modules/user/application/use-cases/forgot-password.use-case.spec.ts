@@ -47,7 +47,7 @@ describe('ForgotPasswordUseCase', () => {
   });
 
   it('logs a failed issuance and still answers the same', async () => {
-    passwordReset.outcome = () => Promise.reject(new Error('id service unavailable'));
+    passwordReset.outcome = () => Promise.reject(new Error('database unavailable'));
 
     await expect(useCase.execute('user@example.com')).resolves.toBeUndefined();
     await vi.waitFor(() =>

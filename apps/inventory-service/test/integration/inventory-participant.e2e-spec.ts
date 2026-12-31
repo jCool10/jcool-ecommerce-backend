@@ -18,7 +18,7 @@ import {
 } from '../setup/fixtures/inventory.fixture';
 import { INT4_MAX } from '../../src/modules/inventory/domain/stock-limits';
 import { closeAppAfterAll, createTestAppWithPool, internalPost, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { metricsAuthHeader } from '../setup/metrics.helper';
 import { sleep } from '../setup/sleep';
 
@@ -156,6 +156,32 @@ describe('Inventory participant over the internal API (integration, real Postgre
       expect((await getStockView(app, sku))?.reserved).toBe(2);
     });
 
+    it('holds the same stock, once, however the ids are spelled', async () => {
+      const [order, sku] = [testId(), testId()];
+      await seedStock(app, sku, 5);
+
+      await tryReserve(order.toUpperCase(), sku.toUpperCase()).expect(201, { outcome: 'RESERVED' });
+      expect((await getStockView(app, sku))?.reserved).toBe(2);
+      await tryReserve(order, sku).expect(201, { outcome: 'RESERVED' });
+      expect((await getStockView(app, sku))?.reserved).toBe(2);
+      expect(await reservationsFor(app, order)).toHaveLength(1);
+
+      await command(order.toUpperCase(), 'commit').expect(200);
+      expect(await getStockView(app, sku)).toMatchObject({ onHand: 3, reserved: 0 });
+    });
+
+    it('refuses two lines that spell one variant differently', async () => {
+      const [order, sku] = [testId(), testId()];
+      await seedStock(app, sku, 5);
+
+      await tryLines(order, [
+        { variantId: sku, quantity: 1 },
+        { variantId: sku.toUpperCase(), quantity: 1 },
+      ]).expect(400);
+
+      expect((await getStockView(app, sku))?.reserved).toBe(0);
+    });
+
     it('refuses a shortfall with a 409 that names no quantity, leaving neither header nor hold', async () => {
       const [order, sku] = [testId(), testId()];
       await seedStock(app, sku, 1);
@@ -267,7 +293,7 @@ describe('Inventory participant over the internal API (integration, real Postgre
     // Each wait alone is within the budget; only a deadline for the whole Try catches their sum.
     it('spends one budget across every lock wait, not one per statement', async () => {
       const order = testId();
-      const [first, second] = [testId(), testId()].sort((x, y) => x.localeCompare(y));
+      const [first, second] = [testId(), testId()].sort();
       await seedStock(app, first, 5);
       await seedStock(app, second, 5);
       const unlockFirst = await holdRowLock(pool, LOCK_STOCK_ROW, [first]);

@@ -1,5 +1,6 @@
 import type { Mock } from 'vitest';
 import type { OutboundCall } from '@jcool/platform/resilience';
+import { sampleId } from '@jcool/testing/entity-ids';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import type { OrderSkuView } from '../application/ports/catalog-query.port';
 import { CheckoutReadUnavailableError } from '../application/checkout-unavailable.error';
@@ -8,7 +9,7 @@ import { CatalogQueryHttpAdapter } from './catalog-query.http-adapter';
 import { type ApiReply, FakeApiService, type ReceivedRequest, inRequest } from './testing/fake-api-service';
 
 const TOKEN = 'order-to-api-token-order-to-api-token-000';
-const skuId = (n: number) => String(137465797020397179n + BigInt(n));
+const skuId = sampleId;
 const viewOf = (id: string): OrderSkuView => ({
   skuId: id,
   productName: `Product ${id}`,

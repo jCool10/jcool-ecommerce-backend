@@ -1,4 +1,5 @@
 import Stripe from 'stripe';
+import { parseEntityId } from '@jcool/kernel';
 import type { ReportedRefundStatus } from '../../domain/refund-settlement';
 import {
   PaymentGatewayError,
@@ -183,9 +184,10 @@ function toProviderRefund(refund: Stripe.Refund): ProviderRefund {
   };
 }
 
+/** A refund made in Stripe's dashboard may name the order in capitals. A name that is no id stays as it is: a mismatch. */
 function metadataOrderId(refund: Stripe.Refund): string | null {
   const named = refund.metadata?.order_id;
-  return typeof named === 'string' && named !== '' ? named : null;
+  return typeof named === 'string' && named !== '' ? (parseEntityId(named) ?? named) : null;
 }
 
 function isFailed(refund: Stripe.Refund): boolean {

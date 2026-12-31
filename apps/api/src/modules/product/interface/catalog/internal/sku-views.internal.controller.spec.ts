@@ -5,7 +5,7 @@ import { MAX_SKU_VIEW_BATCH } from '@jcool/internal-contracts';
 import type { ProductSkuQuery, SkuView } from '../../../application/public/product-sku-query.port';
 import { SkuViewsDto, SkuViewsInternalController } from './sku-views.internal.controller';
 
-const SKU_ID = '137465797020397180';
+const SKU_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122402';
 
 // Same options as the global pipe in main.ts.
 const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
@@ -28,7 +28,7 @@ describe('SkuViewsInternalController validation', () => {
   it.each([
     ['no ids', { skuIds: [] }],
     ['one id past the batch cap', { skuIds: ids(MAX_SKU_VIEW_BATCH + 1) }],
-    ['an id that is not routable', { skuIds: [SKU_ID, 'sku-1'] }],
+    ['an id that is none', { skuIds: [SKU_ID, 'sku-1'] }],
     ['ids that are not a list', { skuIds: SKU_ID }],
     ['no skuIds at all', {}],
     ['an unknown field', { skuIds: [SKU_ID], currency: 'VND' }],

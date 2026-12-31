@@ -23,8 +23,8 @@ export interface TryReserveInput {
 
 /**
  * Stock's TCC participant. Each command opens its own transaction and is idempotent per order, fenced
- * by the order's `reservation_orders` header. Business outcomes are returned; a timeout, a DB fault or
- * an id-service fault is thrown, and the caller retries it. Stock never decides the order's outcome.
+ * by the order's `reservation_orders` header. Business outcomes are returned; a timeout or a
+ * DB fault is thrown, and the caller retries it. Stock never decides the order's outcome.
  *
  * The orchestrator must not resend a Try after a definite answer: OUT_OF_STOCK and CONTENDED leave no
  * header behind, so a resent Try could reserve where the first one refused.

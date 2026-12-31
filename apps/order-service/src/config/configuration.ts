@@ -50,11 +50,6 @@ export default () => ({
     token: process.env.USER_SERVICE_TOKEN,
     timeoutMs: parseIntOr(process.env.USER_SERVICE_TIMEOUT_MS, 500),
   },
-  idService: {
-    url: process.env.ID_SERVICE_URL,
-    // Covers the gateway's retries across replicas, not one attempt.
-    timeoutMs: parseIntOr(process.env.ID_SERVICE_TIMEOUT_MS, 2_000),
-  },
   // Cart lines and SKU views, read before tx A. The api's private address, never the gateway.
   apiService: {
     url: process.env.API_SERVICE_URL,

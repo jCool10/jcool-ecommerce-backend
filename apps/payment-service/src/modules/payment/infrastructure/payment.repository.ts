@@ -28,9 +28,9 @@ export class DrizzlePaymentRepository implements PaymentRepositoryPort {
     @Inject(ID_GENERATOR) private readonly idGenerator: IdGeneratorPort,
   ) {}
 
-  async create(payment: Payment, tx?: DrizzleTx, mintedId?: string): Promise<Payment> {
+  async create(payment: Payment, tx?: DrizzleTx): Promise<Payment> {
     const executor = tx ?? this.db;
-    const id = mintedId ?? (await mintOne(this.idGenerator));
+    const id = await mintOne(this.idGenerator);
     try {
       const [row] = await executor
         .insert(payments)

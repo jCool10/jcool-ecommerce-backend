@@ -3,8 +3,8 @@ import type { FindManyActiveCriteria } from '../../application/catalog/ports';
 
 // The trailing `vN` is the cached payload's shape version — bump it alongside a snapshot change so
 // a rolling deploy can never decode an old snapshot into a new shape. v2 added `imageAssetIds`;
-// v3 carries snowflake ids; v4 has generations that are never reused.
-const NAMESPACE = 'catalog:v4';
+// v4 has generations that are never reused; v5 carries uuid ids.
+const NAMESPACE = 'catalog:v5';
 
 /**
  * Holds the generation mixed into every catalog key: replacing it after any admin write strands the

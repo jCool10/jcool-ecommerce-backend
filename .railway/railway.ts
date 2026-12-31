@@ -4,9 +4,6 @@ export const partial = 'api';
 
 const API_SERVICE = 'jcool-ecommerce-backend';
 const API_PORT = '8080';
-const ID_SERVICE_PORT = '3000';
-const ID_LB_PORT = '4000';
-const ID_ETCD_PORT = '2379';
 const USER_SERVICE_PORT = '3000';
 const INVENTORY_SERVICE_PORT = '3000';
 const PAYMENT_SERVICE_PORT = '3000';
@@ -83,7 +80,6 @@ const USER_SERVICE_VARIABLES = [
   'ARGON2_TIME_COST',
   'CSRF_SECRET',
   'EMAIL_VERIFICATION_TTL',
-  'IDENTITY_PIN_BOOTSTRAP',
   'INTERNAL_API_TOKEN',
   'INTERNAL_API_TOKEN_PREVIOUS',
   // The inventory-service's caller token, allowed to read session epochs only.
@@ -181,8 +177,6 @@ export default defineRailway(() => {
       INTERNAL_API_TOKEN: '${{user-service.INTERNAL_API_TOKEN}}',
       USER_SERVICE_INTERNAL_URL: `http://\${{user-service.RAILWAY_PRIVATE_DOMAIN}}:${USER_SERVICE_PORT}`,
       AUTH_JWKS_URL: `http://\${{user-service.RAILWAY_PRIVATE_DOMAIN}}:${USER_SERVICE_PORT}/.well-known/jwks.json`,
-      // Every row id is minted there, through the gateway's internal load balancer.
-      ID_SERVICE_URL: `http://\${{gateway.RAILWAY_PRIVATE_DOMAIN}}:${ID_LB_PORT}`,
       // Stock levels for the product page.
       INVENTORY_SERVICE_URL: `http://\${{inventory-service.RAILWAY_PRIVATE_DOMAIN}}:${INVENTORY_SERVICE_PORT}`,
       INVENTORY_SERVICE_TOKEN: '${{inventory-service.INTERNAL_CALLER_TOKEN_API}}',
@@ -195,45 +189,7 @@ export default defineRailway(() => {
     },
   });
 
-  // The node floors live here, so a lost volume means the RUNBOOK's floor lift before any replica mints.
-  const idEtcdData = volume('id-etcd-data', { sizeMB: 1_000, region: 'iad' });
-
-  // No domain and no TCP proxy: only the id-service talks to it, over the private network.
-  const idEtcd = service('id-etcd', {
-    build: { builder: 'DOCKERFILE', dockerfilePath: 'infra/etcd/Dockerfile' },
-    deploy: { numReplicas: 1, healthcheckPath: '/health', healthcheckTimeout: 60, restartPolicyMaxRetries: 5 },
-    volumeMounts: { '/var/lib/etcd': idEtcdData },
-    env: {
-      // Read by Railway's healthcheck only; etcd listens where infra/etcd/Dockerfile says.
-      PORT: ID_ETCD_PORT,
-      ETCD_ADVERTISE_CLIENT_URLS: `http://\${{RAILWAY_PRIVATE_DOMAIN}}:${ID_ETCD_PORT}`,
-    },
-  });
-
   // No source: CD uploads each build with `railway up`, so nothing deploys on its own.
-  const idService = service('id-service', {
-    build: { builder: 'DOCKERFILE', dockerfilePath: 'apps/id-service/Dockerfile' },
-    deploy: {
-      numReplicas: 3,
-      // A no-op once the keyspace has floors. On an empty one it waits a full lease TTL from when it first saw
-      // it empty, then lifts the floors: the wait the RUNBOOK asks of a human.
-      preDeployCommand: ['node dist/lease/lift-floors-cli.js --if-uninitialized --settle'],
-      healthcheckPath: '/health/ready',
-      healthcheckTimeout: 60,
-      restartPolicyMaxRetries: 5,
-      overlapSeconds: 20,
-      // Grace period, HTTP close, then the worst-case node release: about 16s.
-      drainingSeconds: 20,
-    },
-    env: {
-      NODE_ENV: 'production',
-      PORT: ID_SERVICE_PORT,
-      ETCD_ENDPOINTS: `http://\${{id-etcd.RAILWAY_PRIVATE_DOMAIN}}:${ID_ETCD_PORT}`,
-      SHUTDOWN_GRACE_PERIOD_MS: '8000',
-      LOKI_URL,
-    },
-  });
-
   const gateway = service('gateway', {
     build: { builder: 'DOCKERFILE', dockerfilePath: 'apps/gateway/Dockerfile' },
     deploy: {
@@ -259,10 +215,6 @@ export default defineRailway(() => {
       ORDER_UPSTREAM_PORT: ORDER_SERVICE_PORT,
       UPSTREAM_IP_VERSIONS: 'ipv6',
       PAYMENT_UPSTREAM: `tcp6/\${{payment-service.RAILWAY_PRIVATE_DOMAIN}}:${PAYMENT_SERVICE_PORT}`,
-      ID_SERVICE_HOST: idService.env.RAILWAY_PRIVATE_DOMAIN,
-      ID_SERVICE_PORT,
-      ID_LB_PORT,
-      ID_LB_IP_VERSIONS: 'ipv6',
       // Set by hand: the edge ranges come from a probe, the auth upstream from its RUNBOOK step,
       // and the write freezes only while auth or checkout writes have to stop.
       // check-railway-flip-vars.mjs keeps them declared here.
@@ -300,7 +252,6 @@ export default defineRailway(() => {
       DATABASE_URL: userPostgres.env.DATABASE_URL,
       // The api's instance: auth:* is read there.
       REDIS_URL,
-      ID_SERVICE_URL: `http://\${{gateway.RAILWAY_PRIVATE_DOMAIN}}:${ID_LB_PORT}`,
       // Only ever reached over the private network.
       TRUST_PROXY: 'fd12::/16',
       SHUTDOWN_GRACE_PERIOD_MS: '5000',
@@ -314,7 +265,7 @@ export default defineRailway(() => {
     defaultMountPath: '/var/lib/postgresql/data',
   });
 
-  // No source, like the id-service: CD uploads it. No domain: the gateway's inventory upstream and the
+  // No source, like the gateway: CD uploads it. No domain: the gateway's inventory upstream and the
   // internal calls of the order-service and the api are the only ways in.
   const inventoryService = service('inventory-service', {
     build: { builder: 'DOCKERFILE', dockerfilePath: 'apps/inventory-service/Dockerfile' },
@@ -335,7 +286,6 @@ export default defineRailway(() => {
       DATABASE_URL: inventoryPostgres.env.DATABASE_URL,
       // The api's instance, for auth:* and the throttler.
       REDIS_URL,
-      ID_SERVICE_URL: `http://\${{gateway.RAILWAY_PRIVATE_DOMAIN}}:${ID_LB_PORT}`,
       // The admin routes verify what the user-service signed, as the api does.
       AUTH_JWKS_URL: `http://\${{user-service.RAILWAY_PRIVATE_DOMAIN}}:${USER_SERVICE_PORT}/.well-known/jwks.json`,
       JWT_ISSUER: '${{user-service.JWT_ISSUER}}',
@@ -379,7 +329,6 @@ export default defineRailway(() => {
       // The api's instance and the default QUEUE_PREFIX: payment.authorized lands on the
       // order-service's order-events.
       REDIS_URL,
-      ID_SERVICE_URL: `http://\${{gateway.RAILWAY_PRIVATE_DOMAIN}}:${ID_LB_PORT}`,
       METRICS_TOKEN: `\${{${API_SERVICE}.METRICS_TOKEN}}`,
       TRUST_PROXY: 'fd12::/16',
       SHUTDOWN_GRACE_PERIOD_MS: '5000',
@@ -419,7 +368,6 @@ export default defineRailway(() => {
       DATABASE_URL: orderPostgres.env.DATABASE_URL,
       // The api's instance: auth:*, the throttler, and the order-events queue.
       REDIS_URL,
-      ID_SERVICE_URL: `http://\${{gateway.RAILWAY_PRIVATE_DOMAIN}}:${ID_LB_PORT}`,
       AUTH_JWKS_URL: `http://\${{user-service.RAILWAY_PRIVATE_DOMAIN}}:${USER_SERVICE_PORT}/.well-known/jwks.json`,
       JWT_ISSUER: '${{user-service.JWT_ISSUER}}',
       JWT_AUDIENCE: '${{user-service.JWT_AUDIENCE}}',
@@ -590,9 +538,6 @@ export default defineRailway(() => {
   return project('jcool ecommerce backend', {
     resources: [
       api,
-      idEtcdData,
-      idEtcd,
-      idService,
       gateway,
       userPostgres,
       userService,

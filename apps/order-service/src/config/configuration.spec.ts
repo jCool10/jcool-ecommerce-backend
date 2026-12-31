@@ -26,8 +26,6 @@ function isolateEnv(keys: readonly string[]): void {
 
 describe('configuration', () => {
   isolateEnv([
-    'ID_SERVICE_URL',
-    'ID_SERVICE_TIMEOUT_MS',
     'API_SERVICE_URL',
     'API_SERVICE_TOKEN',
     'API_SERVICE_TIMEOUT_MS',
@@ -44,12 +42,6 @@ describe('configuration', () => {
     'USER_SERVICE_TIMEOUT_MS',
     'USER_DIRECTORY_NOT_FOUND_GRACE',
   ]);
-
-  it('reads the id-service address and gives the call the gateway retries 2s by default', () => {
-    process.env.ID_SERVICE_URL = 'http://gateway:4000';
-
-    expect(configuration().idService).toEqual({ url: 'http://gateway:4000', timeoutMs: 2_000 });
-  });
 
   it('reads the api address and token, and gives a cart or catalog read 2s by default', () => {
     process.env.API_SERVICE_URL = 'http://api:8080';

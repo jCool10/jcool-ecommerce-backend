@@ -11,7 +11,7 @@ import { addToCart } from '../setup/cart.helper';
 import { archiveProduct, createTestProduct, type TestProduct } from '../setup/fixtures/catalog.fixture';
 import { newPrincipalToken } from '../setup/fixtures/principal.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 // A syntactically-valid UUID no fixture creates, so probing it exercises "absent" and not a cast error.
 const ABSENT_ID = testId();

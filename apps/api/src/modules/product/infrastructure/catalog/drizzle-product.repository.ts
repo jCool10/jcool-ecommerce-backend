@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, count, desc, eq, gt, ilike, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, ilike, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { isRoutableId } from '@jcool/id-codec';
+import { isEntityId } from '@jcool/kernel';
 import { DRIZZLE, type DrizzleDB, type DrizzleTx } from '@shared/infrastructure/database';
 import { categories, prices, productImages, productVariants, products } from './schema/catalog.schema';
 import type { Product, ProductStatus } from '../../domain/catalog/entities';
@@ -203,9 +203,8 @@ export class DrizzleProductRepository implements ProductRepositoryPort, ProductS
       .set({ searchVersion: sql`${products.searchVersion} + 1` })
       .where(inArray(products.id, page))
       .returning({ id: products.id });
-    // RETURNING follows no order, and the caller resumes after the last id. Decimal ids differ in
-    // length, so a plain string sort could put the wrong one last.
-    return rows.map((row) => row.id).sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
+    // RETURNING follows no order, and the caller resumes after the last id.
+    return rows.map((row) => row.id).sort();
   }
 
   private readSearchStates(
@@ -244,37 +243,21 @@ export class DrizzleProductRepository implements ProductRepositoryPort, ProductS
   }
 
   async findActiveByIdOrSlug(idOrSlug: string): Promise<Product | null> {
-    // Probe the bigint `id` column only for a canonical id: anything else would fail the cast. A
-    // digit-only slug can also look like one, hence the slug match alongside it.
-    const byId = isRoutableId(idOrSlug);
+    // Never both: no slug may have the shape of an id, and a slug compared with `id` would fail the cast.
+    const named = isEntityId(idOrSlug) ? eq(products.id, idOrSlug) : eq(products.slug, idOrSlug);
     const rows = await this.db
       .select(flatColumns)
       .from(products)
       .innerJoin(categories, eq(products.categoryId, categories.id))
       .leftJoin(productVariants, and(eq(productVariants.productId, products.id), isNull(productVariants.archivedAt)))
       .leftJoin(prices, salePriceOfVariant)
-      .where(
-        and(
-          eq(products.status, 'ACTIVE'),
-          isNull(categories.archivedAt),
-          byId ? or(eq(products.id, idOrSlug), eq(products.slug, idOrSlug)) : eq(products.slug, idOrSlug),
-        ),
-      )
-      // Id-precedence: when the input is an id and one product's slug equals another's
-      // id, the exact id match sorts first so assembleProducts()[0] is the id winner.
-      .orderBy(
-        ...(byId ? [sql`case when ${products.id} = ${idOrSlug} then 0 else 1 end`] : []),
-        productVariants.createdAt,
-        productVariants.id,
-      );
+      .where(and(eq(products.status, 'ACTIVE'), isNull(categories.archivedAt), named))
+      .orderBy(productVariants.createdAt, productVariants.id);
 
-    // Which product won is only known after assembly (id-precedence above), and the images query
-    // needs that id — so assemble twice rather than fetch images for every candidate.
-    const product = assembleProducts(rows)[0];
-    if (!product) {
+    if (rows.length === 0) {
       return null;
     }
-    return assembleProducts(rows, await loadImageAssetIds(this.db, [product.id]))[0] ?? null;
+    return assembleProducts(rows, await loadImageAssetIds(this.db, [rows[0].productId]))[0] ?? null;
   }
 
   async findActiveCategories(): Promise<CategoryView[]> {

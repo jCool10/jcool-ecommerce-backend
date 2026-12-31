@@ -11,7 +11,7 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { Role, Roles } from '@jcool/platform/rbac';
-import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
+import { ParseEntityIdPipe } from '@jcool/platform/interface';
 import { StockAdminService } from '../application/stock-admin.service';
 import { AdjustStockDto, SetStockDto, StockLevelResponseDto } from './dto';
 
@@ -32,21 +32,21 @@ export class AdminInventoryController {
   constructor(private readonly stockAdminService: StockAdminService) {}
 
   @Get(':variantId')
-  @ApiParam({ name: 'variantId', example: '137465797020397179' })
+  @ApiParam({ name: 'variantId', example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' })
   @ApiOkResponse({ type: StockLevelResponseDto })
   @ApiNotFoundResponse({ description: 'This SKU has no stock level yet' })
-  async getLevel(@Param('variantId', ParseSnowflakeIdPipe) variantId: string): Promise<StockLevelResponseDto> {
+  async getLevel(@Param('variantId', ParseEntityIdPipe) variantId: string): Promise<StockLevelResponseDto> {
     return StockLevelResponseDto.fromView(variantId, await this.stockAdminService.getLevel(variantId));
   }
 
   @Put(':variantId')
-  @ApiParam({ name: 'variantId', example: '137465797020397179' })
+  @ApiParam({ name: 'variantId', example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' })
   @ApiOkResponse({ type: StockLevelResponseDto })
   @ApiConflictResponse({
     description: 'The new level is below the quantity currently reserved, or the level is not `expectedOnHand`',
   })
   async setOnHand(
-    @Param('variantId', ParseSnowflakeIdPipe) variantId: string,
+    @Param('variantId', ParseEntityIdPipe) variantId: string,
     @Body() dto: SetStockDto,
   ): Promise<StockLevelResponseDto> {
     return StockLevelResponseDto.fromView(
@@ -59,12 +59,12 @@ export class AdminInventoryController {
   // A POST that mutates an existing level rather than creating a resource — 200 with the new level,
   // not 201 with nothing to point at.
   @HttpCode(HttpStatus.OK)
-  @ApiParam({ name: 'variantId', example: '137465797020397179' })
+  @ApiParam({ name: 'variantId', example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' })
   @ApiOkResponse({ type: StockLevelResponseDto })
   @ApiNotFoundResponse({ description: 'This SKU has no stock level to adjust — set one first' })
   @ApiConflictResponse({ description: 'The adjustment would push stock below zero or below what is reserved' })
   async adjust(
-    @Param('variantId', ParseSnowflakeIdPipe) variantId: string,
+    @Param('variantId', ParseEntityIdPipe) variantId: string,
     @Body() dto: AdjustStockDto,
   ): Promise<StockLevelResponseDto> {
     return StockLevelResponseDto.fromView(variantId, await this.stockAdminService.adjust(variantId, dto.delta));

@@ -58,7 +58,7 @@ describe('ResendVerificationUseCase', () => {
   });
 
   it('logs a failed issuance and still answers the same', async () => {
-    emailVerification.outcome = () => Promise.reject(new Error('id service unavailable'));
+    emailVerification.outcome = () => Promise.reject(new Error('database unavailable'));
 
     await expect(useCase.execute('user@example.com')).resolves.toBeUndefined();
     await vi.waitFor(() =>

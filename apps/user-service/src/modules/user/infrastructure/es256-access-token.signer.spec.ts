@@ -10,7 +10,13 @@ function pem(namedCurve = 'P-256'): string {
 
 const ISSUER = 'https://auth.jcool.test';
 const AUDIENCE = 'jcool';
-const CLAIMS = { sub: '137465797020397179', role: 'CUSTOMER', jti: 'jti-1', sid: '42', epoch: 2 } as const;
+const CLAIMS = {
+  sub: '01a2ba95-d0b7-7450-b3d4-8a7aea122401',
+  role: 'CUSTOMER',
+  jti: 'jti-1',
+  sid: '42',
+  epoch: 2,
+} as const;
 
 describe('Es256SigningKeys', () => {
   it('publishes every key, public half only, and signs with the active one', () => {

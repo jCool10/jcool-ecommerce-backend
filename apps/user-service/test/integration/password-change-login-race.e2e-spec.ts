@@ -64,13 +64,13 @@ describe('A login races a password change or reset (integration, real Postgres)'
   async function holdUserRow(mode: 'FOR NO KEY UPDATE' | 'FOR UPDATE'): Promise<PoolClient> {
     const holder = await pool.connect();
     await holder.query('BEGIN');
-    await holder.query(`SELECT 1 FROM users WHERE id = $1::bigint ${mode}`, [userId]);
+    await holder.query(`SELECT 1 FROM users WHERE id = $1 ${mode}`, [userId]);
     return holder;
   }
 
   async function liveRefreshTokens(): Promise<number> {
     const { rows } = await pool.query<{ n: string }>(
-      'SELECT count(*)::text AS n FROM refresh_tokens WHERE user_id = $1::bigint AND revoked_at IS NULL',
+      'SELECT count(*)::text AS n FROM refresh_tokens WHERE user_id = $1 AND revoked_at IS NULL',
       [userId],
     );
     return Number(rows[0].n);

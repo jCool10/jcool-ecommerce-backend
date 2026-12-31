@@ -6,7 +6,6 @@ import { RedisService } from '@jcool/platform/redis';
 import { AppModule } from '../../src/app.module';
 import { configureApp } from '../../src/app.setup';
 import { E2E_BASE_ENV } from './e2e-env';
-import { idServiceStub } from './id-service-stub';
 import { waitForRedisReady } from './redis-ready';
 import { workerDatabaseUrl, workerRedisUrl } from './worker-resources';
 
@@ -27,7 +26,6 @@ export async function createTestApp(
     NODE_ENV: 'test',
     DATABASE_URL: workerDatabaseUrl(),
     REDIS_URL: workerRedisUrl(),
-    ID_SERVICE_URL: (await idServiceStub()).url,
   });
   // A real key would put session creation on Stripe's live path.
   delete process.env.STRIPE_SECRET_KEY;

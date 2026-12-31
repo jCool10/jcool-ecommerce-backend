@@ -11,7 +11,7 @@ import { seedStock } from '../setup/fixtures/inventory.fixture';
 import { createTestAdminPrincipal, createTestPrincipal } from '../setup/fixtures/principal.fixture';
 import { E2E_API_CALLER_TOKEN, E2E_CALLER_TOKEN } from '../setup/e2e-env';
 import { closeAppAfterAll, internalPost, redisOf } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { createTestApp } from '../setup/test-app.factory';
 import { userServiceStub } from '../setup/user-service-stub';
 

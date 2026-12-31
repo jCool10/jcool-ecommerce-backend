@@ -225,7 +225,10 @@ describe('Order entity', () => {
     });
 
     it('toRefundedEvent() names the money returned, the payment and the admin who asked', () => {
-      const event = paid().beginRefund().completeRefund(refundedAt).toRefundedEvent('137465797020397182');
+      const event = paid()
+        .beginRefund()
+        .completeRefund(refundedAt)
+        .toRefundedEvent('01a2ba95-d0b7-7450-b3d4-8a7aea122404');
 
       expect(event).toBeInstanceOf(OrderRefundedEvent);
       expect(event).toEqual(
@@ -235,7 +238,7 @@ describe('Order entity', () => {
           100_000,
           'VND',
           'pay_7',
-          '137465797020397182',
+          '01a2ba95-d0b7-7450-b3d4-8a7aea122404',
           'admin:refund',
           refundedAt,
         ),
@@ -244,8 +247,8 @@ describe('Order entity', () => {
     });
 
     it('toRefundedEvent() refuses an order that is not refunded', () => {
-      expect(() => paid().toRefundedEvent('137465797020397182')).toThrow(DomainError);
-      expect(() => paid().beginRefund().toRefundedEvent('137465797020397182')).toThrow(DomainError);
+      expect(() => paid().toRefundedEvent('01a2ba95-d0b7-7450-b3d4-8a7aea122404')).toThrow(DomainError);
+      expect(() => paid().beginRefund().toRefundedEvent('01a2ba95-d0b7-7450-b3d4-8a7aea122404')).toThrow(DomainError);
     });
 
     it('has no finalization event for a refund status', () => {

@@ -28,7 +28,7 @@ import {
   resetDatabaseBeforeEach,
 } from '../setup/harness';
 import { spyOnEffect } from '../setup/dispatcher-effect.helper';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { E2E_METRICS_TOKEN, metricsAuthHeader } from '../setup/metrics.helper';
 
 const ATTEMPTS = 3;

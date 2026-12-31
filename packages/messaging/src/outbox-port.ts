@@ -21,8 +21,7 @@ export interface OutboxWriterPort<Tx = OutboxTx> {
   /**
    * Appends using the CALLER'S transaction, never its own: the business change and its event commit
    * or roll back as one write, so there is no window in which one exists without the other.
-   * Pass `id` when it was minted before the transaction opened. Throws for an event type with no
-   * route, which rolls the business change back with it.
+   * Throws for an event type with no route, which rolls the business change back with it.
    */
-  append(tx: Tx, record: OutboxRecord, options?: { id?: string }): Promise<void>;
+  append(tx: Tx, record: OutboxRecord): Promise<void>;
 }

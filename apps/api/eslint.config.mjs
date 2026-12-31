@@ -38,12 +38,9 @@ const logCallShape = [
   },
 ];
 
-// An id from a general-purpose generator is not a snowflake id: it does not fit the `bigint` id
-// columns or pass the `ck_*_routable` checks, and the failure only shows at insert time. Not a
-// global ban: specs must be able to mint a non-snowflake (e.g. uuid) id to prove it is rejected. `scripts/` is in because it inserts over
-// raw SQL.
-const rowIdMessage =
-  'Row ids must be minted through ID_GENERATOR: a uuid does not fit the bigint id columns or the routable-id checks.';
+// `randomUUID` fits a uuid column, so nothing fails when a v4 id gets in: it only scatters inserts over
+// the whole index. Not a global ban, since a uuid that is no row id is fine.
+const rowIdMessage = 'Row ids come from ID_GENERATOR; randomUUID is v4.';
 const uuidImportBan = { group: ['uuid', 'uuid/*'], message: rowIdMessage };
 const randomUuidBan = [
   { selector: "ImportSpecifier[imported.name='randomUUID']", message: rowIdMessage },

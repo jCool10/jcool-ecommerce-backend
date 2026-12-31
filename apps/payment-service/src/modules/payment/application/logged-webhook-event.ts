@@ -15,13 +15,11 @@ interface Dependencies {
 export function applyLoggedEvent<T extends { outcome: 'processed' | 'skipped' }>(
   { transactionRunner, webhookEvents, provider }: Dependencies,
   event: ValidEvent,
-  eventId: string,
   apply: (tx: DrizzleTx) => Promise<T>,
 ): Promise<T | { outcome: 'duplicate' }> {
   return transactionRunner.run(async (tx) => {
-    const { inserted } = await webhookEvents.insertIfNew(
+    const { inserted, event: logged } = await webhookEvents.insertIfNew(
       {
-        id: eventId,
         provider,
         providerEventId: event.providerEventId,
         type: event.type,
@@ -33,9 +31,9 @@ export function applyLoggedEvent<T extends { outcome: 'processed' | 'skipped' }>
 
     const applied = await apply(tx);
     if (applied.outcome === 'processed') {
-      await webhookEvents.markProcessed(eventId, tx);
+      await webhookEvents.markProcessed(logged.id as string, tx);
     } else {
-      await webhookEvents.markSkipped(eventId, tx);
+      await webhookEvents.markSkipped(logged.id as string, tx);
     }
     return applied;
   });

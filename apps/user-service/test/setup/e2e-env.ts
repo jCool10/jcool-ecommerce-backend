@@ -5,8 +5,6 @@ export const E2E_JWT_AUDIENCE = 'jcool';
 export const E2E_ES256_KID = 'e2e-es256';
 export const E2E_CSRF_SECRET = 'e2e-csrf-secret-not-a-real-secret-000000000000';
 export const E2E_INTERNAL_API_TOKEN = 'e2e-internal-api-token-not-a-real-secret-000';
-// Nothing listens here, so an app that reaches the id service without being told to fails loudly.
-export const E2E_ID_SERVICE_URL = 'http://127.0.0.1:1';
 
 export const E2E_BASE_ENV: Record<string, string> = {
   JWT_ES256_ACTIVE_KID: E2E_ES256_KID,
@@ -14,7 +12,6 @@ export const E2E_BASE_ENV: Record<string, string> = {
   JWT_AUDIENCE: E2E_JWT_AUDIENCE,
   CSRF_SECRET: E2E_CSRF_SECRET,
   INTERNAL_API_TOKEN: E2E_INTERNAL_API_TOKEN,
-  ID_SERVICE_URL: E2E_ID_SERVICE_URL,
   // Background passes stay off; a suite that needs one drives it directly.
   SESSION_EPOCH_RECONCILE_ENABLED: 'false',
   RETENTION_ENABLED: 'false',

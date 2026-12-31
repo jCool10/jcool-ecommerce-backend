@@ -2,7 +2,7 @@ import { ApiProperty } from '@nestjs/swagger';
 import type { StockView } from '../../application/ports/stock-admin.port';
 
 export class StockLevelResponseDto {
-  @ApiProperty({ example: '137465797020397179' })
+  @ApiProperty({ example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' })
   variantId!: string;
 
   @ApiProperty({ example: 40 })

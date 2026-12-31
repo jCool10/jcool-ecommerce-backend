@@ -32,8 +32,8 @@ type Activities = RefundOrderActivityFunctions;
 type ActivityName = keyof Activities;
 type Script = Partial<Record<ActivityName, (input: never, attempt: number) => Promise<unknown>>>;
 
-const ADMIN_ID = '137465797020397182';
-const OTHER_ADMIN_ID = '137465797020397190';
+const ADMIN_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122404';
+const OTHER_ADMIN_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122410';
 const SETTINGS = {
   activityTimeoutMs: 2_000,
   retryBaseMs: 50,

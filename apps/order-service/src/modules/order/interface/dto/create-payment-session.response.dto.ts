@@ -3,7 +3,10 @@ import type { PaymentSessionView } from '../../application/use-cases';
 
 // The class name is the OpenAPI schema name, kept from when Payment served this route.
 export class CreatePaymentSessionResponseDto {
-  @ApiProperty({ example: '137465797020397179', description: 'Id of the PENDING Payment just created' })
+  @ApiProperty({
+    example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401',
+    description: 'Id of the PENDING Payment just created',
+  })
   paymentId!: string;
 
   @ApiProperty({ example: 'cs_test_9f8e...', description: 'Gateway session handle (Stripe: cs_...)' })

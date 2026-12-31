@@ -1,4 +1,4 @@
-import { isRoutableId } from '@jcool/id-codec';
+import { isEntityId } from '@jcool/kernel';
 
 // The envelope on the wire: change a field here and the producer, the consumer, and every job
 // already sitting in Redis are all affected.
@@ -28,13 +28,10 @@ export type PostCommitEffect = () => Promise<void>;
  * Postgres cast error deep inside a transaction.
  */
 export function isWellFormedEnvelope(job: DomainEventJob | undefined): boolean {
-  return isRoutableId(job?.outboxId) && Boolean(job?.eventType);
+  return isEntityId(job?.outboxId) && Boolean(job?.eventType);
 }
 
-/**
- * The BullMQ job id a message is queued under, in both the main queue and the dead-letter queue.
- * BullMQ refuses a custom id that reads back as an integer, and an outbox id is all digits.
- */
+/** The BullMQ job id a message is queued under, in both the main queue and the dead-letter queue. */
 export function jobIdFor(outboxId: string): string {
   return `msg-${outboxId}`;
 }

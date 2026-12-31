@@ -21,7 +21,7 @@ export class DrizzleRevokedSessionsRepository implements RevokedSessionsPort {
           after
             ? and(
                 gte(revokedAt, sql`${after.position}::timestamptz`),
-                sql`(${revokedAt}, ${id}) > (${after.position}::timestamptz, ${after.tokenId}::bigint)`,
+                sql`(${revokedAt}, ${id}) > (${after.position}::timestamptz, ${after.tokenId}::uuid)`,
               )
             : gte(revokedAt, since),
         ),

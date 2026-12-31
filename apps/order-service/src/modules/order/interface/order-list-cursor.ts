@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { isRoutableId } from '@jcool/id-codec';
+import { parseEntityId } from '@jcool/kernel';
 import type { OrderListCursor, OrderListQuery } from '../application/ports/order-repository.port';
 
 export const MAX_ORDER_LIST_CURSOR_LENGTH = 200;
@@ -65,10 +65,11 @@ function parseCursor(raw: string): OrderListCursor | null {
   }
   const { c, i } = payload as Partial<Record<keyof CursorPayload, unknown>>;
   // Both reach Postgres as casts, so anything it would refuse must stop here as a 400, not a 500.
-  if (typeof c !== 'string' || !isUtcMicros(c) || !isRoutableId(i)) {
+  const id = parseEntityId(i);
+  if (typeof c !== 'string' || !isUtcMicros(c) || id === null) {
     return null;
   }
-  return { createdAt: c, id: i };
+  return { createdAt: c, id };
 }
 
 function isUtcMicros(text: string): boolean {

@@ -19,7 +19,7 @@ Owns stock and the checkout's TCC holds, from its own Postgres (`inventory-postg
 | `POST /admin/inventory/:variantId/adjust` | Body `{ delta }`, non-zero and within 1,000,000,000 either way. `404` for a level never set, `409` when it would oversell, go below zero or pass 1,000,000,000. |
 | `GET /health/live`, `GET /health/ready`, `GET /metrics` | As in the api. |
 
-A command answers `200 { outcome }` with `APPLIED` or `IDEMPOTENT` (the header was already where it leads), and `409 CONFLICT` from a state it cannot move from. Every route is idempotent per order through `reservation_orders`, so retrying after a lost answer is safe. Anything the participant throws is `503` with `Retry-After: 1` and writes nothing, and the `code` says whose fault it was. `LOCK_BUDGET_EXHAUSTED` means rows another transaction held outlasted `INVENTORY_TRY_LOCK_TIMEOUT_MS`: that is contention on a hot SKU, logged at warn, and the caller's breaker does not count it. `ID_SERVICE_UNAVAILABLE` means a Try could not get its ids from the id-service; only a Try mints, so the breaker that Commit and Release share does not count it either. A bare `503` (a database fault, a pool wait, a statement that ran long without waiting on a lock) is a fault and counts. The lock budget starts after the ids are minted, so a slow id-service cannot spend it.
+A command answers `200 { outcome }` with `APPLIED` or `IDEMPOTENT` (the header was already where it leads), and `409 CONFLICT` from a state it cannot move from. Every route is idempotent per order through `reservation_orders`, so retrying after a lost answer is safe. Anything the participant throws is `503` with `Retry-After: 1` and writes nothing, and the `code` says whose fault it was. `LOCK_BUDGET_EXHAUSTED` means rows another transaction held outlasted `INVENTORY_TRY_LOCK_TIMEOUT_MS`: that is contention on a hot SKU, logged at warn, and the caller's breaker does not count it. A bare `503` (a database fault, a pool wait, a statement that ran long without waiting on a lock) is a fault and counts.
 
 `/internal/*` takes a bearer token per caller: `INTERNAL_CALLER_TOKEN_ORDER_SERVICE` opens `/internal/v1/reservations` and `/internal/v1/stock/gate`, `INTERNAL_CALLER_TOKEN_API` opens `/internal/v1/stock/availability` alone; a caller on another's route gets `403`. Each `_PREVIOUS` is also accepted while rotating. It is unthrottled: every call comes from a private address. `/admin/*` takes an `ADMIN` access token signed by the user-service, checked against its JWKS, the denylist and the session epoch in Redis; an epoch missing from Redis is read from the user-service with `USER_SERVICE_TOKEN`. An admin write that would break a `CHECK` answers `409`, not `500`: the constraint is the authority on what a level may become, and a violation is a fact about stock rather than a malformed request.
 
@@ -41,7 +41,7 @@ An audited `SOLD_OUT` is counted in `stock_gate_refusal_checks_total`. It is `wr
 
 ## Ids
 
-Every id is minted by the id-service through `ID_SERVICE_URL` with `x-caller: inventory-service`, before the transaction opens, so no lock waits on the network. There is no local generator in `src/`, and dependency-cruiser keeps it that way.
+Row ids are UUIDv7, minted in process behind `ID_GENERATOR` and stored as `uuid`. `variantId` and `orderId` come from other services: an id in capitals is read as its lower-case spelling before it reaches a lock, the fence or the gate, and any other shape is refused with `400`.
 
 ## Configuration
 
@@ -49,8 +49,6 @@ Besides the platform variables (`NODE_ENV`, `PORT`, `DATABASE_URL`, `DB_*`, `RED
 
 | Variable | Default | |
 | --- | --- | --- |
-| `ID_SERVICE_URL` | required | The gateway's internal listener, never a replica. |
-| `ID_SERVICE_TIMEOUT_MS` | `2000` | |
 | `AUTH_JWKS_URL`, `JWT_ISSUER`, `JWT_AUDIENCE` | required | The user-service's JWKS and the claims it stamps. |
 | `USER_SERVICE_URL` | required | For the epoch read only. |
 | `USER_SERVICE_TOKEN` | required | The user-service's `INTERNAL_CALLER_TOKEN_INVENTORY_SERVICE`. At least 32 characters. |
@@ -87,7 +85,7 @@ docker compose up -d inventory-postgres redis
 pnpm --filter @jcool/inventory-service build
 pnpm --filter @jcool/inventory-service db:migrate
 pnpm --filter @jcool/inventory-service start
-pnpm --filter @jcool/inventory-service db:seed     # needs the catalog at CATALOG_PUBLIC_URL and the id-service at ID_SERVICE_URL
+pnpm --filter @jcool/inventory-service db:seed     # needs the catalog at CATALOG_PUBLIC_URL
 pnpm --filter @jcool/inventory-service test        # unit
 pnpm --filter @jcool/inventory-service test:e2e    # Postgres and Redis via Testcontainers
 ```

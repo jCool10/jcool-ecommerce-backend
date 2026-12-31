@@ -44,8 +44,6 @@
     "@aws-sdk/s3-request-presigner": "^3.1161.0",
     "@elastic/elasticsearch": "^9.5.1",
     "@jcool/auth-verifier": "workspace:*",
-    "@jcool/id-codec": "workspace:*",
-    "@jcool/id-generator": "workspace:*",
     "@jcool/internal-contracts": "workspace:*",
     "@jcool/kernel": "workspace:*",
     "@jcool/messaging": "workspace:*",

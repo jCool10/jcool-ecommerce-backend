@@ -1,6 +1,6 @@
-import { ClsServiceManager } from 'nestjs-cls';
 import { Pool } from 'pg';
-import { IdServiceHttpAdapter } from '@jcool/platform/identity';
+import { isEntityId } from '@jcool/kernel';
+import { UuidV7Generator } from '@jcool/platform/identity';
 
 /** Load tests never pay, so their holds outlive a run; a test that needs scarcity seeds its own level. */
 export const SEEDED_ON_HAND = 1_000_000_000;
@@ -31,9 +31,7 @@ function isProductPage(body: unknown): body is ProductPage {
   return (
     Array.isArray(page?.items) &&
     typeof page.totalPages === 'number' &&
-    page.items.every(
-      (product) => Array.isArray(product?.variants) && product.variants.every((v) => typeof v?.id === 'string'),
-    )
+    page.items.every((product) => Array.isArray(product?.variants) && product.variants.every((v) => isEntityId(v?.id)))
   );
 }
 
@@ -65,15 +63,11 @@ export async function listCatalogVariantIds(catalogUrl: string): Promise<string[
 
 /**
  * Inserts a level for each variant that has none and touches nothing else: an operator's count and the
- * holds against it always win. Ids are minted before the statement, so no lock waits on the id service.
+ * holds against it always win.
  */
-export async function topUpStock(
-  pool: Pool,
-  variantIds: string[],
-  mint: (count: number) => Promise<string[]>,
-): Promise<StockTopUpSummary> {
+export async function topUpStock(pool: Pool, variantIds: string[]): Promise<StockTopUpSummary> {
   const { rows } = await pool.query<{ variantId: string }>(
-    'SELECT variant_id::text AS "variantId" FROM stock_levels WHERE variant_id = ANY($1::bigint[])',
+    'SELECT variant_id::text AS "variantId" FROM stock_levels WHERE variant_id = ANY($1::uuid[])',
     [variantIds],
   );
   const present = new Set(rows.map((row) => row.variantId));
@@ -82,11 +76,11 @@ export async function topUpStock(
     return { listed: variantIds.length, inserted: 0, present: variantIds.length };
   }
 
-  const ids = await mint(missing.length);
+  const ids = await new UuidV7Generator().mint(missing.length);
   // DO NOTHING covers a level an operator set between the read above and this statement.
   const { rowCount } = await pool.query(
     `INSERT INTO stock_levels (id, variant_id, quantity_on_hand)
-     SELECT id, variant_id, $3 FROM unnest($1::bigint[], $2::bigint[]) AS seeded(id, variant_id)
+     SELECT id, variant_id, $3 FROM unnest($1::uuid[], $2::uuid[]) AS seeded(id, variant_id)
      ON CONFLICT (variant_id) DO NOTHING`,
     [ids, missing, SEEDED_ON_HAND],
   );
@@ -101,15 +95,15 @@ export interface SeedStockOptions {
   log?: Pick<Console, 'log' | 'warn' | 'error'>;
 }
 
-/** The exit code. Faults other than the catalog's (database, id service) are thrown. */
+/** The exit code. A database fault is thrown. */
 export async function runSeedStock({
   bestEffort,
   env = process.env,
   log = console,
 }: SeedStockOptions): Promise<number> {
-  const { DATABASE_URL: databaseUrl, CATALOG_PUBLIC_URL: catalogUrl, ID_SERVICE_URL: idServiceUrl } = env;
-  if (!databaseUrl || !catalogUrl || !idServiceUrl) {
-    log.error('stock seed: DATABASE_URL, CATALOG_PUBLIC_URL and ID_SERVICE_URL are required');
+  const { DATABASE_URL: databaseUrl, CATALOG_PUBLIC_URL: catalogUrl } = env;
+  if (!databaseUrl || !catalogUrl) {
+    log.error('stock seed: DATABASE_URL and CATALOG_PUBLIC_URL are required');
     return 1;
   }
 
@@ -134,20 +128,10 @@ export async function runSeedStock({
   // Without an 'error' listener a dead idle client crashes the process.
   pool.on('error', (error: Error) => log.error('stock seed: pool client error:', error.message));
   try {
-    const { listed, inserted, present } = await topUpStock(pool, variantIds, idMinter(idServiceUrl));
+    const { listed, inserted, present } = await topUpStock(pool, variantIds);
     log.log(`stock seed listed=${listed} inserted=${inserted} present=${present}`);
     return 0;
   } finally {
     await pool.end();
   }
-}
-
-// One attempt, no breaker: a script that fails is simply run again.
-function idMinter(url: string): (count: number) => Promise<string[]> {
-  const adapter = new IdServiceHttpAdapter(
-    { url, timeoutMs: REQUEST_TIMEOUT_MS, caller: 'inventory-service' },
-    { run: (task) => task() },
-    ClsServiceManager.getClsService(),
-  );
-  return (count) => adapter.mint(count);
 }

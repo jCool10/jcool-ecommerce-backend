@@ -52,7 +52,6 @@ describe('gateway: public site', () => {
   let inventory: StartedTestContainer;
   let payment: StartedTestContainer;
   let order: StartedTestContainer;
-  let idService: StartedTestContainer;
   let edge: StartedTestContainer;
   let gateway: StartedTestContainer;
   let baseEnv: Record<string, string>;
@@ -60,13 +59,12 @@ describe('gateway: public site', () => {
   beforeAll(async () => {
     await buildGatewayImage();
     network = await new Network().start();
-    [api, auth, inventory, payment, order, idService, edge] = await Promise.all([
+    [api, auth, inventory, payment, order, edge] = await Promise.all([
       startFixture(network, 'fake-upstream.cjs', 'api', { NAME: 'api' }),
       startFixture(network, 'fake-upstream.cjs', 'auth', { NAME: 'auth' }),
       startFixture(network, 'fake-upstream.cjs', 'inventory', { NAME: 'inventory' }),
       startFixture(network, 'fake-upstream.cjs', 'payment', { NAME: 'payment' }),
       startFixture(network, 'fake-upstream.cjs', 'order', { NAME: 'order' }),
-      startFixture(network, 'fake-id-service.cjs', 'id-service'),
       startFixture(network, 'fake-edge.cjs', 'edge', { UPSTREAM: 'gateway:8080' }),
     ]);
     baseEnv = {
@@ -77,8 +75,6 @@ describe('gateway: public site', () => {
       PAYMENT_UPSTREAM: 'payment:3000',
       ORDER_UPSTREAM_HOST: 'order',
       ORDER_UPSTREAM_PORT: '3000',
-      ID_SERVICE_HOST: 'id-service',
-      ID_SERVICE_PORT: '3000',
       TRUSTED_PROXY_CIDRS: `${edge.getIpAddress(network.getName())}/32`,
     };
     gateway = await gatewayContainer(network, baseEnv)
@@ -89,7 +85,7 @@ describe('gateway: public site', () => {
 
   afterAll(async () => {
     await Promise.allSettled(
-      [gateway, api, auth, inventory, payment, order, idService, edge].map((container) => container?.stop()),
+      [gateway, api, auth, inventory, payment, order, edge].map((container) => container?.stop()),
     );
     await network?.stop();
   });
@@ -161,15 +157,6 @@ describe('gateway: public site', () => {
 
     for (const path of INTERNAL_PATHS) expect(await rawStatus(path), path).toBe(404);
     expect(await hits(api)).toBe(before);
-  });
-
-  it('never reaches the id-service load balancer from the public listener', async () => {
-    const echo = await echoOf(
-      direct('/v1/ids', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"count":1}' }),
-    );
-
-    expect(echo.upstream).toBe('api');
-    expect(await hits(idService)).toBe(0);
   });
 
   it('answers /health/live itself and hands /health/ready to the api', async () => {

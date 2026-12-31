@@ -10,7 +10,6 @@ const BASE = {
   JWT_ISSUER: 'https://users.test.invalid',
   JWT_AUDIENCE: 'jcool',
   CSRF_SECRET: 'c'.repeat(32),
-  ID_SERVICE_URL: 'http://gateway:4000',
   INTERNAL_API_TOKEN: 't'.repeat(32),
 };
 
@@ -26,7 +25,7 @@ function refusal(env: Record<string, unknown>): string | null {
 
 describe('validate', () => {
   it('accepts the minimal set and names each required variable that is missing', () => {
-    const required = ['CSRF_SECRET', 'INTERNAL_API_TOKEN', 'ID_SERVICE_URL', 'JWT_ISSUER', 'JWT_AUDIENCE'];
+    const required = ['CSRF_SECRET', 'INTERNAL_API_TOKEN', 'JWT_ISSUER', 'JWT_AUDIENCE'];
 
     expect(refusal(BASE)).toBeNull();
     expect(required.filter((name) => refusal({ ...BASE, [name]: undefined })?.includes(name))).toEqual(required);
@@ -34,17 +33,17 @@ describe('validate', () => {
 
   // configuration.ts compares against the literal 'true', so '0' or '1' would be silently misread.
   it("accepts only 'true' or 'false' for the boolean switches", () => {
-    const flags = ['AUTH_REQUIRE_VERIFIED_EMAIL', 'IDENTITY_PIN_BOOTSTRAP', 'SESSION_EPOCH_RECONCILE_ENABLED'];
+    const flags = ['AUTH_REQUIRE_VERIFIED_EMAIL', 'SESSION_EPOCH_RECONCILE_ENABLED'];
 
     expect(flags.filter((name) => refusal({ ...BASE, [name]: '0' })?.includes(name))).toEqual(flags);
-    expect(flags.map((name) => refusal({ ...BASE, [name]: 'false' }))).toEqual([null, null, null]);
+    expect(flags.map((name) => refusal({ ...BASE, [name]: 'false' }))).toEqual([null, null]);
   });
 
   // `parseIntOr` (configuration.ts) reads with `parseInt`, which stops at the first non-digit: '6e4'
   // would load as 2ms, not 2000ms — the value must never validate as an int and then load as this.
-  it('refuses a scientific-notation timeout', () => {
-    expect(refusal({ ...BASE, ID_SERVICE_TIMEOUT_MS: '6e4' })).toContain('ID_SERVICE_TIMEOUT_MS');
-    expect(refusal({ ...BASE, ID_SERVICE_TIMEOUT_MS: '2000' })).toBeNull();
+  it('refuses a scientific-notation integer', () => {
+    expect(refusal({ ...BASE, ARGON2_MEMORY_COST: '6e4' })).toContain('ARGON2_MEMORY_COST');
+    expect(refusal({ ...BASE, ARGON2_MEMORY_COST: '60000' })).toBeNull();
   });
 
   // durationToMs throws on a bare number rather than guess its unit; boot must fail first, by name.
@@ -65,21 +64,6 @@ describe('validate', () => {
   it('refuses a zero token lifetime but lets the reuse grace window be switched off', () => {
     expect(refusal({ ...BASE, JWT_ACCESS_TTL: '0s' })).toContain('JWT_ACCESS_TTL');
     expect(refusal({ ...BASE, REFRESH_REUSE_GRACE: '0s' })).toBeNull();
-  });
-
-  it('requires an http(s) ID_SERVICE_URL but no public TLD', () => {
-    const urls = [
-      'gateway:4000',
-      'ftp://gateway:4000',
-      'http://127.0.0.1:4000',
-      'http://gateway.railway.internal:4000',
-    ];
-
-    const answers = urls.map(
-      (url) => refusal({ ...BASE, ID_SERVICE_URL: url })?.includes('ID_SERVICE_URL') ?? 'accepted',
-    );
-
-    expect(answers).toEqual([true, true, 'accepted', 'accepted']);
   });
 
   // A caller's token is set before that caller first deploys, so its absence must still boot.

@@ -22,7 +22,6 @@ export default defineConfig({
       // ports are known.
       AUTH_JWKS_URL: 'http://127.0.0.1:1/.well-known/jwks.json',
       USER_SERVICE_INTERNAL_URL: 'http://127.0.0.1:1',
-      ID_SERVICE_URL: 'http://127.0.0.1:1',
       INVENTORY_SERVICE_URL: 'http://127.0.0.1:1',
       INVENTORY_SERVICE_TOKEN: 'e2e-inventory-service-token-not-a-secret-0',
       INTERNAL_API_TOKEN: 'e2e-internal-api-token-not-a-real-secret-0',

@@ -38,16 +38,12 @@ export interface RefreshTokenOwner {
   userId: string;
   /** The session the token belongs to; stays the same across every rotation. */
   familyId: string;
-  /** False for a revoked, replaced or expired token: rotating it cannot mint a successor. */
-  rotatable: boolean;
 }
 
 export interface RotateRefreshTokenInput {
   presentedTokenHash: string;
   /** The owner {@link RefreshTokenRepositoryPort.findOwner} saw; a locked row owned by anyone else is `invalid`. */
   expectedUserId: string;
-  /** Minted before the transaction so the row lock is never held across a network call; null when not rotatable. */
-  successorId: string | null;
   newTokenHash: string;
   newExpiresAt: Date;
   /** A token rotated away this recently answers `replayed`, not `reuse`. */

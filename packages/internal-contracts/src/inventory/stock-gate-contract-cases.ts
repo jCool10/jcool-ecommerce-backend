@@ -127,7 +127,14 @@ export const STOCK_GATE_CONTRACT_CASES: StockGateContractCase[] = [
   },
   { name: 'an order with no line is refused', refused: (body) => ({ ...body, lines: [] }) },
   { name: 'a line named twice is refused', refused: (body) => ({ ...body, lines: [...body.lines, ...body.lines] }) },
-  { name: 'an id that is not routable is refused', refused: (body) => ({ ...body, orderId: 'order-1' }) },
+  {
+    name: 'a line named twice in two spellings of its id is refused',
+    refused: ({ lines: [line], ...body }) => ({
+      ...body,
+      lines: [line, { ...line, variantId: line.variantId.toUpperCase() }],
+    }),
+  },
+  { name: 'an id that is none is refused', refused: (body) => ({ ...body, orderId: 'order-1' }) },
   { name: 'a hold over the cap is refused', refused: (body) => ({ ...body, holdMs: MAX_GATE_HOLD_MS + 1 }) },
   { name: 'an audit that is not a boolean is refused', refused: (body) => ({ ...body, audit: 'yes' }) },
 ];

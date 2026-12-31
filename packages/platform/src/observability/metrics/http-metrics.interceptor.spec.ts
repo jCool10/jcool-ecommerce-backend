@@ -13,7 +13,6 @@ import {
 import { Reflector } from '@nestjs/core';
 import { ExecutionContextHost } from '@nestjs/core/helpers/execution-context-host';
 import { Test } from '@nestjs/testing';
-import { ClockStalledError } from '@jcool/id-generator/errors';
 import { DomainError } from '@jcool/kernel';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
@@ -87,7 +86,6 @@ describe('HttpMetricsInterceptor', () => {
     const errors: Record<string, () => Error> = {
       'not-found': () => new NotFoundException(),
       'business-rule': () => new DomainError('total too low'),
-      'stalled-clock': () => new ClockStalledError('deadline'),
       'breaker-open': () => new ServiceUnavailableException(),
       'too-large': () => Object.assign(new Error('too large'), { expose: true, status: 413 }),
       bug: () => new Error('pool exhausted'),
@@ -129,7 +127,6 @@ describe('HttpMetricsInterceptor', () => {
     it.each([
       ['not-found', 404],
       ['business-rule', 422],
-      ['stalled-clock', 503],
       ['breaker-open', 503],
       ['too-large', 413],
       ['bug', 500],

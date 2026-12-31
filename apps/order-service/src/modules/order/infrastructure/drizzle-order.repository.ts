@@ -70,11 +70,11 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
   ) {}
 
   async createReserving({ order, idempotencyKey, ids }: CreateReservingInput): Promise<ReservingCreateResult> {
-    // Before the transaction, so no lock waits on the id service. A replayed key wastes them.
     const [orderId, ...itemIds] = ids ?? (await this.idGenerator.mint(1 + order.items.length));
     return this.db.transaction(async (tx) => {
-      // One checkout per user at a time, so the in-flight count below is race-safe.
-      await tx.execute(sql`select pg_advisory_xact_lock(${order.userId}::bigint)`);
+      // One checkout per user at a time, so the in-flight count below is race-safe. Hashed whole: users who
+      // registered close together share the leading bits of their ids.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${order.userId}::uuid::text, 0))`);
 
       if (idempotencyKey) {
         // Exit-defense for a key whose idempotency row was reclaimed after its order committed. The
@@ -137,8 +137,6 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
 
   async applyTryResult(input: ApplyTryResultInput): Promise<TryWriteResult> {
     const target = input.outcome === 'HELD' ? OrderStatus.PENDING : OrderStatus.REJECTED;
-    // Only a placed order emits an event. Minted up front so the row lock never waits on the id service.
-    const outboxId = target === OrderStatus.PENDING ? (await this.idGenerator.mint(1))[0] : undefined;
 
     return this.db.transaction(async (tx) => {
       const locked = await this.lockOrder(input.orderId, tx);
@@ -165,7 +163,7 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
 
       const placed = order.confirmPlaced();
       await tx.update(orders).set({ status: placed.status }).where(eq(orders.id, input.orderId));
-      await this.outboxWriter.append(tx, toPlacedOutboxRecord(placed.toPlacedEvent()), { id: outboxId });
+      await this.outboxWriter.append(tx, toPlacedOutboxRecord(placed.toPlacedEvent()));
       if (idempotencyKey !== null) {
         await this.idempotencyStore.markCompleted(
           {
@@ -183,9 +181,6 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
   }
 
   async applyOrderChange({ orderId, from, to, reason, paymentRef }: ApplyOrderChangeInput): Promise<SagaWriteResult> {
-    const emitsEvent = to !== OrderStatus.CONFIRMING;
-    const outboxId = emitsEvent ? (await this.idGenerator.mint(1))[0] : undefined;
-
     return this.db.transaction(async (tx) => {
       const locked = await this.lockOrder(orderId, tx);
       if (!locked) return 'stale';
@@ -195,16 +190,14 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
 
       const changed = moveForSaga(order, to, { now: new Date(), reason, paymentRef });
       await this.writeStatusChange(changed, tx);
-      if (emitsEvent) {
-        await this.outboxWriter.append(tx, toFinalizedOutboxRecord(changed.toFinalizedEvent()), { id: outboxId });
+      if (to !== OrderStatus.CONFIRMING) {
+        await this.outboxWriter.append(tx, toFinalizedOutboxRecord(changed.toFinalizedEvent()));
       }
       return 'applied';
     });
   }
 
   async applyRefundChange(input: ApplyRefundChangeInput): Promise<SagaWriteResult> {
-    const outboxId = input.to === OrderStatus.REFUNDED ? (await this.idGenerator.mint(1))[0] : undefined;
-
     return this.db.transaction(async (tx) => {
       const locked = await this.lockOrder(input.orderId, tx);
       if (!locked) return 'stale';
@@ -225,9 +218,7 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
         })
         .where(eq(orders.id, input.orderId));
       if (input.to === OrderStatus.REFUNDED) {
-        await this.outboxWriter.append(tx, toRefundedOutboxRecord(changed.toRefundedEvent(input.requestedBy)), {
-          id: outboxId,
-        });
+        await this.outboxWriter.append(tx, toRefundedOutboxRecord(changed.toRefundedEvent(input.requestedBy)));
       }
       return 'applied';
     });
@@ -334,7 +325,7 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
   }
 
   private readKeysetPage(where: SQL | undefined, { after, pageSize }: OrderKeysetQuery): Promise<OrderKeysetPage> {
-    const pastCursor = sql`(${orders.createdAt}, ${orders.id}) < (${after.createdAt}::timestamptz, ${after.id}::bigint)`;
+    const pastCursor = sql`(${orders.createdAt}, ${orders.id}) < (${after.createdAt}::timestamptz, ${after.id}::uuid)`;
     return this.db.transaction(async (tx) => {
       const rows = await this.selectListRows(tx, and(where, pastCursor), pageSize);
       return this.toListPage(rows, pageSize, tx);

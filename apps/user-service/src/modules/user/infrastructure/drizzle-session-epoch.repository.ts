@@ -28,7 +28,7 @@ export class DrizzleSessionEpochRepository implements SessionEpochReader, Sessio
         after
           ? and(
               gte(users.updatedAt, sql`${after.updatedAt}::timestamptz`),
-              sql`(${users.updatedAt}, ${users.id}) > (${after.updatedAt}::timestamptz, ${after.userId}::bigint)`,
+              sql`(${users.updatedAt}, ${users.id}) > (${after.updatedAt}::timestamptz, ${after.userId}::uuid)`,
             )
           : gte(users.updatedAt, since),
       )

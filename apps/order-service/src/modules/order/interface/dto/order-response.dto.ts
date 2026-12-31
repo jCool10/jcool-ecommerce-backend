@@ -3,7 +3,7 @@ import { ORDER_STATUSES, OrderStatus } from '../../domain/order-status';
 import type { OrderView } from '../../application/order-view.mapper';
 
 export class OrderItemResponseDto {
-  @ApiProperty({ example: '137465797020397179', description: 'Product-variant id (SKU)' })
+  @ApiProperty({ example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401', description: 'Product-variant id (SKU)' })
   skuId!: string;
 
   @ApiProperty({ example: 'Wireless Headphones / Black', description: 'Name snapshotted at creation' })
@@ -20,7 +20,7 @@ export class OrderItemResponseDto {
 }
 
 export class OrderResponseDto {
-  @ApiProperty({ example: '137465797020397179' })
+  @ApiProperty({ example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' })
   id!: string;
 
   // Buyers never see RESERVING or REJECTED; admins see every status.

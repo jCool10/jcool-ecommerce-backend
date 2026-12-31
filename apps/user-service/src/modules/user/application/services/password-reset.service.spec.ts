@@ -85,10 +85,10 @@ describe('PasswordResetService', () => {
     });
 
     it('mails nothing when the token could not be stored', async () => {
-      tokens.issueError = new Error('id service unavailable');
+      tokens.issueError = new Error('database unavailable');
 
       await expect(service.issueAndSend({ id: 'u1', email: 'user@test.local' })).rejects.toThrow(
-        'id service unavailable',
+        'database unavailable',
       );
       expect(mailer.resets).toHaveLength(0);
     });

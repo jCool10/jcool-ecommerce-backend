@@ -19,7 +19,7 @@ apps/api/
 │       ├── messaging/       # the api's route table, queue handlers and DLQ replay CLI over @jcool/messaging
 │       ├── infrastructure/  # Drizzle schema + migrations, the api's DrizzleDB alias, object storage
 │       ├── cache/           # stale-while-revalidate cache in memory and Redis + single-flight rebuild lock
-│       ├── identity/        # ID_GENERATOR port + module: every row id comes from the id-service
+│       ├── identity/        # ID_GENERATOR port + module: every row id is a UUIDv7 minted here
 │       ├── idempotency/     # request fingerprint + CLS carrier
 │       ├── interface/       # debug controller
 │       └── testing/         # unit-test doubles (id generator, Redis)
@@ -29,16 +29,13 @@ apps/api/
 │   ├── mocks/               # deterministic uuid double for the unit tier
 │   └── vitest-e2e.config.mts
 └── scripts/                 # perf-seed (catalog + cart for the load tests), trace harness
-apps/id-service/             # POST /v1/ids; node lease (etcd), N replicas; unit / e2e / system tests
 apps/user-service/           # /auth, JWKS, internal user/epoch routes (own Postgres); users scripts; unit / e2e tests
 apps/inventory-service/      # stock levels, TCC holds and the per-order fence (own Postgres); /internal/v1/reservations, /internal/v1/stock, /admin/inventory; stock seed
 apps/payment-service/        # payments, the per-order fence, Stripe and the webhook (own Postgres); /internal/v1/payments, /webhooks/payment; publishes payment.authorized
 apps/order-service/          # orders, checkout idempotency, the CheckoutSaga workflow and worker (own Postgres); /orders, /admin/orders; consumes order-events; unit / e2e / system tests
-apps/gateway/                # Caddyfile: public site routing /auth, /admin/inventory, /webhooks/payment and the order paths, private LB over the id-service replicas
+apps/gateway/                # Caddyfile: public site routing /auth, /admin/inventory, /webhooks/payment and the order paths, everything else to the api
 packages/
 ├── kernel/                  # @jcool/kernel — framework-free DDD building blocks (Money, ValueObject, DomainError, Result)
-├── id-codec/                # @jcool/id-codec — 63-bit snowflake layout
-├── id-generator/            # @jcool/id-generator — monotonic snowflake generator, node lease, node ids
 ├── auth-verifier/           # @jcool/auth-verifier — the access-token check every service runs: ES256, then denylist and session epoch;
 │                            #   /session-state: the Redis readers and the user-service client behind them
 ├── internal-contracts/      # @jcool/internal-contracts — paths, bodies and outcomes of the internal APIs, the order-events queue contract and the payment.authorized event; /testing: the shared contract cases
@@ -48,7 +45,7 @@ packages/
 │                            #   error tracking, health, throttler, rbac, mail, resilience, retention, identity, interface, internal-api;
 │                            #   one subpath export each
 └── testing/                 # @jcool/testing — test doubles, source-only, dev dependency only
-infra/                       # Prometheus rules + promtool tests, Grafana dashboard, OTel Collector; Railway images for Prometheus, Loki, Grafana, Elasticsearch, etcd, Temporal
+infra/                       # Prometheus rules + promtool tests, Grafana dashboard, OTel Collector; Railway images for Prometheus, Loki, Grafana, Elasticsearch, Temporal
 scripts/                     # repo tooling: CI's Railway flip-variable check, rollout wait, e2e suite discovery, coverage merge and diff
 docs/                        # standards, architecture decisions, deployment
 .railway/railway.ts          # Railway deploy config (infrastructure as code)
@@ -61,14 +58,13 @@ turbo.json  pnpm-workspace.yaml  Dockerfile  docker-compose.yml  .github/workflo
 | --- | --- |
 | `api` bootstrap | [`apps/api/src/main.ts`](../apps/api/src/main.ts) |
 | `api` telemetry preload | [`apps/api/src/instrumentation.ts`](../apps/api/src/instrumentation.ts) |
-| `id-service` | [`apps/id-service/src/main.ts`](../apps/id-service/src/main.ts) |
 | `user-service` | [`apps/user-service/src/main.ts`](../apps/user-service/src/main.ts) |
 | `inventory-service` | [`apps/inventory-service/src/main.ts`](../apps/inventory-service/src/main.ts) |
 | `payment-service` | [`apps/payment-service/src/main.ts`](../apps/payment-service/src/main.ts) |
 | `order-service` | [`apps/order-service/src/main.ts`](../apps/order-service/src/main.ts) |
 | `gateway` | [`apps/gateway/Caddyfile`](../apps/gateway/Caddyfile) (not a Node process) |
 
-CLIs (the api's migrate, DLQ replay, search reindex and storage verify, and the order-service's DLQ replay, also have a `:prod` twin that runs the compiled `dist/` file; the id-service floor lift only ever runs compiled — see [`local-development.md#scripts`](./local-development.md#scripts) for the `pnpm` names):
+CLIs (the api's migrate, DLQ replay, search reindex and storage verify, and the order-service's DLQ replay, also have a `:prod` twin that runs the compiled `dist/` file — see [`local-development.md#scripts`](./local-development.md#scripts) for the `pnpm` names):
 
 | CLI | File |
 | --- | --- |
@@ -79,7 +75,6 @@ CLIs (the api's migrate, DLQ replay, search reindex and storage verify, and the 
 | search reindex | [`apps/api/src/modules/product/infrastructure/catalog/search/reindex.ts`](../apps/api/src/modules/product/infrastructure/catalog/search/reindex.ts) |
 | storage verify | [`apps/api/src/shared/infrastructure/storage/verify-storage-orphans.cli.ts`](../apps/api/src/shared/infrastructure/storage/verify-storage-orphans.cli.ts) |
 | checkout saga workflow bundle (the second half of the order-service's `pnpm build`) | [`apps/order-service/src/modules/order/infrastructure/temporal/bundle-checkout-saga-workflows.cli.ts`](../apps/order-service/src/modules/order/infrastructure/temporal/bundle-checkout-saga-workflows.cli.ts) |
-| id-service floor lift (pre-deploy form: `--if-uninitialized`) | [`apps/id-service/src/lease/lift-floors-cli.ts`](../apps/id-service/src/lease/lift-floors-cli.ts) |
 | user-service migrate | [`apps/user-service/src/database/migrate-cli.ts`](../apps/user-service/src/database/migrate-cli.ts) |
 | inventory-service migrate | [`apps/inventory-service/src/database/migrate-cli.ts`](../apps/inventory-service/src/database/migrate-cli.ts) |
 | inventory-service stock seed | [`apps/inventory-service/src/database/seed-stock.ts`](../apps/inventory-service/src/database/seed-stock.ts) |
@@ -110,7 +105,7 @@ The outbox, relay, BullMQ queue, inbox and dead-letter replay are the package [`
 
 ## Schema and migrations
 
-Each Postgres-backed service owns its own schema and migration set against its own Postgres. The id-service has none; its etcd keyspace is defined in [`apps/id-service/src/lease/etcd-lease-keyspace.ts`](../apps/id-service/src/lease/etcd-lease-keyspace.ts):
+Each service owns its own schema and migration set against its own Postgres:
 
 | Service | Schema barrel | Migrations |
 | --- | --- | --- |
@@ -127,7 +122,6 @@ The outbox and inbox tables come from `@jcool/messaging/schema`, which the payme
 | Service | Validation + factory |
 | --- | --- |
 | api | [`apps/api/src/shared/config/env.validation.ts`](../apps/api/src/shared/config/env.validation.ts), [`configuration.ts`](../apps/api/src/shared/config/configuration.ts) |
-| id-service | [`apps/id-service/src/config/env.validation.ts`](../apps/id-service/src/config/env.validation.ts), [`configuration.ts`](../apps/id-service/src/config/configuration.ts) |
 | user-service | [`apps/user-service/src/config/env.validation.ts`](../apps/user-service/src/config/env.validation.ts), [`configuration.ts`](../apps/user-service/src/config/configuration.ts) |
 | inventory-service | [`apps/inventory-service/src/config/env.validation.ts`](../apps/inventory-service/src/config/env.validation.ts), [`configuration.ts`](../apps/inventory-service/src/config/configuration.ts) |
 | payment-service | [`apps/payment-service/src/config/env.validation.ts`](../apps/payment-service/src/config/env.validation.ts), [`configuration.ts`](../apps/payment-service/src/config/configuration.ts) |
@@ -142,7 +136,7 @@ Every service composes its env schema from shared fragments in [`packages/platfo
 | Unit | co-located `*.spec.ts` next to the code it tests, in every app and package |
 | Integration (e2e) | `apps/*/test/integration/*.e2e-spec.ts`; setup/harness in `apps/*/test/setup` (e.g. [`apps/api/test/setup/global-setup.ts`](../apps/api/test/setup/global-setup.ts), [`apps/api/test/setup/test-app.factory.ts`](../apps/api/test/setup/test-app.factory.ts); the api's suites run against a stub of the inventory-service, [`inventory-service-stub.ts`](../apps/api/test/setup/inventory-service-stub.ts); the order-service's suites run against stubs of the services it calls, [`inventory-service-stub.ts`](../apps/order-service/test/setup/inventory-service-stub.ts), [`payment-service-stub.ts`](../apps/order-service/test/setup/payment-service-stub.ts), [`api-internal-stub.ts`](../apps/order-service/test/setup/api-internal-stub.ts) and [`user-service-stub.ts`](../apps/order-service/test/setup/user-service-stub.ts), and a real Temporal server from [`temporal-server.ts`](../apps/order-service/test/setup/temporal-server.ts)) |
 | Contract cases | [`packages/internal-contracts/src/testing.ts`](../packages/internal-contracts/src/testing.ts): the case tables and HTTP drivers of the internal APIs, run against the real services and the stubs alike |
-| System | `*.system-spec.ts` under `apps/gateway/test/`, `apps/id-service/test/system/` and `apps/order-service/test/system/` — real images on a Docker network, run by `pnpm turbo run test:system --concurrency=1`; the order-service's alone, with a fake Stripe and fault injection, by `pnpm --filter @jcool/order-service run test:system` ([RUNBOOK → Run the system test](../RUNBOOK.md#run-the-system-test)). Local only |
+| System | `*.system-spec.ts` under `apps/gateway/test/` and `apps/order-service/test/system/` — real images on a Docker network, run by `pnpm turbo run test:system --concurrency=1`; the order-service's alone, with a fake Stripe and fault injection, by `pnpm --filter @jcool/order-service run test:system` ([RUNBOOK → Run the system test](../RUNBOOK.md#run-the-system-test)). Local only |
 
 Discover the current suite rather than trusting a count: `find apps -name '*.e2e-spec.ts'` for integration specs, `find apps -name '*.system-spec.ts'` for system specs. Tier boundaries and coverage-floor rationale are in [`code-standards.md#tests`](./code-standards.md#tests); running the tiers in [`local-development.md#tests`](./local-development.md#tests).
 
@@ -155,7 +149,7 @@ Discover the current suite rather than trusting a count: `find apps -name '*.e2e
 | Loki | [`infra/loki/config.yaml`](../infra/loki/config.yaml) |
 | OTel Collector | [`infra/otel-collector/config.yaml`](../infra/otel-collector/config.yaml) |
 | Temporal server image, bootstrap and server config (deployed by hand, outside CD) | [`infra/temporal`](../infra/temporal) |
-| Railway images that bake the config above (Prometheus, Grafana, Loki; Prometheus is deployed by hand, outside CD) and run Elasticsearch and the id-service's etcd | `infra/*/Dockerfile`, e.g. [`infra/etcd/Dockerfile`](../infra/etcd/Dockerfile), [`infra/elasticsearch/Dockerfile`](../infra/elasticsearch/Dockerfile) |
+| Railway images that bake the config above (Prometheus, Grafana, Loki; Prometheus is deployed by hand, outside CD) and run Elasticsearch | `infra/*/Dockerfile`, e.g. [`infra/elasticsearch/Dockerfile`](../infra/elasticsearch/Dockerfile) |
 
 ## Scripts
 
@@ -163,7 +157,7 @@ Discover the current suite rather than trusting a count: `find apps -name '*.e2e
 | --- | --- |
 | [`scripts/`](../scripts) | Repo tooling: the CI check on hand-flipped Railway variables, CD's rollout wait, the discovery of e2e suites, merged coverage and its diff, and a check of the internal routes' tokens |
 | [`apps/api/scripts/`](../apps/api/scripts) | The perf seed behind the load tests (`db:seed:perf`) and a trace-propagation harness |
-| [`apps/user-service/scripts/`](../apps/user-service/scripts) | Perf-user and bulk user seeds, the epoch prewarm, DB metrics capture; they mint on the node reserved for scripts, under one lock |
+| [`apps/user-service/scripts/`](../apps/user-service/scripts) | Perf-user and bulk user seeds, the epoch prewarm, DB metrics capture |
 
 ## Docs diagrams
 
@@ -175,22 +169,19 @@ CI/CD workflows: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), [`.g
 
 ## Gateway
 
-[`apps/gateway/Caddyfile`](../apps/gateway/Caddyfile) is the routing config (public site, which sends `/auth` to the user-service, `/admin/inventory*` to the inventory-service, `/webhooks/payment` to the payment-service and `/orders*` and `/admin/orders*` to the order-service, holds the checkout freeze, and fronts the private id-service load balancer); [`apps/gateway/entrypoint.sh`](../apps/gateway/entrypoint.sh) is its container entrypoint.
+[`apps/gateway/Caddyfile`](../apps/gateway/Caddyfile) is the routing config (public site, which sends `/auth` to the user-service, `/admin/inventory*` to the inventory-service, `/webhooks/payment` to the payment-service and `/orders*` and `/admin/orders*` to the order-service, and holds the checkout freeze); [`apps/gateway/entrypoint.sh`](../apps/gateway/entrypoint.sh) is its container entrypoint.
 
 ## Packages
 
 | Package | Role | Owner |
 | --- | --- | --- |
 | `@jcool/kernel` | Framework-free DDD building blocks | [`packages/kernel/package.json`](../packages/kernel/package.json) |
-| `@jcool/id-codec` | Snowflake id layout | [`packages/id-codec/package.json`](../packages/id-codec/package.json) |
-| `@jcool/id-generator` | Monotonic id generator, node lease | [`packages/id-generator/package.json`](../packages/id-generator/package.json) |
 | `@jcool/auth-verifier` | Access-token verification (every service); `/session-state`: the Redis readers and the user-service client behind an epoch miss | [`packages/auth-verifier/package.json`](../packages/auth-verifier/package.json) |
 | `@jcool/internal-contracts` | Paths, bodies and outcome tables of the internal APIs, the `order-events` queue contract and the `payment.authorized` event, shared by both ends; `/testing`: the contract cases | [`packages/internal-contracts/package.json`](../packages/internal-contracts/package.json) |
 | `@jcool/messaging` | Outbox, relay, BullMQ queues, inbox and dead-letter replay, parameterised by each service's route table; `/outbox-port`: the pure port domain code imports; `/schema`: the outbox and inbox tables | [`packages/messaging/package.json`](../packages/messaging/package.json) |
 | `@jcool/metrics-port` | Metrics seam for domain/application code | [`packages/metrics-port/package.json`](../packages/metrics-port/package.json) |
 | `@jcool/platform` | Nest infrastructure glue, one subpath export per concern (config, db, redis, observability, metrics, error tracking, health, throttler, rbac, mail, resilience, retention, identity, interface, internal-api) | [`packages/platform/package.json`](../packages/platform/package.json) |
 | `@jcool/testing` | Test doubles, dev-only | [`packages/testing/package.json`](../packages/testing/package.json) |
-| `apps/id-service` | 63-bit id minting service, under a leased node id | [`apps/id-service/README.md`](../apps/id-service/README.md) |
 | `apps/user-service` | Auth/user service | [`apps/user-service/README.md`](../apps/user-service/README.md) |
 | `apps/inventory-service` | Stock levels and the checkout's TCC holds | [`apps/inventory-service/README.md`](../apps/inventory-service/README.md) |
 | `apps/payment-service` | Payments, Stripe, the webhook and `payment.authorized` | [`apps/payment-service/README.md`](../apps/payment-service/README.md) |

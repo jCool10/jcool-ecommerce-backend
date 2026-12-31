@@ -1,8 +1,8 @@
 import { PAYMENT_AUTHORIZED_EVENT, isPaymentAuthorizedPayload, paymentAuthorizedPayload } from './payment-authorized';
 
 const PAYLOAD = {
-  paymentId: '6797560299127808',
-  orderId: '6797560428102656',
+  paymentId: '01a2ba95-d0b7-7450-b3d4-560299127808',
+  orderId: '01a2ba95-d0b7-7450-b3d4-560428102656',
   amountMinor: 150_000,
   currency: 'VND',
   authorizedAt: '2026-10-20T08:10:00.000Z',

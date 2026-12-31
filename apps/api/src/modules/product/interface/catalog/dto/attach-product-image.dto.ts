@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { ArrayNotEmpty, IsArray, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
-import { IsSnowflakeId } from '@jcool/platform/interface';
+import { IsEntityId } from '@jcool/platform/interface';
 import { NoNullByte } from './no-null-byte.decorator';
 
 // A display slot, not the int4 ceiling `product_images.position` could hold: an omitted position is
@@ -10,8 +10,11 @@ const MAX_POSITION = 10_000;
 
 /** The asset must already be uploaded (READY) via `POST /admin/media/uploads`; this only records where it belongs. */
 export class AttachProductImageDto {
-  @ApiProperty({ example: '137465797020397179', description: 'Media asset id from a completed upload' })
-  @IsSnowflakeId()
+  @ApiProperty({
+    example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401',
+    description: 'Media asset id from a completed upload',
+  })
+  @IsEntityId()
   assetId!: string;
 
   @ApiPropertyOptional({
@@ -38,6 +41,6 @@ export class ReorderProductImagesDto {
   @ApiProperty({ type: [String], description: 'Image ids in the desired display order' })
   @IsArray()
   @ArrayNotEmpty()
-  @IsSnowflakeId({ each: true })
+  @IsEntityId({ each: true })
   imageIds!: string[];
 }

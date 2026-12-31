@@ -10,7 +10,7 @@ import {
   internalPost,
   resetDatabaseBeforeEach,
 } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 const WEBHOOK_SECRET = 'whsec_e2e_payments_capture_00001';
 

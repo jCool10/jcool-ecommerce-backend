@@ -1,8 +1,8 @@
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { testId } from '@jcool/testing/entity-ids';
 import { SEEDED_ON_HAND, runSeedStock } from '../../src/database/stock-top-up';
 import { CatalogFixture } from '../setup/catalog-fixture';
-import { idServiceStub, testId } from '../setup/id-service-stub';
 import { resetDatabase } from '../setup/reset-database';
 import { workerDatabaseUrl } from '../setup/worker-resources';
 
@@ -20,12 +20,10 @@ interface Level {
 describe('Stock seed (integration, real Postgres)', () => {
   let pool: Pool;
   let catalog: CatalogFixture;
-  let idServiceUrl: string;
 
   beforeAll(async () => {
     pool = new Pool({ connectionString: workerDatabaseUrl(), max: 2 });
     catalog = await CatalogFixture.start();
-    idServiceUrl = (await idServiceStub()).url;
   });
 
   afterAll(async () => {
@@ -42,7 +40,7 @@ describe('Stock seed (integration, real Postgres)', () => {
     const log = { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const code = await runSeedStock({
       bestEffort,
-      env: { DATABASE_URL: workerDatabaseUrl(), CATALOG_PUBLIC_URL: catalogUrl, ID_SERVICE_URL: idServiceUrl },
+      env: { DATABASE_URL: workerDatabaseUrl(), CATALOG_PUBLIC_URL: catalogUrl },
       log,
     });
     return { code, log };
@@ -108,6 +106,16 @@ describe('Stock seed (integration, real Postgres)', () => {
   it('skips under best effort but fails a strict run when the catalog does not answer', async () => {
     expect((await seed({ bestEffort: true, catalogUrl: NOTHING_LISTENS })).code).toBe(0);
     expect((await seed({ catalogUrl: NOTHING_LISTENS })).code).toBe(1);
+    expect(await levels()).toEqual([]);
+  });
+
+  it('writes nothing for a catalog that lists something other than an id', async () => {
+    catalog.list([testId(), '137465797020397179']);
+
+    const { code, log } = await seed();
+
+    expect(code).toBe(1);
+    expect(log.error).toHaveBeenCalledWith(expect.stringMatching(/something other than a page$/));
     expect(await levels()).toEqual([]);
   });
 

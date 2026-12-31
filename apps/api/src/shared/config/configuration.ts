@@ -59,11 +59,6 @@ export default () => ({
     // Sits on the request path whenever an epoch misses Redis.
     timeoutMs: parseIntOr(process.env.USER_SERVICE_TIMEOUT_MS, 500),
   },
-  idService: {
-    url: process.env.ID_SERVICE_URL,
-    // Covers the gateway's retries across replicas, not one attempt.
-    timeoutMs: parseIntOr(process.env.ID_SERVICE_TIMEOUT_MS, 2_000),
-  },
   inventoryService: {
     url: process.env.INVENTORY_SERVICE_URL,
     token: process.env.INVENTORY_SERVICE_TOKEN,

@@ -34,14 +34,6 @@ export default () => ({
     issuer: process.env.JWT_ISSUER,
     audience: process.env.JWT_AUDIENCE,
   },
-  identity: {
-    pinBootstrap: process.env.IDENTITY_PIN_BOOTSTRAP === 'true',
-  },
-  idService: {
-    url: process.env.ID_SERVICE_URL,
-    // Covers the gateway's retries across replicas, not one attempt.
-    timeoutMs: parseIntOr(process.env.ID_SERVICE_TIMEOUT_MS, 2_000),
-  },
   internalApi: {
     callers: {
       // The api keeps the name it had before tokens were per caller.

@@ -18,13 +18,12 @@ export class DrizzleOutboxWriter implements OutboxWriterPort {
     @Inject(MESSAGING_OPTIONS) private readonly options: Pick<MessagingModuleOptions, 'routes'>,
   ) {}
 
-  async append(tx: OutboxTx, record: OutboxRecord, options: { id?: string } = {}): Promise<void> {
-    // Before the id is minted: an event nobody routes must fail fast, not after a call to id-service.
+  async append(tx: OutboxTx, record: OutboxRecord): Promise<void> {
     if (!routeOf(this.options.routes, record.eventType)) throw new UnroutedEventError(record.eventType);
 
     const { traceparent } = injectTraceContext();
     await tx.insert(outbox).values({
-      id: options.id ?? (await mintOne(this.idGenerator)),
+      id: await mintOne(this.idGenerator),
       aggregateType: record.aggregateType,
       aggregateId: record.aggregateId,
       eventType: record.eventType,

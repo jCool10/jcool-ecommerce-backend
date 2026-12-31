@@ -1,10 +1,10 @@
 import { index, integer, jsonb, pgEnum, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
-import { routableIdCheck, snowflakeId } from '@jcool/platform/database';
+import { entityId } from '@jcool/platform/database';
 
 export const idempotencyStatus = pgEnum('idempotency_status', ['IN_PROGRESS', 'COMPLETED']);
 
-// No default: the id is minted by the id service, not the database.
-const id = () => snowflakeId('id').primaryKey();
+// No default: the id comes from ID_GENERATOR, not the database.
+const id = () => entityId('id').primaryKey();
 
 export const idempotencyKeys = pgTable(
   'idempotency_keys',
@@ -26,7 +26,7 @@ export const idempotencyKeys = pgTable(
     responseBody: jsonb('response_body'),
     // No FK: the row is inserted IN_PROGRESS before the order exists, so the link stays a
     // defensive back-reference rather than a hard dependency.
-    orderId: snowflakeId('order_id'),
+    orderId: entityId('order_id'),
     method: text('method').notNull(),
     path: text('path').notNull(),
     // Application sets this to created_at + TTL on insert (kept in app so the TTL stays
@@ -35,8 +35,6 @@ export const idempotencyKeys = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    routableIdCheck('ck_idempotency_keys_id_routable', t.id),
-    routableIdCheck('ck_idempotency_keys_order_id_routable', t.orderId),
     // The concurrency backstop: of two requests racing the same (scope, key), exactly one INSERT
     // wins and the loser sees the conflict instead of double-creating.
     uniqueIndex('uq_idempotency_scope_key').on(t.scope, t.key),

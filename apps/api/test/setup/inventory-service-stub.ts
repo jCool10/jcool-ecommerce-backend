@@ -2,7 +2,7 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import type { AddressInfo } from 'node:net';
 import { MAX_AVAILABILITY_BATCH, type StockAvailability, stockRoutes } from '@jcool/internal-contracts';
 import { CONTRACT_LOW_STOCK_THRESHOLD } from '@jcool/internal-contracts/testing';
-import { isRoutableId } from '@jcool/id-codec';
+import { isEntityId } from '@jcool/kernel';
 
 /** `hang` never answers, so the caller's timeout is what ends the call. */
 export type InventoryFault = number | 'hang';
@@ -94,7 +94,7 @@ function isBatch(value: unknown): value is string[] {
     Array.isArray(value) &&
     value.length > 0 &&
     value.length <= MAX_AVAILABILITY_BATCH &&
-    value.every((id) => typeof id === 'string' && isRoutableId(id))
+    value.every((id) => typeof id === 'string' && isEntityId(id))
   );
 }
 

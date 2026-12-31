@@ -7,7 +7,7 @@ import { authHeader } from '../setup/bearer.helper';
 import { E2E_API_CALLER_TOKEN, E2E_CALLER_TOKEN } from '../setup/e2e-env';
 import { createTestAdminPrincipal } from '../setup/fixtures/principal.fixture';
 import { internalPost, redisOf } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { createTestApp } from '../setup/test-app.factory';
 
 // Past the default tier's 100 per minute.

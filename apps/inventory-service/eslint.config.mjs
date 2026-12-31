@@ -25,8 +25,7 @@ const logCallShape = [
   },
 ];
 
-const rowIdMessage =
-  'Row ids are minted by the id service: a uuid does not fit the bigint id columns or the routable-id checks.';
+const rowIdMessage = 'Row ids come from ID_GENERATOR; randomUUID is v4.';
 const uuidImportBan = { group: ['uuid', 'uuid/*'], message: rowIdMessage };
 const randomUuidBan = [
   { selector: "ImportSpecifier[imported.name='randomUUID']", message: rowIdMessage },

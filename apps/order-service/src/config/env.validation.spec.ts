@@ -12,7 +12,6 @@ const BASE_ENV = {
   JWT_AUDIENCE: 'jcool',
   USER_SERVICE_URL: 'http://user-service.railway.internal:3000',
   USER_SERVICE_TOKEN: 'user-service-token-not-a-real-secret-00000',
-  ID_SERVICE_URL: 'http://gateway.railway.internal:4000',
   API_SERVICE_URL: 'http://api.railway.internal:8080',
   API_SERVICE_TOKEN: 'api-service-token-not-a-real-secret-000000',
   INVENTORY_SERVICE_URL: 'http://inventory-service.railway.internal:3000',
@@ -48,7 +47,6 @@ describe('env validation', () => {
       'JWT_AUDIENCE',
       'USER_SERVICE_URL',
       'USER_SERVICE_TOKEN',
-      'ID_SERVICE_URL',
       'API_SERVICE_URL',
       'API_SERVICE_TOKEN',
       'INVENTORY_SERVICE_URL',
@@ -65,13 +63,7 @@ describe('env validation', () => {
   });
 
   it('refuses an address that is not an http URL', () => {
-    const urls = [
-      'USER_SERVICE_URL',
-      'ID_SERVICE_URL',
-      'API_SERVICE_URL',
-      'INVENTORY_SERVICE_URL',
-      'PAYMENT_SERVICE_URL',
-    ];
+    const urls = ['USER_SERVICE_URL', 'API_SERVICE_URL', 'INVENTORY_SERVICE_URL', 'PAYMENT_SERVICE_URL'];
     for (const key of urls) {
       expect(() => validate({ ...BASE_ENV, [key]: 'service:3000' }), key).toThrow(new RegExp(key));
     }
@@ -89,7 +81,6 @@ describe('env validation', () => {
       ['API_SERVICE_TIMEOUT_MS', '99', false],
       ['API_SERVICE_TIMEOUT_MS', '100', true],
       ['API_SERVICE_TIMEOUT_MS', '2e3', false],
-      ['ID_SERVICE_TIMEOUT_MS', '99', false],
       ['USER_SERVICE_TIMEOUT_MS', '99', false],
       ['INVENTORY_COMMAND_TIMEOUT_MS', '99', false],
       ['INVENTORY_COMMAND_TIMEOUT_MS', '5000', true],

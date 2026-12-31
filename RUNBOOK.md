@@ -13,13 +13,9 @@ Conventions used below:
 
 - [Runbook](#runbook)
   - [Contents](#contents)
-  - [The id layout is permanent](#the-id-layout-is-permanent)
-    - [If a boot is refused](#if-a-boot-is-refused)
-  - [Changing the id layout](#changing-the-id-layout)
   - [Backup and restore](#backup-and-restore)
     - [Back up](#back-up)
     - [Restore](#restore)
-    - [Restoring a dump taken under a different layout](#restoring-a-dump-taken-under-a-different-layout)
   - [Rebuild the search index](#rebuild-the-search-index)
   - [Reconcile the bucket against `media_assets`](#reconcile-the-bucket-against-media_assets)
     - [CORS, content sniffing and downloads are bucket configuration, not app code](#cors-content-sniffing-and-downloads-are-bucket-configuration-not-app-code)
@@ -35,7 +31,7 @@ Conventions used below:
   - [A refund is owed](#a-refund-is-owed)
   - [Apply migrations out of band](#apply-migrations-out-of-band)
     - [A migration fails with 55P03](#a-migration-fails-with-55p03)
-    - [The id-type migrations only apply to empty tables](#the-id-type-migrations-only-apply-to-empty-tables)
+    - [Reset for uuid ids](#reset-for-uuid-ids)
   - [Change Railway service config](#change-railway-service-config)
     - [Turn production deploys on or off](#turn-production-deploys-on-or-off)
     - [Review a destructive change](#review-a-destructive-change)
@@ -66,10 +62,6 @@ Conventions used below:
     - [First release](#first-release)
     - [Roll back](#roll-back)
     - [Rotate a password](#rotate-a-password)
-  - [The id-service's etcd](#the-id-services-etcd)
-    - [Cut over from Postgres](#cut-over-from-postgres)
-    - [Roll back the cut-over](#roll-back-the-cut-over)
-    - [The keyspace is lost](#the-keyspace-is-lost)
   - [Checkout saga](#checkout-saga)
     - [Operate Temporal](#operate-temporal)
       - [Check it](#check-it)
@@ -160,69 +152,9 @@ Conventions used below:
 
 ---
 
-## The id layout is permanent
-
-**This is not a policy, it is a one-way door.**
-
-An id is a 63-bit integer laid out `45 ts_ms │ 8 node │ 10 seq` over an epoch of `2026-01-01T00:00:00Z` (`packages/id-codec/src/snowflake.codec.ts`). The epoch and the field widths are permanent: moving either is silent, since a new epoch makes every stored id decode to a different timestamp and a new width makes it decode into different fields, and ids minted under a wider timestamp sort below the ones already stored.
-
-The user-service's database pins `LAYOUT_VERSION` in `identity_key_pin.layout_version`, and `IdentityLayoutPinVerifier` (`apps/user-service/src/modules/user/infrastructure/identity-layout-pin.verifier.ts`) compares it on every boot. It **fails open** if the database is unreachable (no id is minted while it is down) and **fails closed** only on a disagreement actually read back. The api and the id-service hold no pin.
-
-The pin is **written** only when it is absent, `IDENTITY_PIN_BOOTSTRAP=true`, and the `users` table is empty: rows minted before any pin carry a layout this boot cannot read back, and pinning the running one would make a guess the reference every later boot is held to. The boot that writes it logs:
-
-```
-id layout pinned — no layout was pinned here before
-```
-
-A boot asked to write the pin that reads an empty `users` table but cannot finish the write **refuses to start** with `id layout pin not written: …`, and the next boot retries: once a first user lands unpinned, no later boot can pin. Leave `IDENTITY_PIN_BOOTSTRAP` unset against a database that already holds the pin.
-
-### If a boot is refused
-
-```
-The id layout does not match the one this database was built with (pinned X, current Y)
-```
-
-There are exactly two correct responses:
-
-- **Restore the original build**, the one whose `LAYOUT_VERSION` is the pinned one, and redeploy.
-- **Reset the database**, if and only if it holds nothing worth keeping.
-
-There is no third option. Do not edit or delete the pin row to make the message go away: it is the only evidence of which layout the existing ids were minted under, and nothing can rebuild it. The same holds for the api's database and the id-service's etcd keyspace, which carry no pin but hold ids and node floors from the same layout.
-
----
-
-## Changing the id layout
-
-A layout change bumps `LAYOUT_VERSION` and rewrites the meaning of every stored id. The codec spec pins the layout beside `LAYOUT_VERSION`, so the change fails CI until that expectation is rewritten. Nothing maps old ids to new ones, so a change ships as a reset, not a migration. Layout 2 replaced layout 1 (`41 ts_ms │ 12 bucket │ 5 node │ 5 seq`) this way: it dropped the email-derived routing bucket, widened the timestamp to 45 bits, and gave the freed bits to `node` and `seq`. The reasoning is in the [decision record](./docs/system-architecture.md#63-bit-snowflake-layout-45-ts_ms--8-node--10-seq).
-
-CD deploys one service at a time (id-service → api → gateway → user-service) and runs each one's migrations in its pre-deploy step, so everything below up to the merge happens while the services are stopped. The layout-2 rollout, in order:
-
-1. **Stop** the api, the user-service and the id-service, and keep them stopped for longer than the user-service's `JWT_ACCESS_TTL`, so no access token naming a layout-1 user id is still live when they return.
-2. **Close open checkouts.** Every `PENDING` payment (on `payment-postgres`: `SELECT id, order_id, provider_session_id FROM payments WHERE status = 'PENDING'`) has a hosted checkout page that can still take money for an order the reset deletes. Expire each session in the payment gateway's dashboard and refund any that already read `paid`, as in [A refund is owed](#a-refund-is-owed).
-3. **Back up, then reset** the api's and the user-service's databases to empty ([Backup and restore](#backup-and-restore)); a layout-2 build cannot serve the dumps. The api's `0028_snowflake_layout_v2_id_floor.sql` and the user-service's `0003_snowflake_layout_v2_pin_and_id_floor.sql` refuse to run while any of their tables holds a row (`id layout 2 needs a reset database: table … is not empty`), so a database that was missed stops the deploy at its pre-deploy step.
-4. **Flush the shared Redis** (`railway connect <redis service>`, then `FLUSHALL`). Its queued and dead-lettered jobs, its `auth:epoch:*` and `auth:denylist:*` keys and its cached catalog pages all name layout-1 ids, and a `queue:replay-dlq --queue <queue> --apply` would put those jobs back on the queues.
-5. **Remove `IDENTITY_BUCKET_KEY`** now: `.railway/railway.ts` no longer lists it, so CD would otherwise hold the deploy for a [destructive review](#review-a-destructive-change). From this change's checkout, run `railway config plan` (the only destroy must be that variable), then `railway config apply --confirm-destructive` ([Change Railway service config](#change-railway-service-config)). Keep its value with the step-3 dumps: a rollback needs it back.
-6. **Set `IDENTITY_PIN_BOOTSTRAP=true`** on the user-service, so its first boot pins the empty database at layout 2.
-7. **Merge.** The id-service's `0004_widen_node_pool.sql` widens the leasable node pool to `1..254`; `0028` and `0003` move every `ck_<table>_<column>_routable` floor to `>= 262144` (2^18), and `0003` drops the old pin fingerprint.
-8. **Check the pin** before anything writes a user: the user-service logs `id layout pinned — no layout was pinned here before`, and `SELECT layout_version FROM identity_key_pin` returns `2`. Then unset `IDENTITY_PIN_BOOTSTRAP`.
-9. **Re-seed** (`pnpm db:seed`), only once the pin is there: a seed run that inserts users first leaves the database unpinnable. Then [reconcile the media bucket](#reconcile-the-bucket-against-media_assets) and [rebuild the search index](#rebuild-the-search-index), which still name the old ids.
-
-Nothing but those two migrations checks for the reset. The api holds no pin, and every layout-1 id clears the new floor, so a layout-1 row left behind would sit beside layout-2 ones unnoticed. A user-service database that already holds a pin refuses a build of another layout with the mismatch error above. An old caller sending `bucket` to `POST /v1/ids` gets `400`: the body is `{ "count"?: 1..1024 }`.
-
-**There is no rolling back one service.** An old build cannot read layout-2 ids, and an old id-service replica claims the new nodes above 30 first: node 31 was layout 1's scripts node, and on any higher one the replica never becomes ready. Rolling back repeats the steps above for the old builds: stop, restore the step-3 dumps into empty databases, flush Redis, shrink the id-service's node pool back, put `IDENTITY_BUCKET_KEY` back with its old value, and deploy the old builds. Those builds predate the etcd lease store, so the id-service first goes back to `id-postgres` ([Roll back the cut-over](#roll-back-the-cut-over)), and the pool shrinks there:
-
-```sql
--- psql against id-service's DATABASE_URL, every replica stopped
-DELETE FROM node_leases WHERE node_id > 30;
-ALTER TABLE node_leases DROP CONSTRAINT node_leases_node_id_range;
-ALTER TABLE node_leases ADD CONSTRAINT node_leases_node_id_range CHECK (node_id BETWEEN 1 AND 30);
-```
-
----
-
 ## Backup and restore
 
-Each service owns one database and is backed up on its own: the api's (catalog, cart, media and messaging), the user-service's (accounts, tokens, the layout pin), the order-service's `order-postgres` (orders, idempotency keys, its outbox and inbox), the inventory-service's `inventory-postgres` (stock levels, holds and their per-order headers) and the payment-service's `payment-postgres` (payment headers, attempts, the webhook ledger and its outbox). They share no foreign keys, so a restore cannot break a constraint; but the order-service's orders and the two participants' headers describe the same checkouts, so restoring one to another point in time than the others shows up as [CheckoutInvariantViolation](#checkoutinvariantviolation) on the orders in between. The id-service has no database: its node floors live in etcd, which is never backed up but rebuilt from the clock ([The keyspace is lost](#the-keyspace-is-lost)).
+Each service owns one database and is backed up on its own: the api's (catalog, cart, media and messaging), the user-service's (accounts and tokens), the order-service's `order-postgres` (orders, idempotency keys, its outbox and inbox), the inventory-service's `inventory-postgres` (stock levels, holds and their per-order headers) and the payment-service's `payment-postgres` (payment headers, attempts, the webhook ledger and its outbox). They share no foreign keys, so a restore cannot break a constraint; but the order-service's orders and the two participants' headers describe the same checkouts, so restoring one to another point in time than the others shows up as [CheckoutInvariantViolation](#checkoutinvariantviolation) on the orders in between.
 
 ### Back up
 
@@ -239,23 +171,13 @@ createdb jcool_restore
 pg_restore --dbname="postgres://…/jcool_restore" --no-owner --no-privileges backup-….dump
 ```
 
-A user-service dump then needs the service booted against it by a build with the **id layout that dump was taken under**; the api's carries no pin.
+A dump taken while row ids were numbers serves only the build it was taken under: a build with [uuid ids](#reset-for-uuid-ids) refuses to migrate it.
 
 After restoring the inventory database, delete the [stock gate](#the-stock-gate)'s Redis keys.
 
 After restoring the api's database, [rebuild the search index](#rebuild-the-search-index) before
 catalog writes resume. A restore rewinds `products.search_version`, so the engine holds versions the
 database no longer reaches and would ignore every later write to those products until they caught up.
-
-### Restoring a dump taken under a different layout
-
-The user-service's dump carries the `identity_key_pin` row, so the restored database still remembers the layout it was built under. Booting a build with another `LAYOUT_VERSION` against it **refuses to start** with the mismatch error above. That is the designed outcome — it is the check working, not a restore problem.
-
-Consequences to plan for:
-
-- A layout-1 dump cannot be served by a layout-2 build, and its ids do not decode under layout 2. Restore it only under the build that took it.
-- A dump restored into a database that already has a _different_ pin row will fail on the primary key of `identity_key_pin` during `pg_restore`, not at boot. Restore into an empty database.
-- Never "fix" a mismatch by updating `identity_key_pin`. Every existing id was minted under the pinned layout; changing the pin makes the database lie about its own history.
 
 ---
 
@@ -591,39 +513,29 @@ Wait for it, or end it with `SELECT pg_terminate_backend(<pid>);` once you know 
 
 Application queries fail with another code: `57014` in a service's log is `DB_STATEMENT_TIMEOUT_MS` (default 10000) cancelling a statement. Fix the statement or what it waited for; to restore unbounded statements without a rebuild, set both it and `DB_QUERY_TIMEOUT_MS` to `0`, since the client's own limit (default 15000) would otherwise still end the query and drop its connection.
 
-### The id-type migrations only apply to empty tables
+### Reset for uuid ids
 
-Two migrations moved user ids from `uuid` to `bigint`, and they are written to fail rather than guess:
+The `uuid_ids` migrations (api `0036`, user-service, order-service and payment-service `0004`, inventory-service `0002`) turn every row id from `bigint` into `uuid`. No number maps to a uuid, so each one first looks for rows, stops with `table … holds rows with numeric ids` at the first table that has any, and changes nothing. A database with rows is therefore replaced, not migrated, and everything that names an old id goes with it: all five service databases, Temporal's, the shared Redis (jobs, `auth:*` keys, catalog pages, the stock gate) and the search index.
 
-| Service      | Migration                     | What it does                                                                                                                              |
-| ------------ | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| api          | `0022_round_green_goblin.sql` | drops and re-adds `carts.user_id`, `orders.user_id`, `media_assets.uploaded_by` as `bigint NOT NULL`, then rebuilds the indexes over them |
-| user-service | `0000_users_baseline.sql`     | the baseline itself was regenerated; there is no in-place step from the old one                                                           |
-
-Postgres has no cast from `uuid` to `bigint`, so an `ALTER COLUMN … SET DATA TYPE` would be refused outright. `ADD COLUMN … NOT NULL` with no default succeeds on an empty table — every new environment and every CI run — and fails on a populated one. That failure is the correct outcome, not an obstacle: those rows point at user ids that no longer exist anywhere, and there is no mapping back.
-
-Two later migrations, api `0023_same_winter_soldier.sql` and user-service `0001_yellow_tomas.sql`, added a `CHECK (… >= 4194304)` to every snowflake id column (`ck_<table>_<column>_routable`), a floor of 2^22 under layout 1. They validate the rows already there, so either one fails on a database holding an id below that floor. No app writer produces such an id; a row like that was written by hand. Layout 2 lowers the floor to 2^18 (`>= 262144`) in api `0028_snowflake_layout_v2_id_floor.sql` and user-service `0003_snowflake_layout_v2_pin_and_id_floor.sql`; see [Changing the id layout](#changing-the-id-layout). The api and user-service ones refuse to run while any of their tables holds a row, since they assume the reset described there.
-
-Two more move every remaining id to `bigint`, and these **delete data rather than fail**:
-
-| Service      | Migration                                 | What it does                                                                                                                                                                     |
-| ------------ | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| api          | `0027_snowflake_ids.sql`                  | `TRUNCATE`s all 17 api tables — catalog, carts, orders, stock, payments, webhook events, media, outbox, inbox — then converts every id and reference column and adds its `CHECK` |
-| user-service | `0002_refresh_token_family_snowflake.sql` | deletes every refresh token, so every user signs in again, then converts `family_id`                                                                                             |
-
-**Back up both databases before deploying them** ([Backup and restore](#backup-and-restore)). The api's rows cannot be carried across: a uuid has no bigint form, and nothing maps the old ids to new ones. Objects already in the media bucket outlive their rows, so [reconcile the bucket](#reconcile-the-bucket-against-media_assets) afterwards, and [rebuild the search index](#rebuild-the-search-index), which still names the old product ids.
-
-**Scale the api and the user-service to zero before this deploy.** The migrations run in the pre-deploy step while the previous deployment still serves, and that code writes uuids into what are now bigint columns: every api write and every user-service sign-in answers 500, and the old workers dead-letter each event the new relay publishes. Let the new deployment come up alone. Jobs the old code left in Redis carry uuid ids; the new workers dead-letter them as malformed and the replay CLI skips them. They name rows the migration deleted, so leave them to expire.
-
-So on a development or staging database that still holds rows, recreate it rather than migrating it:
+Locally, keep a dump of anything worth it ([Back up](#back-up)), then:
 
 ```bash
-docker compose --profile '*' down -v   # every profile, so all three Postgres volumes go
-docker compose up -d postgres redis elasticsearch mailpit minio minio-init
-pnpm db:migrate && pnpm db:seed
+docker compose --profile '*' down -v --remove-orphans   # every profile, so every Postgres volume goes
 ```
 
-The user-service's database comes back the same way — its container runs its own migrate step (`--profile user-service`). Back up first if anything in there is worth keeping; see [Backup and restore](#backup-and-restore). The id-service's etcd volume goes with them, and the `id-floors` one-shot in front of its replicas lifts the fresh keyspace's floors.
+and start over from the [quick start](./README.md#quick-start). A volume of a service that has since left the Compose file stays behind; `docker volume ls --filter name=jcool-ecommerce` shows it.
+
+On Railway the old and the new builds cannot serve side by side: an old one writes numbers into `uuid` columns. So do it with [production deploys off](#turn-production-deploys-on-or-off) and everything stopped:
+
+1. [Freeze checkout](#freeze-checkout) and settle what Stripe still holds: expire each open session, void or refund each hold. After the reset no row names them ([A refund is owed](#a-refund-is-owed)).
+2. Dump the five service databases and keep the commit they were served by.
+3. Stop the api, the user-service, the order-service, the inventory-service and the payment-service.
+4. Empty the five databases and Temporal's, `FLUSHALL` the shared Redis, and delete the products index. Restart `temporal` and wait for `namespace jcool ready` in its log: its entrypoint creates the schema, the namespace and the search attributes again ([Operate Temporal](#operate-temporal)).
+5. Run `railway config plan`. The only destroys must be the old id minting service, its store with the volume, and the variables that pointed at them ([Review a destructive change](#review-a-destructive-change)).
+6. Turn deploys on and let CD run. The inventory-service's pre-deploy stock seed finds no catalog yet and skips itself.
+7. Seed the catalog, then the stock, [rebuild the search index](#rebuild-the-search-index), [reconcile the bucket](#reconcile-the-bucket-against-media_assets), create the admin again, and [redeploy Prometheus](#redeploy-prometheus), whose rules changed.
+
+Access tokens issued before the reset name a numeric user and are refused, so nobody has to wait for them to expire. **One service cannot be rolled back alone**: stop everything, restore the dumps into empty databases, clear Redis, the index and Temporal again, and deploy the old commit whole.
 
 ### Index migrations lock the table they index
 
@@ -650,7 +562,7 @@ CREATE INDEX CONCURRENTLY idx_orders_status_created_id ON orders (status, create
 `.railway/railway.ts` owns every service's build and deploy settings and the **names** of their variables. Values set by hand stay in Railway (`preserve()`); the rest are literals or references in the file. Before every deploy, CD plans that file, writes the plan to the run summary, and applies exactly the change set it showed, so:
 
 - **Settings** (healthcheck, pre-deploy command, overlap, replicas) change only in that file. A dashboard edit is reverted by the next deploy.
-- **Deploys** go id-service → user-service → inventory-service → payment-service → order-service → api → gateway, each waiting for the previous one to go live (`scripts/railway-wait-for-rollout.sh`), so a callee's allowlist and routes are out before the caller that needs them. Only the api has a repo source, so only CD's `railway up` deploys the others; a dashboard redeploy rebuilds their last upload.
+- **Deploys** go user-service → inventory-service → payment-service → order-service → api → gateway, each waiting for the previous one to go live (`scripts/railway-wait-for-rollout.sh`), so a callee's allowlist and routes are out before the caller that needs them. Only the api has a repo source, so only CD's `railway up` deploys the others; a dashboard redeploy rebuilds their last upload.
 - **New variable**: add its name to the service's `env` (for the api, `API_VARIABLES`) in the same PR, or before, that needs it, then set the value in the dashboard. A variable that exists in Railway but not in the file turns the plan into a delete, and the deploy waits for review (below). This includes one set by hand during an incident: reject that run, add the name to the file, and merge.
 - **Removing a variable**, a service, a volume or a database is the destructive path. Drop it from the file and merge.
 
@@ -786,7 +698,7 @@ Three constraints this stack depends on:
 
 `loki` is a single-binary Loki (`infra/loki/`) with its chunks and index in the Railway Bucket `loki-chunks`, and its WAL and compactor state on the `loki-data` volume. It has no domain and no auth: only the private network reaches it. Grafana queries it through the provisioned `Loki` datasource.
 
-Every Node service pushes every pino line to it when `LOKI_URL` is set, which `.railway/railway.ts` does for the api, the user-service, the inventory-service, the payment-service, the order-service and the id-service. stdout is unchanged, so Railway's log explorer still has every line for 30 days. The gateway's Caddy logs are not in Loki.
+Every Node service pushes every pino line to it when `LOKI_URL` is set, which `.railway/railway.ts` does for the api, the user-service, the inventory-service, the payment-service and the order-service. stdout is unchanged, so Railway's log explorer still has every line for 30 days. The gateway's Caddy logs are not in Loki.
 
 First time, from an up-to-date `main`:
 
@@ -832,7 +744,7 @@ To stop shipping, remove `LOKI_URL` from the services in `.railway/railway.ts` a
 
 ## Traces in Grafana Cloud
 
-The api, the order-service, the inventory-service and the payment-service export spans over OTLP/HTTP when `OTEL_ENABLED=true`; the user-service and the id-service have no preload, and their work shows as the callers' client spans. The backend is a Grafana Cloud free-tier stack (50 GB of traces a month, 14 days, 3 users), outside Railway, so each process scrubs its spans before they leave (`ScrubbingSpanExporter` in `packages/platform/src/observability/telemetry/`): no email, credential header, query string, client IP, `db.user`, Redis argument, Stripe secret or JSON parse message reaches the backend, and express middleware layers make no span. Only traces leave: the preloads start no OTel metrics or logs pipeline (Prometheus scrapes the metrics, Loki gets the logs). Health probes, `/metrics` scrapes, DNS lookups, socket connects, and database, Redis or outgoing HTTP calls outside a trace (outbox polls, queue pops, reconnects) start no trace. Each scheduler tick runs inside a span, so an idle replica still sends a few traces a minute (`payment.reconcile`, `checkout.reaper`, `inventory.lapsed_hold_sweep` and the like). The gateway drops `traceparent`, `tracestate` and `baggage` from public requests, so every trace starts at a service; the id-service balancer on `:4000` passes them on.
+The api, the order-service, the inventory-service and the payment-service export spans over OTLP/HTTP when `OTEL_ENABLED=true`; the user-service has no preload, and its work shows as its callers' client spans. The backend is a Grafana Cloud free-tier stack (50 GB of traces a month, 14 days, 3 users), outside Railway, so each process scrubs its spans before they leave (`ScrubbingSpanExporter` in `packages/platform/src/observability/telemetry/`): no email, credential header, query string, client IP, `db.user`, Redis argument, Stripe secret or JSON parse message reaches the backend, and express middleware layers make no span. Only traces leave: the preloads start no OTel metrics or logs pipeline (Prometheus scrapes the metrics, Loki gets the logs). Health probes, `/metrics` scrapes, DNS lookups, socket connects, and database, Redis or outgoing HTTP calls outside a trace (outbox polls, queue pops, reconnects) start no trace. Each scheduler tick runs inside a span, so an idle replica still sends a few traces a minute (`payment.reconcile`, `checkout.reaper`, `inventory.lapsed_hold_sweep` and the like). The gateway drops `traceparent`, `tracestate` and `baggage` from public requests, so every trace starts at a service.
 
 `OTEL_EXPORTER_OTLP_HEADERS` is preserved on the api (`Authorization=Basic%20<base64 of instance-id:token>`) and referenced by the other three. The rest is `TRACE_EXPORT` in `.railway/railway.ts`: the OTLP endpoint of the `jcool` stack in `ap-southeast-1`, and parent-based sampling at ratio 1.0. Railway runs in `iad`, but spans leave in background batches, so the distance adds no request latency, and the last flush on shutdown is capped at 3 seconds. A Loki line's `traceId` offers "View trace", which opens the trace in Grafana Cloud's Explore (with a Grafana Cloud login), next to "Logs for this trace".
 
@@ -1218,51 +1130,6 @@ The api is unaffected either way.
 
 ---
 
-## The id-service's etcd
-
-`id-etcd` is a single etcd member declared in `.railway/railway.ts`, built from `infra/etcd/`, with its data on the `id-etcd-data` volume. It holds only the id-service's node owners and floors, under `/jcool/id-service/` ([how the lease works](./apps/id-service/README.md#the-node-lease)). Like Elasticsearch it is outside `cd.yml`: a config change is `railway up --ci --service id-etcd`, and as a service with a volume it never runs two deployments at once. It has no domain and no TCP proxy, and its image has no shell, so every operator action runs from an id-service replica's shell (`railway ssh --service id-service`), where `dist/lease/lift-floors-cli.js` lives.
-
-**While it is down** the replicas keep minting until their ceiling, `ID_LEASE_TTL_MS` past their last renew, less `ID_LEASE_FENCE_MARGIN_MS`: about four minutes with the defaults. Then they turn unready and the api answers 503 on writes. They come back on their own once it answers: a restart that keeps the volume keeps every owner, and etcd restarts each lease's TTL. So a redeploy of `id-etcd`, a minute or two, mints through. The signals are `node lease renew failed; minting until the fence` in the id-service's logs and `id_lease_lost_total` for an outage that outlasted the ceiling.
-
-### Cut over from Postgres
-
-Production made this cut-over on 2026-10-13. The steps stay as the record of what it took and as the base for [rolling it back](#roll-back-the-cut-over).
-
-The merge that brings etcd deletes `id-postgres`. The two stores do not see each other's leases, so no Postgres-era replica may mint once an etcd-era one does, and the etcd floors must start above every id a Postgres-era holder stamped. So the id-service is down from step 2 to step 5, about ten minutes: reads keep working and the api answers 503 on writes. Do it off-peak, from an up-to-date `main`:
-
-1. **Merge**, then wait until the CD run waits at "Confirm destructive Railway changes": the plan deletes `id-postgres` and its volume. Leave it waiting. Approving it now, or an apply of yours that lands before CD plans, deploys the id-service ahead of etcd and with Postgres-era replicas still minting.
-2. **Stop the Postgres-era replicas**: `railway down --service id-service --yes`. Each drains, releases its node and exits. Then wait `ID_LEASE_TTL_MS` (5 minutes unless set): no id was stamped past its holder's lease end, so after that the clock is above every Postgres-era id.
-3. **Apply.**
-
-   ```bash
-   railway config plan    # id-postgres and its volume destroyed; id-etcd and id-etcd-data created;
-                          # id-service: DATABASE_URL deleted, ETCD_ENDPOINTS added, pre-deploy changed
-   railway config apply --confirm-destructive
-   ```
-
-   If the apply redeploys the id-service's last upload, that deployment fails at its pre-deploy step, since the Postgres-era image has no `lift-floors-cli.js`. That is expected: nothing mints.
-
-4. **Deploy etcd**: `railway up --ci --service id-etcd`, then wait until the deployment is live (its healthcheck is etcd's `/health`).
-5. **Deploy the rest**: approve the waiting CD run. The plan is now empty, so it skips the apply. The id-service's pre-deploy step finds a keyspace with no floors and lifts all 254 to its clock (`floors under /jcool/id-service/ lifted to …` in the deploy logs). The replicas then claim their nodes, and the api, the gateway and the user-service follow as usual.
-6. **Verify.** Each of the three replicas logs `node lease acquired` with its own `nodeId`, and a write through the api (add a cart item) answers 2xx.
-
-### Roll back the cut-over
-
-Revert the merge on `main`. CD waits for review again, this time to delete `id-etcd` and its volume; leave it waiting. Repeat steps 2 and 3 (stop, wait `ID_LEASE_TTL_MS`, plan, apply), then approve the waiting run. The Postgres-era pre-deploy migrates the new, empty `id-postgres`, and its replicas start above every etcd-era id because of the wait. Skipping the wait is what makes duplicate ids possible: a fresh `id-postgres` knows no floor.
-
-### The keyspace is lost
-
-Nothing backs `id-etcd` up, and nothing should: its floors are rebuilt from the clock. Never restore a snapshot into it either, since its marker would let the replicas claim against floors older than ids minted since it was taken. If that happened, stop the replicas at once and replace the volume.
-
-A new volume, or a keyspace wiped by hand, has no `initialized` marker, and the replicas refuse to claim on it. Their renews find no owner, so each stops minting at its next renew, and every acquire then fails with `etcd keyspace /jcool/id-service/ has no floors recorded; run the floor lift before any replica mints`. Readiness stays false and the api answers 503 on writes until:
-
-1. **Wait `ID_LEASE_TTL_MS`** from the moment etcd came back empty. A replica that could not reach it since may still be minting on its old node, up to its ceiling, and the lift would hand that node to another replica below it.
-2. **Lift the floors** from a replica's shell: `node dist/lease/lift-floors-cli.js`. It refuses while any node is held, writes the marker last, and the replicas claim within a second of it. The manual command does not check the wait in step 1; keeping it is yours.
-
-With the replicas stopped (`railway down --service id-service --yes`) the wait still applies, and the next deploy's pre-deploy step keeps it for you: `--settle` records when it first found the keyspace empty, waits until `ID_LEASE_TTL_MS` (5 minutes by default) has passed since, and then lifts. That deploy takes that much longer; if the platform kills the step first, the next deploy finds the recorded time and lifts without waiting again. A first-ever deploy of the id-service waits the same way, since an empty keyspace cannot tell a new volume from a lost one.
-
----
-
 ## Checkout saga
 
 Checkout is a saga across five services, with its state in Temporal ([decision record](./docs/system-architecture.md#checkout-saga-orchestration-on-temporal-tcc-on-stock-and-payment)). The order-service orchestrates; the inventory-service and the payment-service are its two participants, each with a database of its own and a per-order header that fences a late command; the api and the user-service answer reads. The pivot is the capture, under Stripe manual capture: everything before it is undone by a release and a void, and after it the order is `PAID`, which only an admin's refund undoes ([Refunds](#refunds)). So money taken on an order that is not `PAID` is not a state the saga heals: an admin [refunds it](#refund-an-order), and the saga then finishes.
@@ -1289,7 +1156,7 @@ This chapter is the operator's route through it:
 
 `temporal` is a single Temporal server declared in `.railway/railway.ts`, built from `infra/temporal/` (`temporalio/server:1.32.1` plus the CLI and schema tools of `temporalio/admin-tools:1.32.1`). Its histories and visibility live in the `temporal-postgres` database, in the `temporal` and `temporal_visibility` databases. The order-service's `CheckoutSagaWorker` polls the task queue `checkout-saga` in the namespace `jcool`, with an identity of `order-service@<hostname>:<pid>`; the api polled the same queue before the [checkout cut-over](#cut-checkout-over-to-the-order-service) and runs no worker now. Every checkout starts a saga there ([The checkout saga](#the-checkout-saga)).
 
-Like etcd and Elasticsearch it is outside `cd.yml` and has no repo source. A change to `infra/temporal/` deploys from the repo root with `railway up --ci --service temporal`, then `scripts/railway-wait-for-rollout.sh temporal`.
+Like Elasticsearch it is outside `cd.yml` and has no repo source. A change to `infra/temporal/` deploys from the repo root with `railway up --ci --service temporal`, then `scripts/railway-wait-for-rollout.sh temporal`.
 
 What it depends on:
 
@@ -1369,7 +1236,7 @@ A run that stays in one step is almost always an activity retrying against a par
 
 #### Checkout answers 503 and the order stays `RESERVING`
 
-tx B mints its outbox id before it opens, so an id-service or database outage makes it throw. The local activity retries it with backoff (`SAGA_RETRY_BASE_MS` to `SAGA_RETRY_CAP_MS`) while the buyer gets `503` after `CHECKOUT_RESERVE_WAIT_MS`. The order stays `RESERVING`, hidden from the buyer, with its stock `HELD`. Once the dependency is back, tx B commits: the order turns `PENDING` with exactly one `order.placed`, and a retry under the same `Idempotency-Key` answers `201` with that order.
+A database outage makes tx B throw. The local activity retries it with backoff (`SAGA_RETRY_BASE_MS` to `SAGA_RETRY_CAP_MS`) while the buyer gets `503` after `CHECKOUT_RESERVE_WAIT_MS`. The order stays `RESERVING`, hidden from the buyer, with its stock `HELD`. Once the dependency is back, tx B commits: the order turns `PENDING` with exactly one `order.placed`, and a retry under the same `Idempotency-Key` answers `201` with that order.
 
 The order lives in `order-postgres` and its hold in `inventory-postgres`, so read the two apart:
 
@@ -1879,7 +1746,7 @@ This merge both added and deleted Railway config: it added the order-service and
    - [Check that no two tokens match](#check-that-no-two-tokens-match). The order-service's `*_SERVICE_TOKEN`s are references to these, so they are not compared.
    - `railway config plan --detailed-exit-code` exits 0, then probe the freeze again (the apply redeployed the gateway).
 
-6. **Approve** the run. The deploy job plans again, finds nothing to change, skips the apply and deploys id-service → user-service → inventory-service → payment-service → order-service (migrate) → api (migrate, which drops its payment tables) → gateway → smoke. The user-service, whose allowlist now has `order-service`, is live before the order-service, so no session-epoch miss answers `503`. Between the new api going live and the new gateway going live, order reads answer `404` and writes stay frozen. Do not use `POST /admin/orders/<id>/cancel` until CD has finished.
+6. **Approve** the run. The deploy job plans again, finds nothing to change, skips the apply and deploys user-service → inventory-service → payment-service → order-service (migrate) → api (migrate, which drops its payment tables) → gateway → smoke. The user-service, whose allowlist now has `order-service`, is live before the order-service, so no session-epoch miss answers `503`. Between the new api going live and the new gateway going live, order reads answer `404` and writes stay frozen. Do not use `POST /admin/orders/<id>/cancel` until CD has finished.
 7. **Check the deploy.**
    - The order-service and the api passed `/health/ready` in CD; the order-service's includes Temporal. `GET /orders` on the public domain with a buyer's token answers `200`.
    - `t task-queue describe --task-queue checkout-saga --namespace jcool` lists pollers whose identity starts with `order-service@`; a poller of the api, if still listed, has a last access time that stopped when the old api shut down.
@@ -1902,7 +1769,7 @@ The last change of the extraction deletes what the order-service made unnecessar
 1. **Back up** the api's `Postgres` ([Back up](#back-up)): the migration drops tables.
 2. **Plan.** From the branch rebased on `main`, `railway config plan` must show destroys only, each of them one of these fourteen variables: on the api `INVENTORY_SERVICE_URL`, `INVENTORY_SERVICE_TOKEN`, `PAYMENT_SERVICE_URL`, `PAYMENT_SERVICE_TOKEN`, `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE`, `CHECKOUT_INVARIANT_NOT_BEFORE`, `SMTP_URL` and `MAIL_FROM`; on the inventory-service and on the payment-service `INTERNAL_CALLER_TOKEN_API` and `INTERNAL_CALLER_TOKEN_API_PREVIOUS`. A name that was never set on its service has nothing to destroy and is missing from the plan, as an unused `_PREVIOUS` usually is. Any other destroy, or any addition or change: stop. There are no additions, so nothing is applied before the merge.
 3. **Merge.** CD stops at `production-destructive`. The reviewer compares the plan summary with the list above and approves only when every destroy is on it ([Review a destructive change](#review-a-destructive-change)).
-4. **Deploy.** CD applies the change set, which redeploys the api, the inventory-service and the payment-service on the code they already run, then deploys id-service → user-service → inventory-service → payment-service → order-service → api → gateway and smokes the public URL. The api's pre-deploy command runs `0035`.
+4. **Deploy.** CD applies the change set, which redeploys the api, the inventory-service and the payment-service on the code they already run, then deploys user-service → inventory-service → payment-service → order-service → api → gateway and smokes the public URL. The api's pre-deploy command runs `0035`.
 5. **Check.** Every service passed `/health/ready` in CD. Check out once through the public domain with a test account: `POST /orders`, `POST /orders/<id>/pay`, a Stripe test card, and the order reaches `PAID` with its mail. After `CHECKOUT_INVARIANT_INTERVAL_MS` plus `CHECKOUT_INVARIANT_SETTLE_SEC`, `checkout_invariant_violations` reads 0 for every `kind`, and `up{job="jcool-api"}` and `up{job="jcool-order"}` are 1. A token of the api's on an inventory-service or payment-service route is now answered `401`, and on `users/:id/summary` `403` ([A caller answered `401` or `403`](#a-caller-answered-401-or-403)).
 
 The change touches nothing under `infra/prometheus/`, so Prometheus is not redeployed. After this step the failure rules are those of [Rollback rules](#rollback-rules).
@@ -1938,9 +1805,9 @@ wget -qO- 'localhost:9090/api/v1/query?query=up'                                
 
 ### Run the system test
 
-`pnpm --filter @jcool/order-service run test:system` runs the whole system in containers and breaks it on purpose; `pnpm turbo run test:system --concurrency=1` reaches it too, with the gateway's and the id-service's system tests beside it, one at a time (in parallel, two of them would build the same `:system-test` images at once). It runs locally only: no CI job runs it, so run it before merging a change to the saga, a participant, the messaging path between them or the gateway's order routing. It needs Docker and several GB of free RAM, and the first run builds the images for several minutes. The order-service's system test builds its images with the Docker CLI under BuildKit, so a failed build stops the run with Docker's own error rather than leaving the tag on an older image; a full Docker disk is the usual cause (`docker system df`). The gateway's system test still builds through testcontainers, which does not stop on a failed build. Run time: the checkout spec alone took about 8 minutes with the images built (465–510s over three consecutive runs on an Apple M4, Docker with 10 CPUs and 8 GB); with the refund spec, which boots a second stack, the order-service's tier took about 17 minutes (1002s, one run, image builds included).
+`pnpm --filter @jcool/order-service run test:system` runs the whole system in containers and breaks it on purpose; `pnpm turbo run test:system --concurrency=1` reaches it too, with the gateway's system tests beside it, one at a time (in parallel, both would build the gateway's `:system-test` image at once). It runs locally only: no CI job runs it, so run it before merging a change to the saga, a participant, the messaging path between them or the gateway's order routing. It needs Docker and several GB of free RAM, and the first run builds the images for several minutes. The order-service's system test builds its images with the Docker CLI under BuildKit, so a failed build stops the run with Docker's own error rather than leaving the tag on an older image; a full Docker disk is the usual cause (`docker system df`). The gateway's system test still builds through testcontainers, which does not stop on a failed build. Run time: the checkout spec alone took about 8 minutes with the images built (465–510s over three consecutive runs on an Apple M4, Docker with 10 CPUs and 8 GB); with the refund spec, which boots a second stack, the order-service's tier took about 17 minutes (1002s, one run, image builds included).
 
-What it starts, all on one network ([`checkout-stack.ts`](./apps/order-service/test/system/checkout-stack.ts)): one Postgres with five databases (`api`, `users`, `inventory`, `payment`, `orders`), Redis, Mailpit, Temporal, etcd with an id-service, the gateway, every service built from its own `Dockerfile` and run with `NODE_ENV=production`, Toxiproxy on the order-service's paths to the inventory-service and the payment-service, and a stateful fake Stripe ([`fake-stripe.mjs`](./apps/order-service/test/system/fixtures/fake-stripe.mjs)) with idempotency keys, refunds capped at what was captured, signed webhooks and injectable faults. Every secret is generated per run, and the stack's short deadlines pass the same env validation as production.
+What it starts, all on one network ([`checkout-stack.ts`](./apps/order-service/test/system/checkout-stack.ts)): one Postgres with five databases (`api`, `users`, `inventory`, `payment`, `orders`), Redis, Mailpit, Temporal, the gateway, every service built from its own `Dockerfile` and run with `NODE_ENV=production`, Toxiproxy on the order-service's paths to the inventory-service and the payment-service, and a stateful fake Stripe ([`fake-stripe.mjs`](./apps/order-service/test/system/fixtures/fake-stripe.mjs)) with idempotency keys, refunds capped at what was captured, signed webhooks and injectable faults. Every secret is generated per run, and the stack's short deadlines pass the same env validation as production.
 
 What it does ([`checkout-fault.system-spec.ts`](./apps/order-service/test/system/checkout-fault.system-spec.ts)): kills or stops containers in the middle of a saga (the order-service at each step, the payment-service, the inventory-service, Temporal), delays or cuts the internal calls, makes Stripe hang, fail or apply and then fail, and delivers a webhook five times or after the order expired. [`refund-fault.system-spec.ts`](./apps/order-service/test/system/refund-fault.system-spec.ts) does the same to admin refunds, on a stack of its own: concurrent calls from two admins, Stripe failing, holding or failing a refund late, a refund made in the dashboard with no metadata, Temporal, the payment-service and the order-service killed mid-refund, the inventory-service and the mail server cut. After each scenario it checks the invariants across the three databases, the fake Stripe, Temporal's visibility and the checker's `/metrics` ([`checkout-invariants.ts`](./apps/order-service/test/system/checkout-invariants.ts)): no oversell, one capture at most, no authorization left on a dead order, never more refunded than captured, a refunded order's money and stock both back, every run closed `Completed`, and no violation counted but the one a scenario causes on purpose.
 
@@ -2321,7 +2188,7 @@ The api, the inventory-service and the order-service are reached by `dynamic a` 
 
 The first deploy after the change from `API_UPSTREAM`, `INVENTORY_UPSTREAM` and `ORDER_UPSTREAM` to host and port variables: CD's plan deletes those three variables from the gateway, so the run waits at `production-destructive` ([Review a destructive change](#review-a-destructive-change)). Approve it only for exactly those three deletions and the seven additions (`API_UPSTREAM_HOST`, `API_UPSTREAM_PORT`, `INVENTORY_UPSTREAM_HOST`, `INVENTORY_UPSTREAM_PORT`, `ORDER_UPSTREAM_HOST`, `ORDER_UPSTREAM_PORT`, `UPSTREAM_IP_VERSIONS`). The variables change before any deploy, but the running gateway keeps the values it booted with until CD deploys it, last. Once it is live, check `/health/ready`, `/products`, `/orders` and `/admin/inventory` through the public domain. To roll back, redeploy the previous gateway image and set the three old variables back to `tcp6/${{<service>.RAILWAY_PRIVATE_DOMAIN}}:<port>`.
 
-Every request on these three routes now needs the gateway's DNS cache for its upstream to be fresh: once an entry is older than `UPSTREAM_DNS_REFRESH`, the next request looks the name up again, and a failed lookup leaves no upstream for that route, so its requests retry until `UPSTREAM_TRY_DURATION` and then answer `503`. A slow lookup also holds the cache for every dynamic upstream, the id-service's load balancer included, which already depended on it. A private DNS outage that used to fail only new connections now fails these routes within 5 seconds; raise `UPSTREAM_DNS_REFRESH` to narrow that window at the cost of picking new replicas up later.
+Every request on these three routes now needs the gateway's DNS cache for its upstream to be fresh: once an entry is older than `UPSTREAM_DNS_REFRESH`, the next request looks the name up again, and a failed lookup leaves no upstream for that route, so its requests retry until `UPSTREAM_TRY_DURATION` and then answer `503`. A slow lookup also holds the cache for every dynamic upstream. A private DNS outage that used to fail only new connections now fails these routes within 5 seconds; raise `UPSTREAM_DNS_REFRESH` to narrow that window at the cost of picking new replicas up later.
 
 Before raising `numReplicas` for any of the three on Railway, change its scrape job in `infra/prometheus/prometheus.railway.yml` from a static target to `dns_sd_configs` (type `AAAA`) on its private domain, as `infra/prometheus/prometheus.yml` does in Compose: a static target scrapes whichever replica answers, and every switch reads as a counter reset, which fires the burn-rate and dead-letter alerts.
 
@@ -2331,11 +2198,11 @@ Before raising `numReplicas` for any of the three on Railway, change its scrape 
 
 `apps/user-service` owns `/auth`, the user tables and the ES256 signing keys, on its own Postgres
 (`user-postgres`). The gateway routes `/auth`, `/auth/*` and `/.well-known/jwks.json` to it; it has
-no public domain of its own. CD deploys it right after the id-service, so its caller allowlist is out before the inventory-service and the order-service that it admits.
+no public domain of its own. CD deploys it first, so its caller allowlist is out before the inventory-service and the order-service that it admits.
 
 ### Redis durability
 
-The shared Redis holds two things nothing else can give back: the session state the user-service writes (`auth:epoch:{userId}`, `auth:denylist:*`), and the jobs an outbox has handed over and forgotten. Every service but the id-service refuses to boot on a Redis that can silently lose what it needs there:
+The shared Redis holds two things nothing else can give back: the session state the user-service writes (`auth:epoch:{userId}`, `auth:denylist:*`), and the jobs an outbox has handed over and forgotten. Every service refuses to boot on a Redis that can silently lose what it needs there:
 
 ```
 Redis would lose state it holds: maxmemory-policy is allkeys-lru, not noeviction; appendonly is off; appendfsync is everysec, not always. See RUNBOOK.md, "Redis durability".
@@ -2390,8 +2257,6 @@ The check applies to new grants only. To find admins granted before it whose ema
 the service will not boot until its variables have values. One of them is a one-way door:
 
 - `CSRF_SECRET` — changing it invalidates every CSRF cookie in circulation.
-
-Set `IDENTITY_PIN_BOOTSTRAP=true` only for the first boot against an empty database, and leave it unset against one that already holds the pin. See [The id layout is permanent](#the-id-layout-is-permanent).
 
 `REDIS_URL` is a reference to the api's instance (`auth:*` lives there). `JWT_ISSUER` is the public
 URL and `JWT_AUDIENCE` is `jcool-api`; the api references both, so pick them once.
@@ -2489,11 +2354,6 @@ each as a reference so the two cannot drift.
 | `JWT_ISSUER`, `JWT_AUDIENCE`                      | what the user-service signs                                                       |
 | `USER_SERVICE_INTERNAL_URL`, `INTERNAL_API_TOKEN` | its internal API: session epochs on a Redis miss                                  |
 
-It also depends on the id-service for every write: `ID_SERVICE_URL` is the gateway's internal
-listener (port 4000), the same one the user-service calls. The api mints each row id there, with
-`x-caller: api`, and answers 503 without writing anything when no id can be minted. Reads keep
-working.
-
 Session epochs come from the keys the user-service publishes to the shared Redis. A missing key
 costs a call to the user-service on the request path; if that call fails the request answers 503 —
 never an open door, never a logout. A sustained `session_epoch_lookups_total{result="miss"}` means
@@ -2513,7 +2373,7 @@ The order-service and the inventory-service verify tokens the same way, with var
 
 `apps/inventory-service` owns stock: `stock_levels`, the holds in `reservations` and their per-order headers in `reservation_orders`, on its own Postgres (`inventory-postgres`). The order-service calls `/internal/v1/reservations` and `/internal/v1/stock/gate` and the api reads `/internal/v1/stock/availability`, each with its own `INVENTORY_SERVICE_TOKEN`, and the gateway routes `/admin/inventory` and `/admin/inventory/*` to it; it has no public domain. CD deploys it after the user-service and before the payment-service. Its routes and variables are in its [README](./apps/inventory-service/README.md).
 
-It depends on the id-service for every row it writes (`ID_SERVICE_URL`, `x-caller: inventory-service`), on the shared Redis for the admin routes' denylist and session epochs, and on the user-service for an epoch missing from Redis (`USER_SERVICE_TOKEN`). Its readiness covers its Postgres and Redis only.
+It depends on the shared Redis for the admin routes' denylist and session epochs, and on the user-service for an epoch missing from Redis (`USER_SERVICE_TOKEN`). Its readiness covers its Postgres and Redis only.
 
 The api's stock tables were retired at the cut-over and have since been dropped by a migration (`0033_drop_retired_stock_tables.sql`).
 
@@ -2556,7 +2416,7 @@ docker exec jcool-redis sh -c "redis-cli --scan --pattern 'inv:gate:*' | xargs -
 
 `apps/payment-service` owns payments: `payment_orders` (the per-order fence), `payments`, `payment_refunds` (one per refunded order, with the admin who asked), `webhook_events` and an `outbox`, on its own Postgres (`payment-postgres`). The order-service's `/pay`, checkout saga and refund run call `/internal/v1/payments` with `PAYMENT_SERVICE_TOKEN`, Stripe's webhook reaches `POST /webhooks/payment` through the gateway (`PAYMENT_UPSTREAM`, which the gateway refuses to start without), and it has no public domain. CD deploys it after the inventory-service and before the order-service. Its routes and variables are in its [README](./apps/payment-service/README.md).
 
-It depends on the id-service for every row it writes (`ID_SERVICE_URL`, `x-caller: payment-service`), on Stripe, and on the shared Redis only to publish: its relay puts `payment.authorized` on the order-service's `order-events` queue under the same `QUEUE_PREFIX`. It consumes no queue, so it has no inbox and no worker. Its readiness covers Postgres and Redis only, so a Temporal outage never takes it out of rotation. Its reconcile sweep (`RECONCILE_*`) runs here, not in the order-service: it asks Stripe about sessions whose webhook never came, records a hold the webhook missed, retires a session Stripe expired and voids a hold left under a cancelled order. It never moves an order; the saga does that.
+It depends on Stripe, and on the shared Redis only to publish: its relay puts `payment.authorized` on the order-service's `order-events` queue under the same `QUEUE_PREFIX`. It consumes no queue, so it has no inbox and no worker. Its readiness covers Postgres and Redis only, so a Temporal outage never takes it out of rotation. Its reconcile sweep (`RECONCILE_*`) runs here, not in the order-service: it asks Stripe about sessions whose webhook never came, records a hold the webhook missed, retires a session Stripe expired and voids a hold left under a cancelled order. It never moves an order; the saga does that.
 
 While it is down, `/pay` answers `502`, sagas wait in `CAPTURING` or `COMPENSATING` and move by themselves once it answers, and Stripe redelivers the webhooks it could not deliver ([PaymentScrapeDown](#paymentscrapedown)). A saga verifying an authorization waits too, but only until its payment deadline plus `SAGA_AUTH_GRACE_SEC` (180s): past that it expires the order and voids the hold once the service answers, so an outage that long costs a paying buyer the order, never the money.
 
@@ -2570,7 +2430,7 @@ The api's payment tables were dropped by `0034_drop_retired_payment_tables.sql` 
 
 `apps/order-service` owns checkout and orders: `orders`, `order_items`, `idempotency_keys`, an `outbox` and an `inbox`, on its own Postgres (`order-postgres`). It runs the checkout saga's Temporal worker and client, which also run `RefundOrder` ([Refunds](#refunds)), the reaper, the saga and refunding collectors and the invariant checker, and is the only consumer of `order-events`: `payment.authorized` signals a saga, `order.paid` sends the confirmation mail and `order.refunded` the refund mail, through `SMTP_URL`. The gateway routes `/orders`, `/orders/*`, `/admin/orders` and `/admin/orders/*` to it (`ORDER_UPSTREAM_HOST` and `ORDER_UPSTREAM_PORT`, which the gateway refuses to start without), and it has no public domain. CD deploys it after the payment-service and before the api. Its routes and variables are in its [README](./apps/order-service/README.md).
 
-It calls four services, each with a token of its own ([Per-caller internal tokens](#per-caller-internal-tokens)), and the id-service for every row it writes (`x-caller: order-service`):
+It calls four services, each with a token of its own ([Per-caller internal tokens](#per-caller-internal-tokens)):
 
 | Callee            | Variables                                          | For                                                                      |
 | ----------------- | -------------------------------------------------- | ------------------------------------------------------------------------ |

@@ -13,7 +13,6 @@ import {
 export const REPO_ROOT = resolve(__dirname, '../../..');
 export const GATEWAY_IMAGE = 'jcool-gateway:system-test';
 export const PUBLIC_PORT = 8080;
-export const LB_PORT = 4000;
 const FIXTURE_PORT = 3000;
 
 export function buildGatewayImage(): Promise<unknown> {
@@ -70,7 +69,7 @@ export function gatewayContainer(network: StartedNetwork, env: Record<string, st
   return new GenericContainer(GATEWAY_IMAGE)
     .withNetwork(network)
     .withEnvironment({ ...FAST_STOP, ...env })
-    .withExposedPorts(PUBLIC_PORT, LB_PORT);
+    .withExposedPorts(PUBLIC_PORT);
 }
 
 export function startGateway(network: StartedNetwork, env: Record<string, string>): Promise<StartedTestContainer> {

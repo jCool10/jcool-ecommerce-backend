@@ -2,7 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { DRIZZLE, type DrizzleDB } from '../../../src/shared/infrastructure/database/drizzle.tokens';
 import * as schema from '../../../src/shared/infrastructure/database/schema';
-import { testId } from '../id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 // Direct inserts (mirroring seed.ts) so a fixture doesn't depend on the write API.
 let seq = 0;

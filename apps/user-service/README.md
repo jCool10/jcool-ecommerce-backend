@@ -94,11 +94,7 @@ Two more keys are this service's own, and no other service reads them. `{hash}` 
 
 ## Ids
 
-Every id is a 63-bit integer minted by the id-service through the gateway's internal load balancer (`ID_SERVICE_URL`), with a `x-caller: user-service` header. There is no local generator in `src/`, and dependency-cruiser keeps it that way. The call has one overall timeout and a circuit breaker, and is not retried here: the gateway already retries across replicas. When no id can be minted, the request answers `503` and writes nothing. A refresh mints its successor id only after the presented token proved rotatable, so an expired, revoked or replayed token is refused without calling the id-service.
-
-The columns are `bigint` and the JSON is a decimal string: 63 bits is more than a JSON number carries exactly, so `"id": "137465797020397179"` is a string on purpose and a client must not parse it as a number. `family_id`, which groups a login session and is the `:id` of `DELETE /auth/sessions/:id`, is minted there too. Only opaque tokens stay random: a token's `jti` and the secrets themselves.
-
-The id layout version travels with the database rather than the environment: it is pinned in `identity_key_pin` and compared on every boot by `IdentityLayoutPinVerifier`. A build running a different layout refuses to boot instead of quietly minting ids the existing rows disagree with. The pin is written only when it is absent, `IDENTITY_PIN_BOOTSTRAP=true`, and `users` is empty. See [RUNBOOK.md](../../RUNBOOK.md#the-id-layout-is-permanent).
+Row ids are UUIDv7, minted in process behind `ID_GENERATOR` and stored as `uuid`. `family_id`, which groups a login session and is the `:id` of `DELETE /auth/sessions/:id`, is one too. An id shows when it was made, so none is ever used as a secret: refresh, verification and reset tokens are random.
 
 ## Configuration
 
@@ -106,7 +102,6 @@ Besides the platform variables (`NODE_ENV`, `PORT`, `DATABASE_URL`, `DB_*`, `RED
 
 | Variable | Default | |
 | --- | --- | --- |
-| `IDENTITY_PIN_BOOTSTRAP` | `false` | `true` writes the layout pin when it is absent and `users` is empty. Off, the boot only compares. |
 | `JWT_ES256_PRIVATE_KEYS` | required | `kid:pem[,kid:pem]`, P-256 only; `\n` escapes are accepted in the PEM. |
 | `JWT_ES256_ACTIVE_KID` | required | The kid that signs. It must be in the list. |
 | `JWT_ISSUER`, `JWT_AUDIENCE` | required | Stamped on every token and pinned by verifiers. |
@@ -119,8 +114,6 @@ Besides the platform variables (`NODE_ENV`, `PORT`, `DATABASE_URL`, `DB_*`, `RED
 | `ARGON2_MAX_CONCURRENT`, `ARGON2_MAX_QUEUED` | `2`, `32` | [Password hashing under load](#password-hashing-under-load). The first must be below `UV_THREADPOOL_SIZE`. |
 | `HTTP_MAX_IN_FLIGHT` | `48` | Requests past it get `503` with `Retry-After` before any work. |
 | `REFRESH_REUSE_GRACE` | `20s` | How long after a refresh token was rotated away a replay of it is refused without revoking the session. `0s` turns it off. |
-| `ID_SERVICE_URL` | required | The gateway's internal listener, never a replica. |
-| `ID_SERVICE_TIMEOUT_MS` | `2000` | Covers the gateway's retries, not one attempt. |
 | `INTERNAL_API_TOKEN` | required | At least 32 characters. |
 | `INTERNAL_API_TOKEN_PREVIOUS` | unset | Also accepted, while callers move to a new token. |
 | `INTERNAL_CALLER_TOKEN_ORDER_SERVICE`, `_PREVIOUS` | unset | The order-service's `USER_SERVICE_TOKEN`, at least 32 characters. |
@@ -135,7 +128,7 @@ Key and token rotation: [RUNBOOK.md](../../RUNBOOK.md#rotate-the-es256-signing-k
 
 ## Scripts
 
-Run from the repo root (`pnpm <script>`), each reading `apps/user-service/.env`. The seeding ones mint ids in-process on the scripts' node id, not through the id-service. That node id is shared and not leased, so they take a Postgres advisory lock first and a second concurrent run fails loudly rather than minting beside the first. Under that lock each run also starts above the newest id already on that node in `users`, so a later run on a host whose clock is behind cannot replay an earlier run's ids.
+Run from the repo root (`pnpm <script>`), each reading `apps/user-service/.env`.
 
 | Script | |
 | --- | --- |

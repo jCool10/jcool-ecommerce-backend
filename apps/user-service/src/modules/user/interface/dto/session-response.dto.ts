@@ -2,7 +2,7 @@ import { ApiProperty } from '@nestjs/swagger';
 import type { ActiveSession } from '../../application/ports';
 
 export class SessionResponseDto {
-  @ApiProperty({ example: '137465797020397179', description: 'Session id (token family), a decimal string.' })
+  @ApiProperty({ example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401', description: 'Session id (token family).' })
   id!: string;
 
   @ApiProperty({ description: 'When the session token was last issued (advances on refresh).', format: 'date-time' })

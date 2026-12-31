@@ -6,9 +6,9 @@ import { ORDER_EVENTS_QUEUE } from '@jcool/internal-contracts/queues/order-event
 import { type DomainEventJob, DomainEventProcessor } from '@jcool/messaging';
 import type { DrizzleDB } from '../../src/database';
 import * as schema from '../../src/database/schema';
-import { createTestPrincipal, mintTestUserId } from '../setup/fixtures/principal.fixture';
+import { createTestPrincipal } from '../setup/fixtures/principal.fixture';
 import { createTestAppWithPool } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { startMailServer, UNREACHABLE_SMTP_URL, type StartedMailServer } from '../setup/mail-server';
 import { E2E_METRICS_TOKEN, metricsAuthHeader } from '../setup/metrics.helper';
 import { resetDatabase } from '../setup/reset-database';
@@ -80,9 +80,9 @@ describe('Order confirmation mail (integration, real Mailpit + Postgres + Redis)
   });
 
   it('refuses permanently when the event names a user that no longer exists', async () => {
-    await expect(
-      processor.process(paidJob(mintTestUserId(), { occurredAt: LONG_AGO }), ORDER_EVENTS_QUEUE),
-    ).rejects.toThrow(/no longer exists/);
+    await expect(processor.process(paidJob(testId(), { occurredAt: LONG_AGO }), ORDER_EVENTS_QUEUE)).rejects.toThrow(
+      /no longer exists/,
+    );
 
     expect(await inboxRows()).toHaveLength(0);
   });

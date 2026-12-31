@@ -62,7 +62,6 @@ export function serviceEnv(s: StackSecrets) {
     PORT: '3000',
     LOG_LEVEL: 'warn',
     REDIS_URL: 'redis://redis:6379',
-    ID_SERVICE_URL: 'http://gateway:4000',
     METRICS_TOKEN: s.metricsToken,
     TRUST_PROXY: '1',
   };
@@ -101,7 +100,6 @@ export function serviceEnv(s: StackSecrets) {
       INTERNAL_API_TOKEN: s.apiToUser,
       INTERNAL_CALLER_TOKEN_INVENTORY_SERVICE: s.inventoryToUser,
       INTERNAL_CALLER_TOKEN_ORDER_SERVICE: s.orderToUser,
-      IDENTITY_PIN_BOOTSTRAP: 'true',
       APP_PUBLIC_URL: 'http://gateway:8080',
       THROTTLE_ENABLED: 'false',
     },

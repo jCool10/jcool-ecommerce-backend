@@ -3,7 +3,7 @@ import type { INestApplication } from '@nestjs/common';
 import type { Pool } from 'pg';
 import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { encode } from '@jcool/id-codec';
+import { testId } from '@jcool/testing/entity-ids';
 import { hashRefreshToken } from '../../src/modules/user/application/hash-refresh-token';
 import { SessionEpochReconciler } from '../../src/modules/user/application/services/session-epoch-reconciler';
 import { SessionService } from '../../src/modules/user/application/services/session.service';
@@ -231,10 +231,11 @@ describe('Auth session management (integration, real Postgres + Redis)', () => {
       const { user } = await createTestUser(app, { password });
       const a = await loginAs(app, { email: user.email, password });
 
-      const unknown = encode({ tsMs: Date.now(), nodeId: 1, sequence: 0 });
-
-      await request(app.getHttpServer()).delete(`/auth/sessions/${unknown}`).set(authHeader(a.accessToken)).expect(404);
-      for (const malformed of ['not-an-id', randomUUID()]) {
+      await request(app.getHttpServer())
+        .delete(`/auth/sessions/${testId()}`)
+        .set(authHeader(a.accessToken))
+        .expect(404);
+      for (const malformed of ['not-an-id', '116384002817228800', randomUUID().slice(1)]) {
         await request(app.getHttpServer())
           .delete(`/auth/sessions/${malformed}`)
           .set(authHeader(a.accessToken))

@@ -11,7 +11,7 @@ import {
 import { E2E_API_CALLER_TOKEN } from '../setup/e2e-env';
 import { holdRowLock, seedStock } from '../setup/fixtures/inventory.fixture';
 import { closeAppAfterAll, createTestAppWithPool, internalPost, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 
 describe('Stock availability over the internal API (integration)', () => {
   let app: INestApplication;

@@ -22,7 +22,7 @@ import {
   SETTLE_REFUND_OUTCOME_STATUS,
   type PaymentStatusResponse,
 } from '@jcool/internal-contracts';
-import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
+import { ParseEntityIdPipe } from '@jcool/platform/interface';
 import { CallerTokenGuard, InternalCallers } from '@jcool/platform/internal-api';
 import {
   PAYMENT_PARTICIPANT,
@@ -58,7 +58,7 @@ export class PaymentsController {
   // `@Res()` without passthrough: Nest would otherwise reset the status to the route's default.
   @Post(':orderId/session')
   async openSession(
-    @Param('orderId', ParseSnowflakeIdPipe) orderId: string,
+    @Param('orderId', ParseEntityIdPipe) orderId: string,
     @Body() { amountMinor, currency, expiresAt }: OpenSessionDto,
     @Res() res: Response,
   ): Promise<void> {
@@ -69,20 +69,20 @@ export class PaymentsController {
   }
 
   @Post(':orderId/capture')
-  async capture(@Param('orderId', ParseSnowflakeIdPipe) orderId: string, @Res() res: Response): Promise<void> {
+  async capture(@Param('orderId', ParseEntityIdPipe) orderId: string, @Res() res: Response): Promise<void> {
     const outcome = await this.orRetry(res, () => this.participant.capture({ orderId }));
     res.status(CAPTURE_OUTCOME_STATUS[outcome]).json({ outcome });
   }
 
   @Post(':orderId/cancel')
-  async cancel(@Param('orderId', ParseSnowflakeIdPipe) orderId: string, @Res() res: Response): Promise<void> {
+  async cancel(@Param('orderId', ParseEntityIdPipe) orderId: string, @Res() res: Response): Promise<void> {
     const outcome = await this.orRetry(res, () => this.participant.cancel({ orderId }));
     res.status(CANCEL_OUTCOME_STATUS[outcome]).json({ outcome });
   }
 
   @Post(':orderId/refund')
   async refund(
-    @Param('orderId', ParseSnowflakeIdPipe) orderId: string,
+    @Param('orderId', ParseEntityIdPipe) orderId: string,
     @Body() { requestedBy }: RefundDto,
     @Res() res: Response,
   ): Promise<void> {
@@ -92,7 +92,7 @@ export class PaymentsController {
 
   @Post(':orderId/refund-settlement')
   async settleRefund(
-    @Param('orderId', ParseSnowflakeIdPipe) orderId: string,
+    @Param('orderId', ParseEntityIdPipe) orderId: string,
     @Body() { settledBy, amountMinor, note }: SettleRefundDto,
     @Res() res: Response,
   ): Promise<void> {

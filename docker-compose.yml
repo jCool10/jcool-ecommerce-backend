@@ -200,8 +200,6 @@ services:
       JWT_AUDIENCE: jcool-api
       USER_SERVICE_INTERNAL_URL: http://user-service:3000
       INTERNAL_API_TOKEN: local-internal-api-token-not-a-secret-0000
-      # Every row id is minted there, so no write succeeds without it.
-      ID_SERVICE_URL: http://gateway:4000
       # The order-service's API_SERVICE_TOKEN below: it reads carts and SKU views on /internal/v1.
       INTERNAL_CALLER_TOKEN_ORDER_SERVICE: local-order-to-api-token-not-a-secret-000000
       # Stock levels for the product page. Not in depends_on: without it they read UNKNOWN.
@@ -219,8 +217,6 @@ services:
       # thing that creates it.
       minio-init:
         condition: service_completed_successfully
-      gateway:
-        condition: service_started
     # Probes with node, the one tool the image is sure to have.
     healthcheck:
       test:
@@ -229,78 +225,6 @@ services:
           "node",
           "-e",
           "require('http').get('http://127.0.0.1:3000/health/live',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))",
-        ]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-      start_period: 10s
-    networks:
-      - jcool-net
-
-  # The id-service's node leases and nothing else. A single member, as on Railway.
-  id-etcd:
-    build:
-      context: .
-      dockerfile: infra/etcd/Dockerfile
-    container_name: jcool-id-etcd
-    restart: unless-stopped
-    # Loopback only, as with the databases: for running the id-service from the host.
-    ports:
-      - "127.0.0.1:${ID_ETCD_HOST_PORT:-2379}:2379"
-    environment:
-      ETCD_ADVERTISE_CLIENT_URLS: http://id-etcd:2379
-    volumes:
-      - idetcddata:/var/lib/etcd
-    healthcheck:
-      test: ["CMD", "etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-    networks:
-      - jcool-net
-
-  # The pre-deploy step: gives a fresh keyspace its floors, and is a no-op on one that has them.
-  id-floors:
-    build:
-      context: .
-      dockerfile: apps/id-service/Dockerfile
-    image: jcool-id-service:local
-    container_name: jcool-id-floors
-    command: ['node', 'dist/lease/lift-floors-cli.js', '--if-uninitialized']
-    environment:
-      ETCD_ENDPOINTS: http://id-etcd:2379
-    depends_on:
-      id-etcd:
-        condition: service_healthy
-    networks:
-      - jcool-net
-
-  # Three replicas under one name, which Docker's DNS answers with every replica's IP: the shape the
-  # gateway's `dynamic a` upstream resolves on Railway's private network. Unpublished, as there.
-  id-service:
-    image: jcool-id-service:local
-    pull_policy: never
-    restart: unless-stopped
-    deploy:
-      replicas: 1
-    environment:
-      NODE_ENV: production
-      PORT: 3000
-      ETCD_ENDPOINTS: http://id-etcd:2379
-      # Keeps minting this long after SIGTERM, then releases its node; stop_grace_period must outlast it.
-      SHUTDOWN_GRACE_PERIOD_MS: 8000
-      LOKI_URL:
-    stop_grace_period: 20s
-    depends_on:
-      id-floors:
-        condition: service_completed_successfully
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "node",
-          "-e",
-          "require('http').get('http://127.0.0.1:3000/health/ready',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))",
         ]
       interval: 5s
       timeout: 3s
@@ -437,7 +361,6 @@ services:
       DATABASE_URL: postgresql://users:${USER_POSTGRES_PASSWORD:-users}@user-postgres:5432/users
       REDIS_URL: redis://redis:6379
       SMTP_URL: smtp://mailpit:1025
-      ID_SERVICE_URL: http://gateway:4000
       # Set here because production refuses the ones .env.example ships. The token is the api's, above.
       CSRF_SECRET: local-csrf-secret-not-a-secret-0000000000000000
       INTERNAL_API_TOKEN: local-internal-api-token-not-a-secret-0000
@@ -453,8 +376,6 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
-      gateway:
-        condition: service_started
     healthcheck:
       test:
         [
@@ -525,7 +446,6 @@ services:
       DATABASE_URL: postgresql://inventory:${INVENTORY_POSTGRES_PASSWORD:-inventory}@inventory-postgres:5432/inventory
       # The app's Redis, where the user-service publishes session epochs and the denylist.
       REDIS_URL: redis://redis:6379
-      ID_SERVICE_URL: http://gateway:4000
       AUTH_JWKS_URL: http://user-service:3000/.well-known/jwks.json
       JWT_ISSUER: http://localhost:8080
       JWT_AUDIENCE: jcool-api
@@ -545,8 +465,6 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
-      gateway:
-        condition: service_started
     healthcheck:
       test:
         [
@@ -616,7 +534,6 @@ services:
       DATABASE_URL: postgresql://payment:${PAYMENT_POSTGRES_PASSWORD:-payment}@payment-postgres:5432/payment
       # The shared Redis: payment.authorized goes onto the order-service's order-events queue.
       REDIS_URL: redis://redis:6379
-      ID_SERVICE_URL: http://gateway:4000
       INTERNAL_CALLER_TOKEN_ORDER_SERVICE: local-order-to-payment-token-not-a-secret-0
       # Taken from .env, where the app read them before payments moved here. NODE_ENV=production
       # refuses to boot without a real sk_test_ STRIPE_SECRET_KEY and STRIPE_SUCCESS_URL there.
@@ -633,8 +550,6 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
-      gateway:
-        condition: service_started
     healthcheck:
       test:
         [
@@ -704,7 +619,6 @@ services:
       DATABASE_URL: postgresql://order:${ORDER_POSTGRES_PASSWORD:-order}@order-postgres:5432/order
       # The shared Redis: session epochs, the denylist, and the order-events queue.
       REDIS_URL: redis://redis:6379
-      ID_SERVICE_URL: http://gateway:4000
       AUTH_JWKS_URL: http://user-service:3000/.well-known/jwks.json
       JWT_ISSUER: http://localhost:8080
       JWT_AUDIENCE: jcool-api
@@ -737,8 +651,6 @@ services:
       # Readiness includes Temporal, so the service only reports healthy once the worker can poll.
       temporal:
         condition: service_healthy
-      gateway:
-        condition: service_started
     healthcheck:
       test:
         [
@@ -754,7 +666,7 @@ services:
     networks:
       - jcool-net
 
-  # The public site is published; the id-service load balancer (4000) stays on the network.
+  # The public site. It waits for nothing: Caddy dials an upstream per request.
   gateway:
     build:
       context: .
@@ -763,17 +675,12 @@ services:
     restart: unless-stopped
     ports:
       - "${GATEWAY_HOST_PORT:-8080}:8080"
-      # Loopback only, as with the databases: it is for probing the id fleet from the host.
-      - "127.0.0.1:${ID_LB_HOST_PORT:-4000}:4000"
     environment:
       PORT: 8080
       # Overridable so the edge can sit in front of services run on the host instead of containers:
       # point them at host.docker.internal and bring this up with --no-deps.
       API_UPSTREAM_HOST: ${API_UPSTREAM_HOST:-app}
       API_UPSTREAM_PORT: ${API_UPSTREAM_PORT:-3000}
-      ID_LB_PORT: 4000
-      ID_SERVICE_HOST: ${ID_SERVICE_HOST:-id-service}
-      ID_SERVICE_PORT: ${ID_SERVICE_PORT:-3000}
       # Nothing sits in front of it here, so the socket address is the client.
       TRUSTED_PROXY_CIDRS: ""
       AUTH_UPSTREAM: ${AUTH_UPSTREAM:-user-service:3000}
@@ -784,10 +691,6 @@ services:
       ORDER_UPSTREAM_PORT: ${ORDER_UPSTREAM_PORT:-3000}
       # Answers every write under /auth with 503, reads untouched. See RUNBOOK.md.
       AUTH_WRITE_FREEZE: ${AUTH_WRITE_FREEZE:-false}
-    # Not on app: the id-service smoke brings up only this and id-service, and Caddy dials per request.
-    depends_on:
-      id-service:
-        condition: service_started
     networks:
       - jcool-net
 
@@ -953,7 +856,6 @@ services:
 
 volumes:
   pgdata:
-  idetcddata:
   temporalpgdata:
   userpgdata:
   inventorypgdata:

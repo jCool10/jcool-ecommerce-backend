@@ -16,7 +16,7 @@ import * as schema from '../../src/database/schema';
 import { eventually } from '../setup/eventually';
 import { failAlways, holdCalls, releaseHung, sagaEngine } from '../setup/fixtures/checkout-saga.fixture';
 import { closeAppAfterAll, createTestAppWithPool, resetSagasAndDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { inventoryServiceStub } from '../setup/inventory-service-stub';
 import { E2E_METRICS_TOKEN, scrapeMetrics } from '../setup/metrics.helper';
 import { paymentServiceStub } from '../setup/payment-service-stub';

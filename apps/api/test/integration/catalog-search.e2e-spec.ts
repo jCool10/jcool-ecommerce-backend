@@ -28,7 +28,7 @@ import { drainDomainEvents } from '../setup/domain-events';
 import { archiveTestCategory, createTestCategory, createTestProduct } from '../setup/fixtures/catalog.fixture';
 import { createTestAdminPrincipal } from '../setup/fixtures/principal.fixture';
 import { createTestAppWithPool } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { resetDatabase } from '../setup/reset-database';
 import {
   UNREACHABLE_SEARCH_URL,

@@ -7,7 +7,7 @@ import { referencedMetricNames } from '@jcool/testing/referenced-metric-names';
 import type { DrizzleDB } from '../../src/database';
 import * as schema from '../../src/database/schema';
 import { closeAppAfterAll, createTestAppWithPool, resetDatabaseBeforeEach } from '../setup/harness';
-import { testId } from '../setup/id-service-stub';
+import { testId } from '@jcool/testing/entity-ids';
 import { metricsAuthHeader, scrapeMetrics } from '../setup/metrics.helper';
 
 const INFRA = resolve(__dirname, '../../../../infra');

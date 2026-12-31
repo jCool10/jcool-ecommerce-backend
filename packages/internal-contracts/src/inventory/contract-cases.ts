@@ -17,7 +17,7 @@ export interface StockLevel {
 
 /** One way of reaching the participant: in-process, the real service over HTTP, or a stub of it. */
 export interface InventoryContractDriver {
-  /** A routable id, used for orders and variants alike. */
+  /** Used for orders and variants alike. */
   newId(): string;
   seedStock(variantId: string, onHand: number): Promise<void>;
   stockOf(variantId: string): Promise<StockLevel | null>;

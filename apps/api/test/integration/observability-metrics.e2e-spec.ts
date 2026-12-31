@@ -7,8 +7,8 @@ import { E2E_METRICS_TOKEN, metricsAuthHeader } from '../setup/metrics.helper';
 import { createTestApp } from '../setup/test-app.factory';
 
 const INFRA = resolve(__dirname, '../../../../infra');
-// Scraped from Prometheus itself, Loki, the id-service and the Postgres and Redis exporters, not from the api.
-const NOT_THE_API = /^(up|loki_\w+|id_clock_\w+|pg_\w+|redis_\w+)$/;
+// Scraped from Prometheus itself, Loki and the Postgres and Redis exporters, not from the api.
+const NOT_THE_API = /^(up|loki_\w+|pg_\w+|redis_\w+)$/;
 // Recorded only by the order-service or a participant, each checking them on its own /metrics.
 const OWNED_ELSEWHERE = new Set<string>([
   'payment_authorized_uncaptured_oldest_seconds',

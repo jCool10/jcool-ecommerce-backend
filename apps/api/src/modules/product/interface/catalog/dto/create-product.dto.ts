@@ -1,9 +1,10 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
-import { IsSnowflakeId } from '@jcool/platform/interface';
+import { IsEntityId } from '@jcool/platform/interface';
 import { PRODUCT_STATUSES, type ProductStatus } from '../../../domain/catalog/entities';
 import { SLUG_MESSAGE, SLUG_PATTERN } from './create-category.dto';
 import { NoNullByte } from './no-null-byte.decorator';
+import { NotEntityId } from './not-entity-id.decorator';
 
 export class CreateProductDto {
   @ApiProperty({ example: 'Wireless Headphones', maxLength: 200 })
@@ -17,6 +18,7 @@ export class CreateProductDto {
   @IsString()
   @MaxLength(200)
   @Matches(SLUG_PATTERN, { message: SLUG_MESSAGE })
+  @NotEntityId()
   slug!: string;
 
   @ApiPropertyOptional({ type: String, nullable: true, maxLength: 2000 })
@@ -26,8 +28,11 @@ export class CreateProductDto {
   @NoNullByte()
   description?: string | null;
 
-  @ApiProperty({ example: '137465797020397179', description: 'Category id — must exist and be active' })
-  @IsSnowflakeId()
+  @ApiProperty({
+    example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401',
+    description: 'Category id — must exist and be active',
+  })
+  @IsEntityId()
   categoryId!: string;
 
   @ApiPropertyOptional({

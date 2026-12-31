@@ -12,7 +12,7 @@ export interface CartLinesResponse {
 }
 
 export interface SkuViewsBody {
-  /** 1 to MAX_SKU_VIEW_BATCH snowflake ids. */
+  /** 1 to MAX_SKU_VIEW_BATCH ids. */
   skuIds: string[];
 }
 

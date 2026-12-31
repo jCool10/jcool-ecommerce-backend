@@ -3,7 +3,7 @@ import { BadRequestException, ServiceUnavailableException, ValidationPipe, type 
 import type { Response } from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_SETTLEMENT_NOTE, MAX_STATUS_BATCH } from '@jcool/internal-contracts';
-import { ParseSnowflakeIdPipe } from '@jcool/platform/interface';
+import { ParseEntityIdPipe } from '@jcool/platform/interface';
 import {
   PaymentGatewayError,
   type PaymentParticipant,
@@ -12,11 +12,10 @@ import {
 import { OpenSessionDto, PaymentStatusDto, RefundDto, SettleRefundDto } from './dto';
 import { PaymentsController } from './payments.controller';
 
-// Routable ids: decimal strings that decode to a node the id service hands out.
-const ORDER_ID = '137465797020397179';
-const OTHER_ORDER_ID = '137465797020397180';
-const PAYMENT_ID = '137465797020397181';
-const ADMIN_ID = '137465797020397182';
+const ORDER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122401';
+const OTHER_ORDER_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122402';
+const PAYMENT_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122403';
+const ADMIN_ID = '01a2ba95-d0b7-7450-b3d4-8a7aea122404';
 
 const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
 
@@ -87,7 +86,7 @@ describe('PaymentsController validation', () => {
     expect(await isRefused(() => validated(OpenSessionDto, sessionBody({ expiresAt: past })))).toBe(false);
   });
 
-  it('takes 1 to 200 routable order ids in a status batch', async () => {
+  it('takes 1 to 200 order ids in a status batch', async () => {
     const ids = (n: number) => Array.from({ length: n }, () => ORDER_ID);
 
     const answers = await Promise.all(
@@ -99,7 +98,7 @@ describe('PaymentsController validation', () => {
     expect(answers).toEqual([false, false, true, true, true]);
   });
 
-  it('takes a refund from a routable admin id and nothing else', async () => {
+  it('takes a refund from an admin id and nothing else', async () => {
     const answers = await Promise.all(
       [
         { requestedBy: ADMIN_ID },
@@ -135,8 +134,8 @@ describe('PaymentsController validation', () => {
     expect(refused).toEqual([false, false, true, true, true, true, true, true, true, true, true]);
   });
 
-  it('refuses an order id in the path that is not routable', async () => {
-    expect(await isRefused(() => new ParseSnowflakeIdPipe().transform('42'))).toBe(true);
+  it('refuses a path segment that is no order id', async () => {
+    expect(await isRefused(() => new ParseEntityIdPipe().transform('42'))).toBe(true);
   });
 });
 

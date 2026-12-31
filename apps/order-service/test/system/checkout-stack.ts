@@ -8,12 +8,7 @@ import {
   type StartedTestContainer,
   Wait,
 } from 'testcontainers';
-import {
-  buildImage,
-  buildImages as buildIdServiceAndGatewayImages,
-  startIdEtcd,
-  startReplicas,
-} from '../../../id-service/test/system/replica-set';
+import { testId } from '@jcool/testing/entity-ids';
 import {
   type MetricSample,
   type QueuedJob,
@@ -34,6 +29,7 @@ import {
   stackSecrets,
   TOXIPROXY_PORTS,
 } from './checkout-stack-env';
+import { buildImage } from './docker-build';
 import { FAKE_STRIPE_PORT, FakeStripeControl, startFakeStripe, type StripeFault } from './fake-stripe';
 import { startToxiproxy, type Toxic, type Toxiproxy } from './toxiproxy';
 
@@ -74,12 +70,11 @@ const PRE_DEPLOY: Record<AppService, string[]> = {
   'order-service': ['node', 'dist/database/migrate-cli.js'],
 };
 
-export type ServiceName = AppService | 'gateway' | 'temporal' | 'id-service';
+export type ServiceName = AppService | 'gateway' | 'temporal';
 
 // Dependencies first, so a restored service finds what its readiness checks.
 const RESTORE_ORDER: ServiceName[] = [
   'temporal',
-  'id-service',
   'user-service',
   'api',
   'gateway',
@@ -131,7 +126,7 @@ export interface PaymentRefundRow {
 
 export function buildImages(): Promise<unknown> {
   return Promise.all([
-    buildIdServiceAndGatewayImages(),
+    buildImage('apps/gateway/Dockerfile', GATEWAY_IMAGE),
     ...Object.values(APP_IMAGES).map(({ dockerfile, tag }) => buildImage(dockerfile, tag)),
     buildImage(TEMPORAL_IMAGE.dockerfile, TEMPORAL_IMAGE.tag),
   ]);
@@ -175,18 +170,15 @@ export class CheckoutStack {
   }
 
   private async boot(): Promise<void> {
-    let etcd: StartedTestContainer;
-    [this.postgres, this.redis, this.mailpit, etcd] = await Promise.all([
+    [this.postgres, this.redis, this.mailpit] = await Promise.all([
       this.startPostgres(),
       this.startRedis(),
       this.startMailpit(),
-      startIdEtcd(this.network),
     ]);
-    this.infra.push(this.postgres, this.redis, this.mailpit, etcd);
+    this.infra.push(this.postgres, this.redis, this.mailpit);
 
     await Promise.all([
       this.launch('temporal', this.temporalEnv(), (env) => this.temporalContainer(env).start()),
-      this.launch('id-service', { LOG_LEVEL: 'warn' }, async (env) => (await startReplicas(this.network, 1, env))[0]),
       ...(Object.keys(PRE_DEPLOY) as AppService[]).map((app) => this.runOnce(app, PRE_DEPLOY[app])),
     ]);
     await this.runOnce('api', ['node', 'dist/shared/infrastructure/database/seed.js']);
@@ -385,7 +377,7 @@ export class CheckoutStack {
   async outboxPayloads(orderId: string, eventType: string): Promise<Record<string, unknown>[]> {
     const rows = await this.sql<{ payload: Record<string, unknown> }>(
       'orders',
-      'select payload from outbox where aggregate_id = $1 and event_type = $2 order by id',
+      'select payload from outbox where aggregate_id = $1 and event_type = $2 order by created_at, id',
       [orderId, eventType],
     );
     return rows.map((row) => row.payload);
@@ -399,10 +391,10 @@ export class CheckoutStack {
     const [row] = await this.sql<{ id: string }>(
       db,
       `insert into outbox (id, aggregate_type, aggregate_id, event_type, payload, traceparent)
-       select (select max(id) + 1 from outbox), aggregate_type, aggregate_id, event_type, payload, traceparent
+       select $2, aggregate_type, aggregate_id, event_type, payload, traceparent
        from outbox where id = $1
        returning id::text`,
-      [outboxId],
+      [outboxId, testId()],
     );
     if (!row) throw new Error(`no outbox row ${outboxId} in ${db}`);
     return row.id;
@@ -719,9 +711,6 @@ export class CheckoutStack {
       PAYMENT_UPSTREAM: `payment-service:${APP_PORT}`,
       ORDER_UPSTREAM_HOST: 'order-service',
       ORDER_UPSTREAM_PORT: String(APP_PORT),
-      ID_LB_PORT: '4000',
-      ID_SERVICE_HOST: 'id-service',
-      ID_SERVICE_PORT: String(APP_PORT),
       TRUSTED_PROXY_CIDRS: '',
       CHECKOUT_WRITE_FREEZE: 'false',
       GATEWAY_SHUTDOWN_DELAY: '0s',
@@ -736,7 +725,7 @@ export class CheckoutStack {
       .withNetwork(this.network)
       .withNetworkAliases('gateway')
       .withEnvironment(env)
-      .withExposedPorts(GATEWAY_PORT, 4000)
+      .withExposedPorts(GATEWAY_PORT)
       .withWaitStrategy(Wait.forHttp('/health/ready', GATEWAY_PORT))
       .withStartupTimeout(60_000);
   }
