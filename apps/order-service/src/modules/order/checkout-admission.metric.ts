@@ -1,0 +1,9 @@
+import { makeCounterProvider } from '@willsoto/nestjs-prometheus';
+
+export const CHECKOUT_ADMISSION_REFUSED_TOTAL = 'checkout_admission_refused_total';
+
+export const CHECKOUT_ADMISSION_METRIC_PROVIDER = makeCounterProvider({
+  name: CHECKOUT_ADMISSION_REFUSED_TOTAL,
+  help: 'Checkouts answered 503 to protect the service, by the limit that refused them: in_flight (CHECKOUT_MAX_IN_FLIGHT others were waiting) or rate (CHECKOUT_ADMIT_PER_SEC was spent).',
+  labelNames: ['limit'],
+});

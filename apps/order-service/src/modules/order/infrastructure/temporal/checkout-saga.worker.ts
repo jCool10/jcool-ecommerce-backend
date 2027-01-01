@@ -137,6 +137,7 @@ export class CheckoutSagaWorker implements OnModuleInit, OnApplicationBootstrap 
       activities: { ...this.checkoutActivities, ...this.refundActivities },
       maxConcurrentActivityTaskExecutions: this.settings.activityConcurrency,
       maxConcurrentLocalActivityExecutions: this.settings.localActivityConcurrency,
+      maxCachedWorkflows: temporal.maxCachedWorkflows,
       shutdownGraceTime: temporal.workerShutdownGraceMs,
       // The SDK starts the force timer at shutdown(), so it has to cover the grace too.
       shutdownForceTime: temporal.workerShutdownGraceMs + temporal.workerShutdownForceMs,

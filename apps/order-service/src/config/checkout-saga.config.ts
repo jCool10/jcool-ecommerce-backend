@@ -8,8 +8,10 @@ export const CHECKOUT_SAGA_DEFAULTS = {
   CHECKOUT_TRY_TIMEOUT_MS: 3000,
   CHECKOUT_RESERVE_WAIT_MS: 6000,
   CHECKOUT_CANCEL_WAIT_MS: 10_000,
-  CHECKOUT_RETRY_AFTER_SEC: 5,
+  // Long enough that a buyer who obeys it stays inside ORDER_THROTTLE, 10 requests a minute.
+  CHECKOUT_RETRY_AFTER_SEC: 7,
   CHECKOUT_MAX_IN_FLIGHT: 0,
+  CHECKOUT_ADMIT_PER_SEC: 0,
   CHECKOUT_REAPER_INTERVAL_MS: 60_000,
   CHECKOUT_RESERVING_ORPHAN_SEC: 60,
   SAGA_AUTH_GRACE_SEC: 180,
@@ -37,6 +39,8 @@ export const ORDER_DB_POOL_MAX_DEFAULT = 32;
 const int = (key: keyof typeof CHECKOUT_SAGA_DEFAULTS): number =>
   parseIntOr(process.env[key], CHECKOUT_SAGA_DEFAULTS[key]);
 
+const optionalInt = (value: string | undefined): number | undefined => (value ? Number(value) : undefined);
+
 export const checkoutSagaConfig = () => ({
   checkoutSaga: {
     // From placedAt.
@@ -53,6 +57,9 @@ export const checkoutSagaConfig = () => ({
     retryAfterSec: int('CHECKOUT_RETRY_AFTER_SEC'),
     // Checkouts waiting for their answer at once, per process; 0 leaves them to HTTP_MAX_IN_FLIGHT.
     maxInFlight: int('CHECKOUT_MAX_IN_FLIGHT'),
+    // New orders a second, all replicas together; 0 turns the limit off. Measured, never guessed: what
+    // the sagas keep up with depends on Temporal's hardware.
+    admitPerSec: int('CHECKOUT_ADMIT_PER_SEC'),
     reaper: {
       enabled: process.env.CHECKOUT_REAPER_ENABLED !== 'false',
       intervalMs: int('CHECKOUT_REAPER_INTERVAL_MS'),
@@ -92,6 +99,9 @@ export const checkoutSagaConfig = () => ({
       workerEnabled: process.env.TEMPORAL_WORKER_ENABLED !== 'false',
       workerShutdownGraceMs: int('TEMPORAL_WORKER_SHUTDOWN_GRACE_MS'),
       workerShutdownForceMs: int('TEMPORAL_WORKER_SHUTDOWN_FORCE_MS'),
+      // Open checkouts kept in memory, per process; one past it is replayed from its history at every step.
+      // Unset: the SDK derives it from the heap limit, which is low for a small container.
+      maxCachedWorkflows: optionalInt(process.env.TEMPORAL_MAX_CACHED_WORKFLOWS),
       // Unset: the bundle built into dist in production, the TS sources otherwise.
       workflowBundlePath: process.env.TEMPORAL_WORKFLOW_BUNDLE_PATH,
     },

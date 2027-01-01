@@ -23,6 +23,8 @@ describe('CheckoutSaga and RefundOrder replay', () => {
     expect(HISTORIES.sort()).toEqual([
       'cancelled.history.json',
       'completed-early-authorization.history.json',
+      // Recorded when every step after the payment was an activity of its own.
+      'completed-one-activity-per-step.history.json',
       'completed.history.json',
       // Recorded before early authorizations were kept: the run has to go on dropping its signal.
       'early-authorization-dropped.history.json',

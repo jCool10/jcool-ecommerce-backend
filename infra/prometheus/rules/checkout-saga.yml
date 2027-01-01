@@ -102,11 +102,17 @@ groups:
           description: 'The invariant checker found {{ $value }} settled order(s) that disagree with a participant. It only reports and fixes nothing; each orderId is in the order-service logs at level error. RUNBOOK → The checkout saga → CheckoutInvariantViolation.'
 
       # `error` is left out on both arms: a checker that errors on every run keeps no gauge fresh.
-      # The absent arm is joined to `up` like the absent alerts below. The flat arm needs no join: a
-      # dead order-service's counter ages out of the window, it does not sit flat in it for the whole
-      # hold.
+      # Both arms wait until some replica has been up for an hour: on a busy day the first run takes
+      # nearly 30 minutes, and the counter it creates does not grow before the second one ends. A dead
+      # order-service reports no start time, so OrderScrapeDown has that to itself.
       - alert: CheckoutInvariantCheckerSilent
-        expr: (absent(checkout_invariant_check_total{result=~"ok|violations"}) and on() (count(up{job="jcool-order"} == 1) > 0)) or sum(increase(checkout_invariant_check_total{result=~"ok|violations"}[30m])) == 0
+        expr: |
+          (
+            absent(checkout_invariant_check_total{result=~"ok|violations"})
+            or
+            sum(increase(checkout_invariant_check_total{result=~"ok|violations"}[30m])) == 0
+          )
+          and on() (time() - min(process_start_time_seconds{job="jcool-order"}) > 3600)
         for: 10m
         labels:
           severity: ticket

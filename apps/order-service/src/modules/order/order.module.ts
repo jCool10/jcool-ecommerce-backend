@@ -25,6 +25,7 @@ import { CHECKOUT_SAGA_ENGINE } from './application/ports/checkout-saga-engine.p
 import { ORDER_REFUND_ENGINE } from './application/ports/order-refund-engine.port';
 import { CART_SNAPSHOT_READER } from './application/ports/cart-snapshot.port';
 import { CATALOG_QUERY } from './application/ports/catalog-query.port';
+import { CHECKOUT_RATE_LIMIT } from './application/ports/checkout-rate-limit.port';
 import { IDEMPOTENCY_STORE } from './application/ports/idempotency-store.port';
 import { ORDER_INVENTORY_PARTICIPANT } from './application/ports/order-inventory-participant.port';
 import { ORDER_PAYMENT_PARTICIPANT } from './application/ports/order-payment-participant.port';
@@ -37,6 +38,7 @@ import { CartSnapshotHttpAdapter } from './infrastructure/cart-snapshot.http-ada
 import { CatalogQueryHttpAdapter } from './infrastructure/catalog-query.http-adapter';
 import { createInventoryServiceAdapter } from './infrastructure/order-inventory-participant.http-adapter';
 import { createPaymentServiceAdapter } from './infrastructure/order-payment-participant.http-adapter';
+import { RedisCheckoutRateLimit } from './infrastructure/redis-checkout-rate-limit';
 import { createStockGateAdapter } from './infrastructure/stock-gate.http-adapter';
 import { DrizzleIdempotencyKeyRepository } from './infrastructure/drizzle-idempotency-key.repository';
 import { ORDER_OVERDUE_COLLECTOR_PROVIDERS } from './infrastructure/order-overdue.collector';
@@ -50,7 +52,9 @@ import { TemporalCheckoutSagaEngine } from './infrastructure/temporal/temporal-c
 import { TemporalRefundOrderEngine } from './infrastructure/temporal/temporal-refund-order.engine';
 import { temporalProviders } from './infrastructure/temporal/temporal.providers';
 import { AdminOrderController } from './interface/admin-order.controller';
+import { CheckoutAdmissionModule } from './interface/checkout-admission.module';
 import { CheckoutInvariantScheduler } from './interface/checkout-invariant.scheduler';
+import { CheckoutRateInterceptor } from './interface/checkout-rate.interceptor';
 import { CheckoutReservingReaperScheduler } from './interface/checkout-reserving-reaper.scheduler';
 import { OrderController } from './interface/order.controller';
 import { IdempotencyInterceptor } from './interface/idempotency.interceptor';
@@ -64,7 +68,7 @@ import { RequireIdempotencyKeyGuard } from './interface/require-idempotency-key.
  * user-service — goes over HTTP through an Order-owned adapter bound to an Order port.
  */
 @Module({
-  imports: [MailModule, ResilienceModule],
+  imports: [CheckoutAdmissionModule, MailModule, ResilienceModule],
   controllers: [OrderController, AdminOrderController],
   providers: [
     CheckoutOrderUseCase,
@@ -106,6 +110,7 @@ import { RequireIdempotencyKeyGuard } from './interface/require-idempotency-key.
       inject: [ConfigService, CircuitBreakerFactory, ClsService, PinoLogger],
       useFactory: createStockGateAdapter,
     },
+    { provide: CHECKOUT_RATE_LIMIT, useClass: RedisCheckoutRateLimit },
     {
       provide: ORDER_PAYMENT_PARTICIPANT,
       inject: [ConfigService, CircuitBreakerFactory, ClsService],
@@ -122,6 +127,7 @@ import { RequireIdempotencyKeyGuard } from './interface/require-idempotency-key.
         ),
     },
     RequireIdempotencyKeyGuard,
+    CheckoutRateInterceptor,
     IdempotencyInterceptor,
     PaymentAuthorizedHandler,
     OrderPaidMailHandler,

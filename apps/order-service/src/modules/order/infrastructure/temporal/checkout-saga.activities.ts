@@ -69,6 +69,11 @@ export class CheckoutSagaActivities implements CheckoutSagaActivityFunctions {
   readonly commitStock: CheckoutSagaActivityFunctions['commitStock'] = ({ orderId }) =>
     this.step('commit_stock', () => this.inventory.commit(orderId, callOptions()));
 
+  readonly confirmAndCommitStock: CheckoutSagaActivityFunctions['confirmAndCommitStock'] = async (change) => ({
+    written: await this.applyOrderChange(change),
+    committed: await this.commitStock({ orderId: change.orderId }),
+  });
+
   readonly capturePayment: CheckoutSagaActivityFunctions['capturePayment'] = async ({ orderId }) => {
     const outcome = await this.step('capture_payment', () => this.payment.capture(orderId, callOptions()));
     if (outcome === 'CONFLICT') {

@@ -39,7 +39,7 @@ const CLOSED: OrderPaymentStatus = {
 const settled = (id: string, status: SettledSagaOrder['status'], minute: number): SettledSagaOrder => ({
   id,
   status,
-  finalizedAt: new Date(Date.UTC(2026, 9, 24, 9, minute)),
+  finalizedAt: new Date(Date.UTC(2026, 9, 24, 9, minute)).toISOString(),
   updatedAt: new Date(Date.UTC(2026, 9, 24, 9, minute)),
 });
 
@@ -305,6 +305,78 @@ describe('RunCheckoutInvariantsUseCase', () => {
     await expect(useCase.execute()).resolves.toEqual({ result: 'ok', checked: 0, violations: NO_VIOLATIONS });
     expect(metrics.setCheckoutInvariantViolations).toHaveBeenCalledExactlyOnceWith(NO_VIOLATIONS);
     expect(metrics.recordInvariantCheck).toHaveBeenCalledExactlyOnceWith('ok');
+  });
+
+  it('stops after the page it is reading when told to, and leaves the gauges alone', async () => {
+    const stop = new AbortController();
+    const { useCase, metrics, payment, findTerminalSagaOrdersInWindow } = build({
+      pages: [[settled('1', OrderStatus.EXPIRED, 1), settled('2', OrderStatus.EXPIRED, 2)]],
+    });
+    payment.statusOf.mockImplementationOnce((ids) => {
+      stop.abort();
+      return Promise.resolve(new Map(ids.map((id) => [id, CLOSED])));
+    });
+
+    await expect(useCase.execute(stop.signal)).resolves.toEqual({ result: 'stopped', checked: 2, violations: null });
+    expect(findTerminalSagaOrdersInWindow).toHaveBeenCalledOnce();
+    expect(metrics.recordInvariantCheck).not.toHaveBeenCalled();
+    expect(metrics.setCheckoutInvariantViolations).not.toHaveBeenCalled();
+  });
+
+  describe('between pages', () => {
+    const PAGE_MS = 1_000;
+    const fullPage = (page: number) => [
+      settled(`${page}a`, OrderStatus.EXPIRED, 1),
+      settled(`${page}b`, OrderStatus.EXPIRED, 1),
+    ];
+
+    function slow(pages: number, pageMs = PAGE_MS) {
+      vi.useFakeTimers({ now: NOW, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+      const built = build({ pages: Array.from({ length: pages }, (_, page) => fullPage(page)) });
+      built.runningOrderIds.mockImplementation(
+        () => new Promise((resolve) => setTimeout(() => resolve(new Set()), pageMs)),
+      );
+      return built;
+    }
+
+    it('rests three times as long as the page took', async () => {
+      const { useCase, findTerminalSagaOrdersInWindow } = slow(2);
+
+      const run = useCase.execute();
+      await vi.advanceTimersByTimeAsync(4 * PAGE_MS - 1);
+      expect(findTerminalSagaOrdersInWindow).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(findTerminalSagaOrdersInWindow).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(4 * PAGE_MS);
+      await expect(run).resolves.toMatchObject({ result: 'ok', checked: 4 });
+    });
+
+    it('rests 20 minutes in all at most', async () => {
+      const pageMs = 5 * 60_000;
+      const { useCase } = slow(3, pageMs);
+      const startedAt = Date.now();
+      let endedAt = 0;
+
+      const run = useCase.execute().then(() => (endedAt = Date.now()));
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+      await run;
+
+      expect(endedAt - startedAt).toBe(3 * pageMs + 20 * 60_000);
+    });
+
+    it('wakes from its rest when told to stop', async () => {
+      const { useCase, findTerminalSagaOrdersInWindow } = slow(2);
+      const stop = new AbortController();
+
+      const run = useCase.execute(stop.signal);
+      await vi.advanceTimersByTimeAsync(PAGE_MS + 1);
+      stop.abort();
+
+      await expect(run).resolves.toEqual({ result: 'stopped', checked: 2, violations: null });
+      expect(findTerminalSagaOrdersInWindow).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 
   it.each([

@@ -36,6 +36,7 @@ import {
   type SagaCommand,
   type Transition,
 } from '../../../domain/checkout-saga';
+import { OrderStatus } from '../../../domain/order-status';
 import {
   CANCEL_REJECTED_FAILURE,
   cancelUpdate,
@@ -54,8 +55,10 @@ import {
 
 const KEEP_EARLY_AUTHORIZATION = 'keep-early-authorization';
 const RELEASE_HOLD_OF_REJECTED_ORDER = 'release-hold-of-rejected-order';
+const FEWER_ACTIVITIES_AFTER_PAYMENT = 'fewer-activities-after-payment';
 
 type TryWriteResult = Awaited<ReturnType<CheckoutSagaActivityFunctions['applyTryResult']>>;
+type SagaWriteResult = Awaited<ReturnType<CheckoutSagaActivityFunctions['applyOrderChange']>>;
 
 const SETTLED_STEPS: ReadonlySet<CheckoutStep> = new Set([CheckoutStep.COMPLETED, CheckoutStep.COMPENSATED]);
 
@@ -67,7 +70,9 @@ export async function CheckoutSaga(input: CheckoutSagaInput): Promise<CheckoutSt
     retry: { initialInterval: settings.retryBaseMs, backoffCoefficient: 2, maximumInterval: settings.retryCapMs },
   };
   const activities = proxyActivities<CheckoutSagaActivityFunctions>(retried);
-  const { applyTryResult } = proxyLocalActivities<CheckoutSagaActivityFunctions>(retried);
+  const localActivities = proxyLocalActivities<CheckoutSagaActivityFunctions>(retried);
+  // Asked once, up here: a run already past this line must keep one answer for the whole of its life.
+  const fewerActivities = patched(FEWER_ACTIVITIES_AFTER_PAYMENT);
 
   let state = initialCheckoutSagaState(input.mode);
   let inFlight = 0;
@@ -97,14 +102,30 @@ export async function CheckoutSaga(input: CheckoutSagaInput): Promise<CheckoutSt
     }
   };
 
+  const warnIfStale = (written: SagaWriteResult, to: OrderStatus): void => {
+    if (written === 'stale') log.warn('saga order change found the order elsewhere', { orderId, to });
+  };
+
   const execute = async (commands: readonly SagaCommand[]): Promise<void> => {
     const compensations: CompensationCommand[] = [];
-    for (const command of commands) {
+    const queue = [...commands];
+    for (let command = queue.shift(); command; command = queue.shift()) {
       switch (command.type) {
         case 'CHANGE_ORDER': {
           const { type: _type, ...change } = command;
-          const written = await activities.applyOrderChange({ orderId, ...change });
-          if (written === 'stale') log.warn('saga order change found the order elsewhere', { orderId, to: change.to });
+          if (fewerActivities && queue[0]?.type === 'COMMIT_STOCK') {
+            queue.shift();
+            const { written, committed } = await activities.confirmAndCommitStock({ orderId, ...change });
+            warnIfStale(written, change.to);
+            apply(onCommitResult(state, committed));
+            break;
+          }
+          // Only PAID may be a local activity: nothing can change the saga's course once the money is
+          // taken. Any other write could be run again by a retried workflow task after a signal or a
+          // cancel has already sent the saga elsewhere, and the order would disagree with it.
+          const runLocally = fewerActivities && change.to === OrderStatus.PAID;
+          const { applyOrderChange } = runLocally ? localActivities : activities;
+          warnIfStale(await applyOrderChange({ orderId, ...change }), change.to);
           break;
         }
         case 'VERIFY_AUTHORIZATION':
@@ -150,7 +171,7 @@ export async function CheckoutSaga(input: CheckoutSagaInput): Promise<CheckoutSt
 
   const reserveStock = async (): Promise<ReserveOutcome> => {
     const tried = await attemptTry();
-    const written = await applyTryResult(
+    const written = await localActivities.applyTryResult(
       tried === 'HELD'
         ? { orderId, outcome: tried, reason: null }
         : { orderId, outcome: tried, reason: finalizeReasonOf(compensationReasonForTry(tried)) },

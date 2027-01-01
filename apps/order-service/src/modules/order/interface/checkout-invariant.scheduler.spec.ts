@@ -1,6 +1,7 @@
 import type { SchedulerRegistry } from '@nestjs/schedule';
 import type { ClsService } from 'nestjs-cls';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ShutdownService, ShutdownStep } from '@jcool/platform/health';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import type { CheckoutInvariantRun, RunCheckoutInvariantsUseCase } from '../application/use-cases';
@@ -25,15 +26,21 @@ const CLEAN: CheckoutInvariantRun = {
 function build(enabled = true, execute = vi.fn().mockResolvedValue(CLEAN)) {
   const registry = { addInterval: vi.fn(), deleteInterval: vi.fn(), doesExist: vi.fn().mockReturnValue(true) };
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  const registerStep = vi.fn<(step: ShutdownStep) => void>();
+  const stop = () => registerStep.mock.calls[0][0].run();
   const scheduler = new CheckoutInvariantScheduler(
     { execute } as unknown as RunCheckoutInvariantsUseCase,
     fakeConfigService({ checkoutSaga: { invariant: { enabled, intervalMs: INTERVAL_MS } } }),
     registry as unknown as SchedulerRegistry,
     { run: (fn: () => unknown) => fn(), set: vi.fn() } as unknown as ClsService,
+    { registerStep } as unknown as ShutdownService,
     fakePinoLogger(logger),
   );
-  return { scheduler, registry, logger, execute };
+  return { scheduler, registry, logger, execute, stop };
 }
+
+const runsFor = (ms: number) =>
+  vi.fn(() => new Promise<CheckoutInvariantRun>((resolve) => setTimeout(() => resolve(CLEAN), ms)));
 
 describe('CheckoutInvariantScheduler', () => {
   beforeEach(() => {
@@ -52,7 +59,52 @@ describe('CheckoutInvariantScheduler', () => {
 
     expect(registry.addInterval).toHaveBeenCalledWith('checkout-invariant-checker', expect.anything());
     expect(execute).toHaveBeenCalledOnce();
-    expect(logger.info).toHaveBeenLastCalledWith({ result: 'ok', checked: 3 }, expect.any(String));
+    expect(logger.info).toHaveBeenLastCalledWith({ result: 'ok', checked: 3, durationMs: 0 }, expect.any(String));
+  });
+
+  it('waits at shutdown for the page being read, and starts no other run', async () => {
+    const { scheduler, execute, stop } = build(
+      true,
+      vi.fn(
+        (signal?: AbortSignal) =>
+          new Promise<CheckoutInvariantRun>((resolve) =>
+            signal?.addEventListener('abort', () => setTimeout(() => resolve(CLEAN), 200)),
+          ),
+      ),
+    );
+    scheduler.onModuleInit();
+    const run = scheduler.tick();
+    let stopped = false;
+
+    const stopping = stop().then(() => (stopped = true));
+    await vi.advanceTimersByTimeAsync(199);
+    expect(stopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all([stopping, run]);
+    await scheduler.tick();
+
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it('tells a running check to stop before the shutdown steps begin', () => {
+    const { scheduler, execute } = build(true, runsFor(1_000));
+    scheduler.onModuleInit();
+    void scheduler.tick();
+
+    scheduler.onModuleDestroy();
+
+    expect(execute.mock.calls[0]?.[0]).toMatchObject({ aborted: true });
+  });
+
+  it('gives up waiting at shutdown after two seconds', async () => {
+    const { scheduler, stop } = build(true, runsFor(60_000));
+    scheduler.onModuleInit();
+    void scheduler.tick();
+
+    const stopping = stop();
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    await expect(stopping).resolves.toBeUndefined();
   });
 
   it('starts no timer when disabled', async () => {

@@ -24,6 +24,7 @@ import { CheckoutStockGate } from '../checkout-stock-gate';
 import { CheckoutUnavailableError } from '../checkout-unavailable.error';
 import { CART_SNAPSHOT_READER, type CartSnapshotReaderPort } from '../ports/cart-snapshot.port';
 import { CATALOG_QUERY, type CatalogQueryPort, type OrderSkuView } from '../ports/catalog-query.port';
+import { CHECKOUT_RATE_LIMIT, type CheckoutRateLimitPort } from '../ports/checkout-rate-limit.port';
 import {
   CHECKOUT_SAGA_ENGINE,
   CheckoutEngineUnavailableError,
@@ -63,6 +64,7 @@ export class CheckoutOrderUseCase {
     @Inject(CHECKOUT_SAGA_ENGINE) private readonly engine: CheckoutSagaEnginePort,
     @Inject(IDEMPOTENCY_STORE) private readonly idempotencyStore: IdempotencyStorePort,
     private readonly gate: CheckoutStockGate,
+    @Inject(CHECKOUT_RATE_LIMIT) private readonly rateLimit: CheckoutRateLimitPort,
     @Inject(ID_GENERATOR) private readonly idGenerator: IdGeneratorPort,
     @Inject(METRICS) private readonly metrics: MetricsPort,
     config: ConfigService,
@@ -100,19 +102,18 @@ export class CheckoutOrderUseCase {
         currency,
       });
     }
+    // First, so a user at the cap takes neither a turn of the rate nor a place at the gate from another buyer.
+    const inFlight = await this.orderRepo.countInFlight(userId);
+    if (inFlight >= MAX_PENDING_ORDERS_PER_USER) {
+      throw this.tooManyPending(userId, inFlight);
+    }
     if (this.gate.active) {
-      return this.placeThroughGate(draft, idempotency);
+      return this.placeThroughGate(draft, idempotency, inFlight);
     }
     return this.settle(await this.createReserving({ order: draft, idempotencyKey: idempotency.key }), idempotency);
   }
 
-  private async placeThroughGate(draft: Order, idempotency: IdempotencyContext): Promise<OrderView> {
-    // First, so a user at the cap never takes a place another buyer could have used.
-    const inFlight = await this.orderRepo.countInFlight(draft.userId);
-    if (inFlight >= MAX_PENDING_ORDERS_PER_USER) {
-      throw this.tooManyPending(draft.userId, inFlight);
-    }
-
+  private async placeThroughGate(draft: Order, idempotency: IdempotencyContext, inFlight: number): Promise<OrderView> {
     const ids = await this.idGenerator.mint(1 + draft.items.length);
     const [orderId] = ids;
     const decision = await this.gate.admit(orderId, draft);
@@ -190,6 +191,7 @@ export class CheckoutOrderUseCase {
   }
 
   private async createReserving(input: CreateReservingInput): Promise<ReservingCreateResult> {
+    await this.rateLimit.spend();
     try {
       return await this.orderRepo.createReserving(input);
     } catch (error) {

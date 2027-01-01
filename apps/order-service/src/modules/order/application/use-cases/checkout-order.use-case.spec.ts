@@ -90,6 +90,7 @@ function build(
   const countInFlight = vi.fn().mockResolvedValue(opts.inFlight ?? 0);
   const admit = vi.fn<StockGatePort['admit']>().mockResolvedValue(opts.decision ?? 'ADMITTED');
   const cancel = vi.fn<StockGatePort['cancel']>().mockResolvedValue(undefined);
+  const spendRate = vi.fn().mockResolvedValue(undefined);
   const mint = vi.fn<(count?: number) => Promise<string[]>>((count = 1) =>
     Promise.resolve(Array.from({ length: count }, (_, i) => `minted-${i + 1}`)),
   );
@@ -131,13 +132,24 @@ function build(
     engine,
     store,
     new CheckoutStockGate({ admit, cancel }, metrics, config),
+    { hasRoom: vi.fn(), spend: spendRate, recordRefusal: vi.fn() },
     { mint },
     metrics,
     config,
     cls,
     fakePinoLogger(),
   );
-  const spies = { createReserving, findById, findByIdempotencyKey, countInFlight, getLines, mint, admit, cancel };
+  const spies = {
+    createReserving,
+    findById,
+    findByIdempotencyKey,
+    countInFlight,
+    getLines,
+    mint,
+    admit,
+    cancel,
+    spendRate,
+  };
   return { useCase, spies: { ...spies, reserve, markCompleted }, metrics };
 }
 
@@ -431,13 +443,51 @@ describe('CheckoutOrderUseCase', () => {
     await expect(useCase.execute('u1')).rejects.toBe(boom);
   });
 
+  describe('the checkout rate', () => {
+    it('still returns the order the key already placed, spending nothing of the rate', async () => {
+      const { useCase, spies } = build({ placedUnderKey: savedOrder(OrderStatus.PENDING, 'order-earlier') });
+
+      await expect(useCase.execute('u1')).resolves.toMatchObject({ id: 'order-earlier' });
+      expect(spies.spendRate).not.toHaveBeenCalled();
+    });
+
+    it('spends nothing of the rate on a checkout that cannot become an order', async () => {
+      const hopeless: Parameters<typeof build>[0][] = [
+        { lines: [] },
+        { views: [] },
+        { lines: [{ skuId: SKU, quantity: 1 }], views: [skuView({ unitPriceMinor: 1 })] },
+        { gateMode: 'enforce', decision: 'SOLD_OUT' },
+        { gateMode: 'enforce', inFlight: 3 },
+        { gateMode: 'off', inFlight: 3 },
+      ];
+
+      for (const opts of hopeless) {
+        const { useCase, spies } = build(opts);
+
+        await expect(useCase.execute('u1')).rejects.toBeInstanceOf(HttpException);
+        expect(spies.spendRate).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each(['off', 'shadow', 'enforce'] as const)(
+      'spends one turn per new order with the gate %s',
+      async (gateMode) => {
+        const { useCase, spies } = build({ gateMode });
+
+        await useCase.execute('u1');
+
+        expect(spies.spendRate).toHaveBeenCalledOnce();
+      },
+    );
+  });
+
   describe('through the stock gate', () => {
-    it('asks nothing of the gate, nor reads anything for it, when it is off', async () => {
+    it('asks nothing of the gate when it is off', async () => {
       const { useCase, spies } = build();
 
       await useCase.execute('u1');
 
-      for (const spy of [spies.admit, spies.cancel, spies.countInFlight, spies.mint]) {
+      for (const spy of [spies.admit, spies.cancel, spies.mint]) {
         expect(spy).not.toHaveBeenCalled();
       }
     });

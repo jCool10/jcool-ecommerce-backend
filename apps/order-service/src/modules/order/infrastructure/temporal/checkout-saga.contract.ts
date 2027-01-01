@@ -95,6 +95,8 @@ export interface CheckoutSagaActivityFunctions {
   applyOrderChange(input: ApplyOrderChangeInput): Promise<SagaWriteResult>;
   verifyAuthorization(input: { orderId: string; paymentId: string }): Promise<AuthorizationVerdict>;
   commitStock(input: { orderId: string }): Promise<CommitOutcome>;
+  /** The CONFIRMING write and the stock commit behind it as one activity; both halves are safe to run again. */
+  confirmAndCommitStock(input: ApplyOrderChangeInput): Promise<{ written: SagaWriteResult; committed: CommitOutcome }>;
   capturePayment(input: { orderId: string }): Promise<SettledCaptureOutcome>;
   releaseStock(input: CompensationInput): Promise<void>;
   restock(input: CompensationInput): Promise<void>;

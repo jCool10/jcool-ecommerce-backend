@@ -64,6 +64,7 @@ const DEFAULTS: Required<Script> = {
   applyOrderChange: () => Promise.resolve('applied'),
   verifyAuthorization: () => Promise.resolve('VERIFIED'),
   commitStock: () => Promise.resolve('APPLIED'),
+  confirmAndCommitStock: () => Promise.resolve({ written: 'applied', committed: 'APPLIED' }),
   capturePayment: () => Promise.resolve('CAPTURED'),
   releaseStock: () => Promise.resolve(),
   restock: () => Promise.resolve(),
@@ -417,14 +418,15 @@ describe('CheckoutSaga workflow (dev server, stub activities)', () => {
         'tryReserve',
         'applyTryResult',
         'verifyAuthorization',
-        'applyOrderChange',
-        'commitStock',
+        'confirmAndCommitStock',
         'capturePayment',
         'applyOrderChange',
       ]);
       expect(inputsOf(input.orderId, 'verifyAuthorization')).toEqual([{ orderId: input.orderId, paymentId: 'pay-1' }]);
-      expect(inputsOf(input.orderId, 'applyOrderChange')).toEqual([
+      expect(inputsOf(input.orderId, 'confirmAndCommitStock')).toEqual([
         { orderId: input.orderId, from: [OrderStatus.PENDING], to: OrderStatus.CONFIRMING, reason: null },
+      ]);
+      expect(inputsOf(input.orderId, 'applyOrderChange')).toEqual([
         {
           orderId: input.orderId,
           from: [OrderStatus.CONFIRMING],
@@ -488,7 +490,7 @@ describe('CheckoutSaga workflow (dev server, stub activities)', () => {
         await authorize(input.orderId, authorization({ paymentId: `forged-${expected}` }));
         await waitFor(() => inputsOf(input.orderId, 'verifyAuthorization').length === expected);
         await sleep(300);
-        expect(namesOf(input.orderId)).not.toContain('commitStock');
+        expect(namesOf(input.orderId)).not.toContain('confirmAndCommitStock');
         await expect(viewOf(input.orderId)).resolves.toMatchObject({ step: 'AWAITING_AUTH' });
       }
 
@@ -534,7 +536,9 @@ describe('CheckoutSaga workflow (dev server, stub activities)', () => {
     });
 
     it('fails the order and voids the payment when the stock commit conflicts', async () => {
-      const input = script(sagaInput(), { commitStock: () => Promise.resolve('CONFLICT') });
+      const input = script(sagaInput(), {
+        confirmAndCommitStock: () => Promise.resolve({ written: 'applied', committed: 'CONFLICT' }),
+      });
       await reserve(input);
 
       await authorize(input.orderId, authorization());
@@ -645,9 +649,9 @@ describe('CheckoutSaga workflow (dev server, stub activities)', () => {
     });
 
     it('refuses a cancel once the payment is being taken', async () => {
-      const commitGate = hold('APPLIED');
+      const commitGate = hold({ written: 'applied', committed: 'APPLIED' });
       const captureGate = hold('CAPTURED');
-      const input = script(sagaInput(), { commitStock: commitGate.impl, capturePayment: captureGate.impl });
+      const input = script(sagaInput(), { confirmAndCommitStock: commitGate.impl, capturePayment: captureGate.impl });
       await reserve(input);
       await authorize(input.orderId, authorization());
 
@@ -683,7 +687,7 @@ describe('CheckoutSaga workflow (dev server, stub activities)', () => {
       verifyGate.release();
 
       await expect(resultOf(input.orderId)).resolves.toBe('COMPENSATED');
-      expect(namesOf(input.orderId)).not.toContain('commitStock');
+      expect(namesOf(input.orderId)).not.toContain('confirmAndCommitStock');
       expect(inputsOf(input.orderId, 'applyOrderChange')).toHaveLength(1);
     });
   });

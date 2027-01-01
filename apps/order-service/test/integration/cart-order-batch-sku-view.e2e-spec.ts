@@ -139,7 +139,7 @@ describe('Batch SKU view (integration, real Postgres + Redis)', () => {
       const refused = await request(server()).post('/orders').set(authHeader(token)).set(key);
 
       expect(refused.status).toBe(503);
-      expect(refused.headers['retry-after']).toBe('5');
+      expect(refused.headers['retry-after']).toBe('7');
       expect(await orderRows()).toEqual([]);
 
       api.clearFault('cartLines');

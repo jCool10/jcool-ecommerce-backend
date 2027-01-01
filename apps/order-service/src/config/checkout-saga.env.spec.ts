@@ -1,6 +1,8 @@
 import 'reflect-metadata';
 import { describe, expect, it } from 'vitest';
 import { NodeEnv } from '@jcool/platform/config';
+import { ORDER_THROTTLE, USER_THROTTLER } from '@jcool/platform/throttler';
+import { CHECKOUT_SAGA_DEFAULTS } from './checkout-saga.config';
 import { validate } from './env.validation';
 
 const BASE_ENV = {
@@ -78,6 +80,8 @@ describe('checkout saga env', () => {
       ['CHECKOUT_RETRY_AFTER_SEC', '1', true],
       ['CHECKOUT_MAX_IN_FLIGHT', '-1', false],
       ['CHECKOUT_MAX_IN_FLIGHT', '0', true],
+      ['CHECKOUT_ADMIT_PER_SEC', '-1', false],
+      ['CHECKOUT_ADMIT_PER_SEC', '0', true],
       ['SAGA_AUTH_GRACE_SEC', '-1', false],
       ['SAGA_AUTH_GRACE_SEC', '0', true],
       ['SAGA_ACTIVITY_TIMEOUT_MS', '999', false],
@@ -93,6 +97,8 @@ describe('checkout saga env', () => {
       ['TEMPORAL_WORKER_SHUTDOWN_GRACE_MS', '0', true],
       ['TEMPORAL_WORKER_SHUTDOWN_FORCE_MS', '-1', false],
       ['TEMPORAL_WORKER_SHUTDOWN_FORCE_MS', '0', true],
+      ['TEMPORAL_MAX_CACHED_WORKFLOWS', '1', false],
+      ['TEMPORAL_MAX_CACHED_WORKFLOWS', '2', true],
       ['TEMPORAL_NAMESPACE', '', false],
       ['TEMPORAL_TASK_QUEUE', '', false],
       ['TEMPORAL_WORKFLOW_BUNDLE_PATH', '', false],
@@ -252,6 +258,12 @@ describe('checkout saga env', () => {
         /REFUND_PENDING_POLL_MAX_MS \(600000\) must be at least REFUND_PENDING_POLL_BASE_MS \(900000\)/,
       );
       expectValid({ ...BASE_ENV, REFUND_PENDING_POLL_BASE_MS: '1000', REFUND_PENDING_POLL_MAX_MS: '600000' });
+    });
+
+    it('asks a refused buyer to wait long enough to stay under their own throttle', () => {
+      const { limit, ttl } = ORDER_THROTTLE[USER_THROTTLER];
+
+      expect(CHECKOUT_SAGA_DEFAULTS.CHECKOUT_RETRY_AFTER_SEC * 1000 * limit).toBeGreaterThan(ttl);
     });
 
     // One queue worker here, order-events, at QUEUE_WORKER_CONCURRENCY.

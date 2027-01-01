@@ -41,7 +41,7 @@ describe('CheckoutAdmissionMiddleware', () => {
     expect(over.res.status).toHaveBeenCalledWith(503);
     expect(over.res.setHeader).toHaveBeenCalledWith('Retry-After', '5');
     expect(over.res.json).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 503, path: '/orders' }));
-    expect(refused.inc).toHaveBeenCalledOnce();
+    expect(refused.inc).toHaveBeenCalledExactlyOnceWith({ limit: 'in_flight' });
   });
 
   it('gives the place back once per closed response', () => {

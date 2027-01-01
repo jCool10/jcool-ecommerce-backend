@@ -1,5 +1,6 @@
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, lt, lte, notInArray, sql, type SQL } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DRIZZLE, type DrizzleDB, type DrizzleTx } from '../../../database';
 import { ID_GENERATOR, type IdGeneratorPort } from '../../../shared/identity/id-generator.port';
 import { OUTBOX_WRITER, type OutboxWriterPort } from '@jcool/messaging/outbox-port';
@@ -56,7 +57,9 @@ const adminFilter = ({ status, userId }: AdminOrderFilter) =>
   );
 
 // Rendered by Postgres, not read back as a Date, so the cursor keeps the microseconds.
-const cursorText = sql<string>`to_char(${orders.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+const microsecondText = (column: AnyPgColumn) =>
+  sql<string>`to_char(${column} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+const cursorText = microsecondText(orders.createdAt);
 const LIST_SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
 type ListRow = { order: OrderRow; cursorAt: string };
 
@@ -373,14 +376,13 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
     after: SettledSagaOrderCursor | null,
     limit: number,
   ): Promise<SettledSagaOrder[]> {
-    // Keyed at the cursor's millisecond precision: on a microsecond stamp written by SQL, a cursor
-    // read back as a Date would sort before its own row and return the same page forever.
-    const finalizedMs = sql`date_trunc('milliseconds', ${orders.finalizedAt})`;
+    // Ordered and compared on the bare column, so each page starts inside the index rather than reading
+    // the window again from its beginning.
     const rows = await this.db
       .select({
         id: orders.id,
         status: orders.status,
-        finalizedAt: finalizedMs.mapWith(orders.finalizedAt),
+        finalizedAt: microsecondText(orders.finalizedAt),
         updatedAt: orders.updatedAt,
       })
       .from(orders)
@@ -391,11 +393,11 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
           gte(orders.finalizedAt, from),
           lte(orders.finalizedAt, to),
           after
-            ? sql`(${finalizedMs}, ${orders.id}) > (${after.finalizedAt.toISOString()}::timestamptz, ${after.id})`
+            ? sql`(${orders.finalizedAt}, ${orders.id}) > (${after.finalizedAt}::timestamptz, ${after.id}::uuid)`
             : undefined,
         ),
       )
-      .orderBy(asc(finalizedMs), asc(orders.id))
+      .orderBy(asc(orders.finalizedAt), asc(orders.id))
       .limit(limit);
     return rows as SettledSagaOrder[];
   }

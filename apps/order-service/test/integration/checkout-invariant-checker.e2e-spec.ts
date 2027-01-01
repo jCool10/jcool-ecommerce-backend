@@ -150,7 +150,7 @@ describe('Checkout invariant checker (integration, real Postgres and Temporal)',
     await expect(check()).resolves.toEqual({ result: 'ok', checked: 0, violations: NONE });
   });
 
-  it('reads every batch, keyed on the millisecond, whatever order the ids come in', async () => {
+  it('reads every batch to the microsecond, whatever order the ids come in', async () => {
     // Settled in the reverse of id order, and the middle three inside one millisecond, apart only in
     // microseconds: Postgres keeps those, a JS Date cursor cannot.
     const offsetsSec = [0, 1.0001, 1.0002, 1.0003, 5.0004];

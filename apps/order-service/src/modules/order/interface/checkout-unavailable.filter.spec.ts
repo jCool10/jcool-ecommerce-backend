@@ -4,12 +4,17 @@ import type { ClsService } from 'nestjs-cls';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeConfigService } from '@jcool/testing/fake-config.service';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
-import { CheckoutReadUnavailableError, CheckoutUnavailableError } from '../application/checkout-unavailable.error';
+import {
+  CheckoutOverloadedError,
+  CheckoutReadUnavailableError,
+  CheckoutUnavailableError,
+} from '../application/checkout-unavailable.error';
 import { AdminOrderController } from './admin-order.controller';
 import { CheckoutUnavailableFilter } from './checkout-unavailable.filter';
 import { OrderController } from './order.controller';
 
-vi.mock('@sentry/nestjs', () => ({ captureException: vi.fn() }));
+const captureException = vi.hoisted(() => vi.fn());
+vi.mock('@sentry/nestjs', () => ({ captureException }));
 
 const cls = { isActive: () => true, getId: () => 'req-1', get: () => undefined } as unknown as ClsService;
 
@@ -75,7 +80,28 @@ describe('CheckoutUnavailableFilter', () => {
     expect(Reflect.getMetadata(FILTER_CATCH_EXCEPTIONS, CheckoutUnavailableFilter)).toEqual([
       CheckoutUnavailableError,
       CheckoutReadUnavailableError,
+      CheckoutOverloadedError,
     ]);
+  });
+
+  it('answers a checkout over the rate 503 with Retry-After, and logs and reports nothing', () => {
+    logger.error.mockClear();
+    captureException.mockClear();
+    const { host, response, headers } = makeHost();
+
+    filter.catch(new CheckoutOverloadedError(), host);
+
+    expect(headers.get('retry-after')).toBe('5');
+    expect(response.status).toHaveBeenCalledWith(503);
+    expect(response.json).toHaveBeenCalledExactlyOnceWith({
+      statusCode: 503,
+      path: '/orders',
+      timestamp: expect.any(String) as unknown,
+      requestId: 'req-1',
+      message: 'Checkout is overloaded, retry later',
+    });
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(captureException).not.toHaveBeenCalled();
   });
 
   // On the controller, so it runs after the idempotency interceptor has dropped the IN_PROGRESS key.

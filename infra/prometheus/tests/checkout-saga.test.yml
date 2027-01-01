@@ -558,20 +558,20 @@ tests:
         exp_alerts: []
 
   # Every run errors from the start, so only `result="error"` exists while the order-service is
-  # scraped; the first completed run clears it.
+  # scraped; the first completed runs clear it. Nothing fires in the first hour of the process.
   - interval: 1m
     input_series:
-      - series: 'up{job="jcool-order", instance="order-service:3000"}'
-        values: '1x40'
+      - series: 'process_start_time_seconds{job="jcool-order", instance="order-service:3000"}'
+        values: '0x100'
       - series: 'checkout_invariant_check_total{job="jcool-order", instance="order-service:3000", result="error"}'
-        values: '1+1x40'
+        values: '1+1x100'
       - series: 'checkout_invariant_check_total{job="jcool-order", instance="order-service:3000", result="ok"}'
-        values: '_x30 1+1x10'
+        values: '_x90 1+1x10'
     alert_rule_test:
-      - eval_time: 9m
+      - eval_time: 70m
         alertname: CheckoutInvariantCheckerSilent
         exp_alerts: []
-      - eval_time: 11m
+      - eval_time: 72m
         alertname: CheckoutInvariantCheckerSilent
         exp_alerts: &checker_silent
           - exp_labels:
@@ -579,15 +579,39 @@ tests:
             exp_annotations:
               summary: 'The checkout invariant checker is not completing runs'
               description: 'The order-service is being scraped but the checker has not finished a run: every run is erroring, it never started, or it stopped being scheduled. Until it runs again an order that disagrees with its stock or payment goes unnoticed. RUNBOOK → The checkout saga → CheckoutInvariantCheckerSilent.'
-      - eval_time: 33m
+      - eval_time: 93m
+        alertname: CheckoutInvariantCheckerSilent
+        exp_alerts: []
+
+  # A deploy on a day busy enough for a run to take 28 minutes, the longest the alert allows for.
+  - interval: 1m
+    input_series:
+      - series: 'process_start_time_seconds{job="jcool-order", instance="order-service:3000"}'
+        values: '0x150'
+      - series: 'checkout_invariant_check_total{job="jcool-order", instance="order-service:3000", result="ok"}'
+        values: '_x28 1x27 2x27 3x27 4x27 5x10'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: CheckoutInvariantCheckerSilent
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: CheckoutInvariantCheckerSilent
+        exp_alerts: []
+      - eval_time: 72m
+        alertname: CheckoutInvariantCheckerSilent
+        exp_alerts: []
+      - eval_time: 84m
+        alertname: CheckoutInvariantCheckerSilent
+        exp_alerts: []
+      - eval_time: 145m
         alertname: CheckoutInvariantCheckerSilent
         exp_alerts: []
 
   # The checker completed runs, then only errors: ok and violations stay flat for 30 minutes.
   - interval: 1m
     input_series:
-      - series: 'up{job="jcool-order", instance="order-service:3000"}'
-        values: '1x70'
+      - series: 'process_start_time_seconds{job="jcool-order", instance="order-service:3000"}'
+        values: '-7200x70'
       - series: 'checkout_invariant_check_total{job="jcool-order", instance="order-service:3000", result="ok"}'
         values: '0+1x20 20x50'
       - series: 'checkout_invariant_check_total{job="jcool-order", instance="order-service:3000", result="violations"}'
@@ -607,6 +631,8 @@ tests:
     input_series:
       - series: 'up{job="jcool-order", instance="order-service:3000"}'
         values: '1x20 0x60'
+      - series: 'process_start_time_seconds{job="jcool-order", instance="order-service:3000"}'
+        values: '-7200x20 _x60'
       - series: 'checkout_invariant_check_total{job="jcool-order", instance="order-service:3000", result="ok"}'
         values: '0+1x20 _x60'
       - series: 'checkout_invariant_check_total{job="jcool-order", instance="order-service:3000", result="violations"}'

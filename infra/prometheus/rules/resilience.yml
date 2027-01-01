@@ -103,8 +103,9 @@ groups:
           summary: 'Rate limit rejecting {{ $labels.route }} on the {{ $labels.tier }} tier'
           description: 'Sustained 429s for 5m. Decide whether this is abuse to be shed or a limit set too tight for a legitimate client.'
 
-      # A page, because nothing else is: a refusal never reaches http_requests_total, so the burn-rate
-      # rules read an overloaded service as a healthy one with less traffic. 0.3/s is the share of the
+      # A page, because nothing else is: a refusal at the door never reaches http_requests_total, so the
+      # burn-rate rules read an overloaded service as a healthy one with less traffic. Only the checkout
+      # rate, limit="rate", refuses behind the door and is counted there as well. 0.3/s is the share of the
       # ~21 req/s baseline (slo-burn-rate.yml) that would page as errors, 14.4 x 0.1%. `or` keeps both
       # sets of series, since only the first carries a method label, and the api has no checkout limit.
       # The window is much shorter than `for`: at 5m a half-minute burst would stay in it long enough to page.
@@ -120,7 +121,7 @@ groups:
           severity: page
         annotations:
           summary: '{{ $labels.job }} is refusing requests it has no room for'
-          description: '{{ $labels.job }} has answered 503 with Retry-After to more than 0.3 requests a second for 5 minutes. The SLO alerts do not see these. It is short of CPU, or something made its requests slower. RUNBOOK → Overload: the api answers 503, or requests wait at the gateway; for checkouts alone, RUNBOOK → Checkouts pile up in the order-service.'
+          description: '{{ $labels.job }} has answered 503 with Retry-After to more than 0.3 requests a second for 5 minutes. Of these the SLO alerts see only checkouts over CHECKOUT_ADMIT_PER_SEC. It is short of CPU, or something made its requests slower. RUNBOOK → Overload: the api answers 503, or requests wait at the gateway; for checkouts alone, RUNBOOK → Checkouts pile up in the order-service.'
 
       # The one path where stampede protection does not hold: the waiter gave up on the rebuild lock
       # and read through, so a hot key under load costs one Postgres query per waiter after all.

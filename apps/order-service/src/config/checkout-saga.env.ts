@@ -60,6 +60,12 @@ export function CheckoutSagaEnv<TBase extends EnvBase>(Base: TBase) {
     CHECKOUT_MAX_IN_FLIGHT?: number;
 
     @IsOptional()
+    @StrictInt()
+    @IsInt()
+    @Min(0)
+    CHECKOUT_ADMIT_PER_SEC?: number;
+
+    @IsOptional()
     @IsStrictBoolean()
     CHECKOUT_REAPER_ENABLED?: string;
 
@@ -144,6 +150,13 @@ export function CheckoutSagaEnv<TBase extends EnvBase>(Base: TBase) {
     @IsInt()
     @Min(0)
     TEMPORAL_WORKER_SHUTDOWN_FORCE_MS?: number;
+
+    // The SDK takes 0 as "no cache" and raises 1 to 2; neither is ever wanted here.
+    @IsOptional()
+    @StrictInt()
+    @IsInt()
+    @Min(2)
+    TEMPORAL_MAX_CACHED_WORKFLOWS?: number;
 
     @IsOptional()
     @IsString()

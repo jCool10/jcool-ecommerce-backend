@@ -109,7 +109,7 @@ describe('configuration: checkout saga', () => {
       minTotalMinor: 20_000,
       tryTimeoutMs: 3000,
       reserveWaitMs: 6000,
-      retryAfterSec: 5,
+      retryAfterSec: 7,
       activityConcurrency: 10,
       localActivityConcurrency: 10,
       temporal: { address: 'localhost:7233', namespace: 'jcool', taskQueue: 'checkout-saga', workerEnabled: true },

@@ -1,23 +1,18 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectMetric, makeCounterProvider } from '@willsoto/nestjs-prometheus';
+import { InjectMetric } from '@willsoto/nestjs-prometheus';
 import type { NextFunction, Request, Response } from 'express';
 import { PinoLogger } from 'nestjs-pino';
 import type { Counter } from 'prom-client';
 import { createLogSampler } from '@jcool/platform/observability';
 import { InFlightSlots } from '@jcool/platform/resilience';
 import type { CheckoutSagaConfig } from '../../../config/checkout-saga.config';
+import { CHECKOUT_ADMISSION_REFUSED_TOTAL } from '../checkout-admission.metric';
+import { checkoutOverloadedBody } from './checkout-overloaded.body';
 
 const LOG_CONTEXT = 'CheckoutAdmission';
 const LOG_SAMPLE_WINDOW_MS = 10_000;
 const CHECKOUT_PATH = /^\/orders\/?$/i;
-
-export const CHECKOUT_ADMISSION_REFUSED_TOTAL = 'checkout_admission_refused_total';
-
-export const CHECKOUT_ADMISSION_METRIC_PROVIDER = makeCounterProvider({
-  name: CHECKOUT_ADMISSION_REFUSED_TOTAL,
-  help: 'Checkouts answered 503 because CHECKOUT_MAX_IN_FLIGHT others were still waiting for their answer.',
-});
 
 /**
  * Admits at most `maxInFlight` checkouts at once; 0 turns the limit off. A checkout waits seconds for
@@ -57,7 +52,7 @@ export class CheckoutAdmissionMiddleware {
   };
 
   private refuse(req: Request, res: Response): void {
-    this.refused.inc();
+    this.refused.inc({ limit: 'in_flight' });
     if (this.shouldLog('refused')) {
       this.logger.warn(
         { inFlight: this.slots.inUse, maxInFlight: this.maxInFlight },
@@ -65,11 +60,6 @@ export class CheckoutAdmissionMiddleware {
       );
     }
     res.setHeader('Retry-After', this.retryAfter);
-    res.status(503).json({
-      statusCode: 503,
-      path: req.url,
-      timestamp: new Date().toISOString(),
-      message: 'Checkout is overloaded, retry later',
-    });
+    res.status(503).json(checkoutOverloadedBody(req.url));
   }
 }

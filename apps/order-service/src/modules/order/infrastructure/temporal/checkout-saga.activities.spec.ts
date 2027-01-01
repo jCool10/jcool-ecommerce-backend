@@ -101,6 +101,23 @@ describe('CheckoutSagaActivities', () => {
     expect(inventory.commit).toHaveBeenCalledWith(ORDER_ID, signal);
   });
 
+  it('commits the stock only once the order is CONFIRMING, and hands both answers back', async () => {
+    const { activities, orders, inventory, env, signal } = build();
+    orders.applyOrderChange.mockResolvedValue('already');
+    inventory.commit.mockResolvedValue('IDEMPOTENT');
+    const change = { orderId: ORDER_ID, from: [OrderStatus.PENDING], to: OrderStatus.CONFIRMING, reason: null };
+
+    await expect(env.run(activities.confirmAndCommitStock, change)).resolves.toEqual({
+      written: 'already',
+      committed: 'IDEMPOTENT',
+    });
+    expect(inventory.commit).toHaveBeenCalledExactlyOnceWith(ORDER_ID, signal);
+
+    orders.applyOrderChange.mockRejectedValue(new Error('database down'));
+    await expect(env.run(activities.confirmAndCommitStock, change)).rejects.toThrow('database down');
+    expect(inventory.commit).toHaveBeenCalledOnce();
+  });
+
   it.each(['CAPTURED', 'IDEMPOTENT', 'NOT_CAPTURABLE'] as const)('returns a %s capture', async (outcome) => {
     const { activities, payment, env, signal } = build();
     payment.capture.mockResolvedValue(outcome);

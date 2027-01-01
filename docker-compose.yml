@@ -636,6 +636,9 @@ services:
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_NAMESPACE: jcool
       TEMPORAL_TASK_QUEUE: checkout-saga
+      TEMPORAL_MAX_CACHED_WORKFLOWS:
+      CHECKOUT_MAX_IN_FLIGHT:
+      CHECKOUT_ADMIT_PER_SEC:
       SMTP_URL: smtp://mailpit:1025
       # Taken from .env, where the app read them before checkout moved here.
       MAIL_FROM:

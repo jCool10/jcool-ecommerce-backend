@@ -24,6 +24,11 @@ import {
 } from '../ports/order-repository.port';
 
 const LOG_CONTEXT = 'RunCheckoutInvariants';
+// A day of 400,000 orders takes minutes of reading, on the same services that take new orders. Resting
+// after every page, not after the run, keeps it from slowing them for those minutes.
+const REST_PER_PAGE_TIME = 3;
+// The reading and its rests have to fit CheckoutInvariantCheckerSilent's 30 minutes.
+const MAX_REST_PER_RUN_MS = 20 * 60_000;
 
 const NO_PAYMENT: PaymentStanding = {
   header: null,
@@ -36,7 +41,7 @@ export type CheckoutInvariantCounts = Record<CheckoutInvariantKind, number>;
 
 export type CheckoutInvariantRun =
   | { result: 'ok' | 'violations'; checked: number; violations: CheckoutInvariantCounts }
-  | { result: 'error'; checked: number; violations: null };
+  | { result: 'error' | 'stopped'; checked: number; violations: null };
 
 /**
  * Reads settled checkout orders against what both participants hold for them and reports what does
@@ -59,18 +64,26 @@ export class RunCheckoutInvariantsUseCase {
     this.settings = config.getOrThrow<CheckoutSagaConfig>('checkoutSaga').invariant;
   }
 
-  async execute(): Promise<CheckoutInvariantRun> {
+  /** `stop` ends the run after the page it is reading; what it had counted is dropped. */
+  async execute(stop?: AbortSignal): Promise<CheckoutInvariantRun> {
     const violations = Object.fromEntries(CHECKOUT_INVARIANT_KINDS.map((kind) => [kind, 0])) as CheckoutInvariantCounts;
     let checked = 0;
     try {
       const window = this.window();
       let after: SettledSagaOrderCursor | null = null;
       let batch: SettledSagaOrder[];
+      let restMs = 0;
+      let restLeftMs = MAX_REST_PER_RUN_MS;
       do {
+        await rest(restMs, stop);
+        if (stop?.aborted) return { result: 'stopped', checked, violations: null };
+        const startedAt = performance.now();
         batch = await this.orderRepo.findTerminalSagaOrdersInWindow(window, after, this.settings.batchSize);
         checked += await this.check(batch, violations);
         const last = batch.at(-1);
         if (last) after = { id: last.id, finalizedAt: last.finalizedAt };
+        restMs = Math.min((performance.now() - startedAt) * REST_PER_PAGE_TIME, restLeftMs);
+        restLeftMs -= restMs;
       } while (batch.length === this.settings.batchSize);
     } catch (error) {
       // A partial count would read as a drop in violations, so the gauges keep the last full run.
@@ -126,4 +139,17 @@ export class RunCheckoutInvariantsUseCase {
     }
     return unmoved.length;
   }
+}
+
+function rest(ms: number, stop?: AbortSignal): Promise<void> {
+  if (ms <= 0 || stop?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      stop?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    stop?.addEventListener('abort', done);
+  });
 }

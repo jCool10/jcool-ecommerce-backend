@@ -357,8 +357,8 @@ export default defineRailway(() => {
       restartPolicyMaxRetries: 5,
       overlapSeconds: 20,
       // The shutdown steps take at most SHUTDOWN_GRACE_PERIOD_MS + Temporal worker grace and force
-      // (defaults) + 1000 stop slack + two 5000 waits closing order-events
-      // = 5000 + 4000 + 4000 + 1000 + 2 × 5000 = 24000 ≤ 30 × 1000 − 1000.
+      // (defaults) + 1000 stop slack + two 5000 waits closing order-events + 2000 for the invariant checker
+      // = 5000 + 4000 + 4000 + 1000 + 2 × 5000 + 2000 = 26000 ≤ 30 × 1000 − 1000.
       drainingSeconds: 30,
     },
     env: {

@@ -233,14 +233,14 @@ describe('Checkout saga and Temporal (integration, real Temporal dev server, fak
       let startedAt = Date.now();
       const refused = await request(server).post('/orders').set(authHeader(buyer)).set(idempotencyKeyHeader());
       expect(refused.status).toBe(503);
-      expect(refused.headers['retry-after']).toBe('5');
+      expect(refused.headers['retry-after']).toBe('7');
       expect(Date.now() - startedAt).toBeLessThan(RESERVE_WAIT_MS + 1000);
       expect((await readStock(app, sku.variantId))?.quantityReserved).toBe(0);
 
       startedAt = Date.now();
       const cancel = await request(server).post(`/orders/${orderId}/cancel`).set(authHeader(token));
       expect(cancel.status).toBe(503);
-      expect(cancel.headers['retry-after']).toBe('5');
+      expect(cancel.headers['retry-after']).toBe('7');
       expect(Date.now() - startedAt).toBeLessThan(CANCEL_WAIT_MS + 1000);
       expect((await readOrder(app, orderId)).status).toBe('PENDING');
 

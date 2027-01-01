@@ -15,7 +15,7 @@ import { E2E_METRICS_TOKEN, metricsAuthHeader, scrapeMetrics } from '../setup/me
 import { sleep } from '../setup/sleep';
 
 const MAX_IN_FLIGHT = 2;
-// Unlike the saga's own 503, which carries CHECKOUT_RETRY_AFTER_SEC (5).
+// Unlike the saga's own 503, which carries CHECKOUT_RETRY_AFTER_SEC (7).
 const SHED_RETRY_AFTER_SEC = '3';
 const ORIGIN = 'https://shop.jcool.test';
 

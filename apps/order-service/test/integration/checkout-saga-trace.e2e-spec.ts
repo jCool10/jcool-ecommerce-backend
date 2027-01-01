@@ -148,7 +148,7 @@ describe('Checkout saga trace (integration, real Temporal, OpenTelemetry SDK in 
       'SignalWithStartWorkflow:CheckoutSaga',
       'HandleSignal:paymentAuthorized',
       'RunActivity:verifyAuthorization',
-      'RunActivity:commitStock',
+      'RunActivity:confirmAndCommitStock',
       'RunActivity:capturePayment',
     ]);
     // The signal handler starts the follow-up commands itself, so they run under its span, not the run's.

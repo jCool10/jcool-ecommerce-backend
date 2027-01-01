@@ -34,7 +34,7 @@ import { sleep } from '../setup/sleep';
 
 const TRY_TIMEOUT_MS = 3000;
 const RESERVE_WAIT_MS = 6000;
-const RETRY_AFTER_SEC = '5';
+const RETRY_AFTER_SEC = '7';
 const SAGA_ENV = {
   SAGA_RETRY_BASE_MS: '100',
   SAGA_RETRY_CAP_MS: '500',

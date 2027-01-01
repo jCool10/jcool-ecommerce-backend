@@ -75,10 +75,12 @@ Besides the platform variables (`NODE_ENV`, `PORT`, `DATABASE_URL`, `DB_*`, `RED
 | `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE` | `localhost:7233`, `jcool`, `checkout-saga` | Required in production. |
 | `TEMPORAL_WORKER_ENABLED` | `true` | |
 | `TEMPORAL_WORKER_SHUTDOWN_GRACE_MS`, `TEMPORAL_WORKER_SHUTDOWN_FORCE_MS` | `4000`, `4000` | Part of the shutdown budget below. |
+| `TEMPORAL_MAX_CACHED_WORKFLOWS` | unset | Open checkouts each worker keeps in memory. Unset, the SDK derives it from the heap limit: 210 in a 1 GB container, where 400 also fit. Past it every step of a checkout replays its history first ([runtime sizing](../../docs/engineering-highlights.md#runtime-sizing)). |
 | `CHECKOUT_MAX_IN_FLIGHT` | `0` (off) | Checkouts waiting for their answer at once, per replica; one more gets `503` with `Retry-After` ([RUNBOOK](../../RUNBOOK.md#checkouts-pile-up-in-the-order-service)). |
+| `CHECKOUT_ADMIT_PER_SEC` | `0` (off) | New orders a second over all replicas, counted in Redis; the rest get the same `503`. Asked before the idempotency key is claimed, so a refusal writes nothing, and spent as the order is written, so a retry of one already placed, or an empty cart, costs nothing. It holds against a lasting crowd only with `CHECKOUT_MAX_IN_FLIGHT` × replicas at three times this or less. Without Redis every checkout is admitted ([RUNBOOK](../../RUNBOOK.md#checkouts-pile-up-in-the-order-service)). |
 | `CHECKOUT_MIN_TOTAL_MINOR` | `20000` | The smallest total an order is taken for, in VND. Stripe refuses a charge worth under about 0.50 USD, and an order it refuses would hold stock nobody can pay for. |
 | Other `CHECKOUT_*`, `SAGA_*` | see `checkout-saga.config.ts` | The payment deadline, the Try and wait budgets, the reaper and the saga's retries. |
-| `CHECKOUT_INVARIANT_*` | enabled, every minute | `CHECKOUT_INVARIANT_NOT_BEFORE` is unset outside a cut-over. |
+| `CHECKOUT_INVARIANT_*` | enabled, every minute; a run rests after each page, so a day of many orders takes longer than that | `CHECKOUT_INVARIANT_NOT_BEFORE` is unset outside a cut-over. |
 | `REFUND_WAIT_MS` | `10000` | How long the admin refund waits for its run before answering `202`. |
 | `REFUND_PENDING_POLL_BASE_MS`, `REFUND_PENDING_POLL_MAX_MS` | `60000`, `3600000` | The backoff for a refund Stripe holds; max must be at least base and at least `600000`, so a month of polling stays inside Temporal's history limit. |
 | `QUEUE_PREFIX` | `bull` | Must equal the payment-service's, or this worker never sees `payment.authorized`. |
@@ -91,7 +93,7 @@ Env validation checks every rule between these at boot, among them `SAGA_ACTIVIT
 
 - 4 × the payment-service's `PAYMENT_CAPTURE_TIMEOUT_MS` + 1000 ≤ `PAYMENT_COMMAND_TIMEOUT_MS`.
 - The inventory-service's `INVENTORY_TRY_LOCK_TIMEOUT_MS` < `CHECKOUT_TRY_TIMEOUT_MS`.
-- `SHUTDOWN_GRACE_PERIOD_MS` + `TEMPORAL_WORKER_SHUTDOWN_GRACE_MS` + `TEMPORAL_WORKER_SHUTDOWN_FORCE_MS` + 1000 + 2 × 5000 (closing the `order-events` worker) ≤ `drainingSeconds` × 1000 − 1000, with `drainingSeconds` 30 in `.railway/railway.ts`: 24000 ≤ 29000 at the defaults.
+- `SHUTDOWN_GRACE_PERIOD_MS` + `TEMPORAL_WORKER_SHUTDOWN_GRACE_MS` + `TEMPORAL_WORKER_SHUTDOWN_FORCE_MS` + 1000 + 2 × 5000 (closing the `order-events` worker) + 2000 (the invariant checker's last page) ≤ `drainingSeconds` × 1000 − 1000, with `drainingSeconds` 30 in `.railway/railway.ts`: 26000 ≤ 29000 at the defaults.
 
 ## Local
 

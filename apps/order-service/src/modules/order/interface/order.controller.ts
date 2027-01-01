@@ -32,6 +32,7 @@ import { OrderQueryService } from '../application/order-query.service';
 import { ApiCheckoutUnavailableResponse, CheckoutUnavailableFilter } from './checkout-unavailable.filter';
 import { CreatePaymentSessionResponseDto } from './dto/create-payment-session.response.dto';
 import { ListOrdersQueryDto } from './dto/list-orders-query.dto';
+import { CheckoutRateInterceptor } from './checkout-rate.interceptor';
 import { OrderResponseDto } from './dto/order-response.dto';
 import { PaginatedOrdersResponseDto } from './dto/paginated-orders-response.dto';
 import { IdempotencyInterceptor } from './idempotency.interceptor';
@@ -59,7 +60,7 @@ export class OrderController {
   // guard so a caller hammering checkout is shed before a key is claimed for it.
   @Throttle(ORDER_THROTTLE)
   @UseGuards(UserThrottlerGuard, RequireIdempotencyKeyGuard)
-  @UseInterceptors(IdempotencyInterceptor)
+  @UseInterceptors(CheckoutRateInterceptor, IdempotencyInterceptor)
   @ApiHeader({
     name: 'Idempotency-Key',
     required: true,

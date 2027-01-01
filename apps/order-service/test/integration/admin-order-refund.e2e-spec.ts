@@ -393,7 +393,7 @@ describe('Admin refund (integration, real Temporal dev server, payment and inven
 
       const res = await settle(admin.accessToken, orderId).expect(503);
 
-      expect(res.headers['retry-after']).toBe('5');
+      expect(res.headers['retry-after']).toBe('7');
       expect(payment.settlementOf(orderId)).toBeUndefined();
     });
 
@@ -432,7 +432,7 @@ describe('Admin refund (integration, real Temporal dev server, payment and inven
       const res = await refund(admin.accessToken, orderId, deadApp);
 
       expect(res.status).toBe(503);
-      expect(res.headers['retry-after']).toBe('5');
+      expect(res.headers['retry-after']).toBe('7');
       expect(Date.now() - startedAt).toBeLessThan(START_WAIT_MS + 1000);
       expect((await readOrder(app, orderId)).status).toBe('PAID');
       expect(payment.calls('refund')).toBe(0);

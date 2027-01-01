@@ -14,6 +14,7 @@ import { type InventoryServiceStub, inventoryServiceStub } from '../setup/invent
 import { E2E_METRICS_TOKEN, scrapeMetrics } from '../setup/metrics.helper';
 
 const ORIGIN = 'https://shop.jcool.test';
+const IN_FLIGHT = { limit: 'in_flight' };
 
 describe('Checkout admission (integration, real Postgres + Temporal)', () => {
   let app: INestApplication;
@@ -24,7 +25,7 @@ describe('Checkout admission (integration, real Postgres + Temporal)', () => {
   beforeAll(async () => {
     ({ app, pool, db } = await createTestAppWithPool({
       CHECKOUT_MAX_IN_FLIGHT: '1',
-      CHECKOUT_RETRY_AFTER_SEC: '7',
+      CHECKOUT_RETRY_AFTER_SEC: '9',
       METRICS_TOKEN: E2E_METRICS_TOKEN,
       CORS_ORIGINS: ORIGIN,
       SAGA_RETRY_BASE_MS: '100',
@@ -93,7 +94,7 @@ describe('Checkout admission (integration, real Postgres + Temporal)', () => {
     const first = await buyer(variantId);
     const late = await buyer(variantId);
     const startSaga = vi.spyOn(sagaEngine(app), 'reserve');
-    const refusedBefore = (await scrapeMetrics(app)).value('checkout_admission_refused_total') ?? 0;
+    const refusedBefore = (await scrapeMetrics(app)).value('checkout_admission_refused_total', IN_FLIGHT) ?? 0;
     inventoryService.hang('try', { times: 1 });
     const held = Promise.allSettled([first.checkout()]);
     await expect.poll(() => inventoryService.calls('try'), { timeout: 5_000 }).toBe(1);
@@ -101,7 +102,7 @@ describe('Checkout admission (integration, real Postgres + Temporal)', () => {
     const refused = await late.checkout();
 
     expect(refused.status).toBe(503);
-    expect(refused.headers['retry-after']).toBe('7');
+    expect(refused.headers['retry-after']).toBe('9');
     expect(refused.headers['access-control-allow-origin']).toBe(ORIGIN);
     // Without it the storefront's script cannot read how long to wait.
     expect(refused.headers['access-control-expose-headers']).toBe('Retry-After');
@@ -109,7 +110,7 @@ describe('Checkout admission (integration, real Postgres + Temporal)', () => {
     const scopes = (await db.select().from(schema.idempotencyKeys)).map(({ scope }) => scope);
     expect(scopes).not.toContain(`user:${late.userId}`);
     expect(startSaga).toHaveBeenCalledOnce();
-    expect((await scrapeMetrics(app)).value('checkout_admission_refused_total')).toBe(refusedBefore + 1);
+    expect((await scrapeMetrics(app)).value('checkout_admission_refused_total', IN_FLIGHT)).toBe(refusedBefore + 1);
     await request(server()).get('/orders').set(authHeader(late.token)).expect(200);
 
     await held;

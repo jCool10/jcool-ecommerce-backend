@@ -68,11 +68,12 @@ export interface ReservingCreateResult {
   order: Order;
 }
 
-/** A settled checkout order as the invariant checker reads it; `finalizedAt` is cut to milliseconds. */
+/** A settled checkout order as the invariant checker reads it. */
 export interface SettledSagaOrder {
   id: string;
   status: TerminalSagaStatus;
-  finalizedAt: Date;
+  /** ISO text with its microseconds, which a Date would drop and the scan would then never get past. */
+  finalizedAt: string;
   /** Moves on every write, so a refund that left and came back between two reads still shows. */
   updatedAt: Date;
 }

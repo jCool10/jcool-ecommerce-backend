@@ -287,7 +287,7 @@ describe('checkout across every service, under real faults', () => {
 
     await stack.waitForOrderStatus(orderId, 'PAID', SAGA_TIMINGS.activityTimeoutMs + SAGA_TIMINGS.retryBaseMs + 5_000);
     expect(await stack.saga.activityRuns(orderId)).toContainEqual({
-      activity: 'commitStock',
+      activity: 'confirmAndCommitStock',
       attempt: 2,
       lastTimeout: 'START_TO_CLOSE',
     });

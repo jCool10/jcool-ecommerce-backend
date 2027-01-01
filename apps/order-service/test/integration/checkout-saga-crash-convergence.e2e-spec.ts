@@ -278,6 +278,28 @@ describe('Checkout saga crash convergence (integration, real Temporal, fake Stri
   );
 
   it(
+    'pays when the order turned CONFIRMING but the stock commit behind it was never sent',
+    async () => {
+      const { sku, orderId } = await placedWithSession(app);
+      const confirming = hangAfter(ordersOf(app), 'applyOrderChange', { orderId });
+      const commit = vi.spyOn(inventoryOf(app), 'commit');
+      await authorizePayment(orderId);
+      await relayAuthorization(app, orderId);
+
+      await confirming.reached;
+      const reachedAt = Date.now();
+      expect((await readOrder(app, orderId)).status).toBe('CONFIRMING');
+      expect(commit).not.toHaveBeenCalled();
+
+      await untilOrderStatus(app, orderId, 'PAID', reachedAt + CONVERGE_MS - Date.now());
+      expect(commit).toHaveBeenCalledOnce();
+      expect(payment.providerCaptures(orderId)).toBe(1);
+      await expectSettledCleanly(app, sku);
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  it(
     'pays once when the capture was applied but its activity never answered',
     async () => {
       const { sku, orderId } = await placedWithSession(app);
@@ -439,6 +461,39 @@ describe('Checkout saga crash convergence: worker restart (integration, two apps
       await expectSettledCleanly(second, sku);
     },
     CASE_TIMEOUT_MS + 20_000,
+  );
+
+  it(
+    'writes order.paid once when the worker dies right after the order turned PAID',
+    async () => {
+      const { sku, orderId } = await placedWithSession(first);
+      const capture = holdCalls(paymentOf(first), 'capture');
+      await authorizePayment(orderId);
+      await relayAuthorization(first, orderId);
+      await capture.waitForCalls(1);
+      const paid = hangAfter(ordersOf(first), 'applyOrderChange', { orderId });
+      capture.release();
+      await paid.reached;
+      expect((await readOrder(first, orderId)).status).toBe('PAID');
+
+      await first.close();
+      firstClosed = true;
+      ({ app: second } = await createTestAppWithPool(CRASH_ENV));
+      const rewritten = vi.spyOn(ordersOf(second), 'applyOrderChange');
+
+      await expect(
+        Promise.race([
+          sagaHandle(second, orderId).result(),
+          sleep(WORKFLOW_TASK_TIMEOUT_MS + CONVERGE_MS).then(() => 'still running'),
+        ]),
+      ).resolves.toBe('COMPLETED');
+      expect(rewritten).toHaveBeenCalledOnce();
+      await expect(rewritten.mock.results[0].value).resolves.toBe('already');
+      expect(payment.providerCaptures(orderId)).toBe(1);
+      expect((await orderEventTypes(second, orderId)).filter((type) => type === 'order.paid')).toHaveLength(1);
+      await expectSettledCleanly(second, sku);
+    },
+    WORKFLOW_TASK_TIMEOUT_MS + CASE_TIMEOUT_MS + 20_000,
   );
 
   it(
