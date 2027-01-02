@@ -58,12 +58,12 @@ describe('Checkout admission (integration, real Postgres + Temporal)', () => {
       .options('/orders')
       .set('Origin', ORIGIN)
       .set('Access-Control-Request-Method', 'POST')
-      .set('Access-Control-Request-Headers', 'authorization,idempotency-key')
+      .set('Access-Control-Request-Headers', 'authorization,idempotency-key,prefer')
       .expect(204);
 
     expect(preflight.headers['access-control-allow-origin']).toBe(ORIGIN);
     expect(preflight.headers['access-control-allow-headers'].toLowerCase().split(',')).toEqual(
-      expect.arrayContaining(['authorization', 'idempotency-key']),
+      expect.arrayContaining(['authorization', 'idempotency-key', 'prefer']),
     );
   });
 
@@ -104,8 +104,12 @@ describe('Checkout admission (integration, real Postgres + Temporal)', () => {
     expect(refused.status).toBe(503);
     expect(refused.headers['retry-after']).toBe('9');
     expect(refused.headers['access-control-allow-origin']).toBe(ORIGIN);
-    // Without it the storefront's script cannot read how long to wait.
-    expect(refused.headers['access-control-expose-headers']).toBe('Retry-After');
+    // Without them the storefront's script cannot read how long to wait, or where to follow a queued checkout.
+    expect(refused.headers['access-control-expose-headers'].split(',')).toEqual([
+      'Retry-After',
+      'Location',
+      'Preference-Applied',
+    ]);
     expect((await db.select().from(schema.orders)).map(({ userId }) => userId)).toEqual([first.userId]);
     const scopes = (await db.select().from(schema.idempotencyKeys)).map(({ scope }) => scope);
     expect(scopes).not.toContain(`user:${late.userId}`);

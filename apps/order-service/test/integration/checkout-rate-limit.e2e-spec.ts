@@ -226,6 +226,20 @@ describe('Checkout rate limit (integration, real Redis + Postgres + Temporal)', 
     expect(await ahead()).toBeLessThanOrEqual(1_000 / PER_SEC + 100);
   });
 
+  it('hands out turns at the rate, one line for all replicas, and takes none from who gives up', async () => {
+    await spend();
+    const startedAt = Date.now();
+
+    const turns = await Promise.all([limitOf(app).takeTurn(5_000), limitOf(replica).takeTurn(5_000)]);
+
+    expect(turns).toEqual([true, true]);
+    expect(Date.now() - startedAt).toBeGreaterThan(1_800 / PER_SEC);
+
+    const owed = await redis().get(CHECKOUT_RATE_KEY);
+    expect(await limitOf(app).takeTurn(200)).toBe(false);
+    expect(await redis().get(CHECKOUT_RATE_KEY)).toBe(owed);
+  });
+
   it('lets everything in while Redis is down', async () => {
     await spend();
 

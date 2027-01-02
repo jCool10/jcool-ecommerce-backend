@@ -30,6 +30,7 @@ import {
   TEMPORAL_CONNECTION,
 } from '../../src/modules/order/infrastructure/temporal/temporal.providers';
 import { PG_POOL } from '../../src/database';
+import { CHECKOUT_INTAKE_QUEUE } from '../../src/shared/messaging/order-events.routes';
 import { authHeader } from '../setup/bearer.helper';
 import {
   checkoutSagaStartOf,
@@ -312,7 +313,7 @@ describe('Temporal platform wiring (integration, real Temporal dev server)', () 
       }
     });
 
-    it('lets the order-events worker finish the job it holds before the pool goes', async () => {
+    it('closes both queue workers side by side, once the job in hand is done and before the pool goes', async () => {
       const shutdownApp = await shutdownAppWithWorkersRunning();
       try {
         let finishJob!: () => void;
@@ -353,10 +354,12 @@ describe('Temporal platform wiring (integration, real Temporal dev server)', () 
         expect(readyWhileDraining).toBe(503);
         expect(sequence).toEqual(STEP_SEQUENCE);
         expect(workerWarnings).toEqual([]);
-        expect(closes).toEqual([
-          { queue: ORDER_EVENTS_QUEUE, edge: 'start' },
-          { queue: ORDER_EVENTS_QUEUE, edge: 'end' },
-        ]);
+        // Both start before either ends, so the second queue adds nothing to the drain.
+        expect(closes.map(({ edge }) => edge)).toEqual(['start', 'start', 'end', 'end']);
+        for (const edge of ['start', 'end']) {
+          const queues = closes.filter((close) => close.edge === edge).map(({ queue }) => queue);
+          expect(queues.sort()).toEqual([CHECKOUT_INTAKE_QUEUE, ORDER_EVENTS_QUEUE]);
+        }
         // Well inside the order-service's Railway drainingSeconds (30) less a second.
         expect(tookMs).toBeLessThanOrEqual(CLOSE_BUDGET_MS);
       } finally {

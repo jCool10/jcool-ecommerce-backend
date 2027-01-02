@@ -307,7 +307,7 @@ describe('Retry, backoff and dead-letter queue (integration, real Postgres + Red
       const { out, exitCode } = await runReplayCli('--queue', 'api-events', '--apply');
 
       expect(exitCode).toBe(1);
-      expect(out).toContain('--queue must be one of: order-events (got "api-events")');
+      expect(out).toContain('--queue must be one of: order-events, checkout-intake (got "api-events")');
     });
   });
 });

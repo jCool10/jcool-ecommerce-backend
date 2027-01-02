@@ -26,6 +26,7 @@ const WINDOWS = {
   RETENTION_INBOX_DAYS: '7',
   RETENTION_IDEMPOTENCY_GRACE_SEC: '0',
   RETENTION_REJECTED_ORDER_DAYS: '30',
+  RETENTION_CHECKOUT_INTAKE_DAYS: '30',
 };
 
 // Each table exists to make some retry safe, so every test asserts on the survivor: over-collecting
@@ -90,8 +91,10 @@ describe('Retention sweeps (integration, real Postgres)', () => {
     expect([...registry.names()].sort()).toEqual([
       'messaging:inbox',
       'messaging:outbox',
+      'order:checkout-intakes',
       'order:idempotency-keys',
       'order:rejected-orders',
+      'order:request-keys',
     ]);
   });
 
@@ -202,6 +205,64 @@ describe('Retention sweeps (integration, real Postgres)', () => {
 
       expect(await sweepNamed('order:rejected-orders').sweep(2)).toBe(2);
       expect(await db.select().from(schema.orders)).toHaveLength(1);
+    });
+  });
+
+  describe('order:checkout-intakes and order:request-keys', () => {
+    const intakeRow = (settledAt: Date | null) => ({
+      id: testId(),
+      userId: USER_ID,
+      idempotencyKey: `key-${testId()}`,
+      status: settledAt ? ('EXPIRED' as const) : ('QUEUED' as const),
+      orderId: testId(),
+      currency: 'VND',
+      lines: [{ skuId: testId(), productName: 'Tee', unitPriceMinor: 100_000, quantity: 1 }],
+      createdAt: daysAgo(40),
+      expiresAt: daysAgo(40),
+      settledAt,
+    });
+    const requestKeys = async () =>
+      (await db.select({ key: schema.orderRequestKeys.idempotencyKey }).from(schema.orderRequestKeys)).map(
+        ({ key }) => key,
+      );
+
+    it('collects an ended checkout past the window with its key, and never one still open', async () => {
+      const stale = intakeRow(daysAgo(31));
+      const recent = intakeRow(daysAgo(29));
+      const open = intakeRow(null);
+      await db.insert(schema.checkoutIntakes).values([stale, recent, open]);
+      await db.insert(schema.orderRequestKeys).values(
+        [stale, recent, open].map(({ id, userId, idempotencyKey }) => ({
+          userId,
+          idempotencyKey,
+          intakeId: id,
+          createdAt: daysAgo(40),
+        })),
+      );
+
+      expect(await sweepNamed('order:checkout-intakes').sweep(500)).toBe(1);
+      // The key of a queued checkout goes with the checkout, never ahead of it.
+      expect(await sweepNamed('order:request-keys').sweep(500)).toBe(0);
+
+      const left = await db.select({ id: schema.checkoutIntakes.id }).from(schema.checkoutIntakes);
+      expect(left.map(({ id }) => id).sort()).toEqual([recent.id, open.id].sort());
+      expect((await requestKeys()).sort()).toEqual([recent.idempotencyKey, open.idempotencyKey].sort());
+    });
+
+    it('collects the key of an order by its age, a batch at a time', async () => {
+      const keyRow = (idempotencyKey: string, createdAt: Date) => ({
+        userId: USER_ID,
+        idempotencyKey,
+        orderId: testId(),
+        createdAt,
+      });
+      await db
+        .insert(schema.orderRequestKeys)
+        .values([...[1, 2, 3].map((n) => keyRow(`old-${n}`, daysAgo(31))), keyRow('recent', daysAgo(29))]);
+
+      expect(await sweepNamed('order:request-keys').sweep(2)).toBe(2);
+      expect(await sweepNamed('order:request-keys').sweep(2)).toBe(1);
+      expect(await requestKeys()).toEqual(['recent']);
     });
   });
 

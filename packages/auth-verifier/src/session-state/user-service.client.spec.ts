@@ -80,8 +80,9 @@ describe('UserServiceClient', () => {
   afterEach(() => userService.stop());
 
   it('carries the request id across the hop, and none from a queued job', async () => {
-    await expect(client().userSummary(USER_ID)).resolves.toEqual(SUMMARY);
-    await client(1_000, passThrough, outsideRequest()).userSummary(USER_ID);
+    // The first request of a cold process, which takes over a second on a busy machine.
+    await expect(client(4_000).userSummary(USER_ID)).resolves.toEqual(SUMMARY);
+    await client(4_000, passThrough, outsideRequest()).userSummary(USER_ID);
 
     expect(userService.received.map(({ headers }) => headers['x-request-id'])).toEqual(['req-uuid', undefined]);
   });

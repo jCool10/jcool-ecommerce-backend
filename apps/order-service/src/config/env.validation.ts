@@ -15,6 +15,7 @@ import {
   ThrottleEnv,
   validateEnv,
 } from '@jcool/platform/config';
+import { CheckoutIntakeEnv, assertCheckoutIntakeEnv } from './checkout-intake.env';
 import { CheckoutSagaEnv, assertCheckoutSagaEnv } from './checkout-saga.env';
 import { STOCK_GATE_MODES, type StockGateMode } from './stock-gate.config';
 
@@ -29,7 +30,7 @@ const DURATION_MESSAGE = '$property must be a number with a unit (ms, s, m, h or
 const HTTP_URL = { require_tld: false, require_protocol: true, protocols: ['http', 'https'] };
 
 /** Bounds only; defaults live in configuration.ts. Cross-field rules are in checkout-saga.env.ts. */
-export class EnvironmentVariables extends CheckoutSagaEnv(PlatformEnv) {
+export class EnvironmentVariables extends CheckoutIntakeEnv(CheckoutSagaEnv(PlatformEnv)) {
   @IsOptional()
   @IsString()
   @IsNotEmpty()
@@ -208,5 +209,6 @@ export function validate(config: Record<string, unknown>): EnvironmentVariables 
     );
   }
   assertCheckoutSagaEnv(env);
+  assertCheckoutIntakeEnv(env);
   return env;
 }

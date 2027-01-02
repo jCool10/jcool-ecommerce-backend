@@ -12,21 +12,23 @@ class FakeResponse extends EventEmitter {
   readonly json = vi.fn();
 }
 
-function build(maxInFlight: number) {
+const ASYNC = { prefer: 'respond-async' };
+
+function build(maxInFlight: number, intake = { enabled: false, maxInFlight: 0 }) {
   const refused = { inc: vi.fn() };
   const warn = vi.fn();
   const middleware = new CheckoutAdmissionMiddleware(
-    fakeConfigService({ checkoutSaga: { maxInFlight, retryAfterSec: 5 } }),
+    fakeConfigService({ checkoutSaga: { maxInFlight, retryAfterSec: 5 }, checkoutIntake: intake }),
     refused as unknown as Counter<string>,
     fakePinoLogger({ warn }),
   );
-  const send = (method = 'POST', path = '/orders') => {
+  const send = (method = 'POST', path = '/orders', headers: Record<string, string> = {}) => {
     const res = new FakeResponse();
     const next = vi.fn();
-    middleware.handle({ method, path, url: path } as Request, res as unknown as Response, next);
+    middleware.handle({ method, path, url: path, headers } as unknown as Request, res as unknown as Response, next);
     return { res, next };
   };
-  return { send, refused, warn };
+  return { send, sendAsync: () => send('POST', '/orders', ASYNC), refused, warn };
 }
 
 describe('CheckoutAdmissionMiddleware', () => {
@@ -82,6 +84,23 @@ describe('CheckoutAdmissionMiddleware', () => {
 
     for (let i = 0; i < 100; i++) expect(send().next).toHaveBeenCalledOnce();
     expect(refused.inc).not.toHaveBeenCalled();
+  });
+
+  it('queues a checkout while those that wait for an answer are full, up to a limit of its own', () => {
+    const { send, sendAsync, refused } = build(1, { enabled: true, maxInFlight: 1 });
+    send();
+
+    expect(sendAsync().next).toHaveBeenCalledOnce();
+    expect(sendAsync().next).not.toHaveBeenCalled();
+    expect(refused.inc).toHaveBeenCalledExactlyOnceWith({ limit: 'intake_in_flight' });
+  });
+
+  it('counts an async checkout with the others while the queue is off, as it will wait like them', () => {
+    const { send, sendAsync, refused } = build(1, { enabled: false, maxInFlight: 5 });
+    send();
+
+    expect(sendAsync().next).not.toHaveBeenCalled();
+    expect(refused.inc).toHaveBeenCalledExactlyOnceWith({ limit: 'in_flight' });
   });
 
   it('logs a burst of refusals once', () => {

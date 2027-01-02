@@ -11,15 +11,23 @@ import {
   CheckoutOrderUseCase,
   ForwardPaymentAuthorizationUseCase,
   PayOrderUseCase,
+  ProcessCheckoutIntakeUseCase,
+  QueueCheckoutUseCase,
   ReapReservingOrdersUseCase,
+  RecoverCheckoutIntakesUseCase,
   RefundOrderUseCase,
   RunCheckoutInvariantsUseCase,
   SettleRefundDebtUseCase,
+  SweepCheckoutIntakesUseCase,
   SweepIdempotencyKeysUseCase,
   SweepRejectedOrdersUseCase,
 } from './application/use-cases';
+import { CheckoutCart } from './application/checkout-cart';
+import { CheckoutIntakeQueryService } from './application/checkout-intake-query.service';
 import { CheckoutStockGate } from './application/checkout-stock-gate';
+import { OrderPlacer } from './application/order-placer';
 import { OrderQueryService } from './application/order-query.service';
+import { CHECKOUT_INTAKE_REPOSITORY } from './application/ports/checkout-intake-repository.port';
 import { ORDER_REPOSITORY } from './application/ports/order-repository.port';
 import { CHECKOUT_SAGA_ENGINE } from './application/ports/checkout-saga-engine.port';
 import { ORDER_REFUND_ENGINE } from './application/ports/order-refund-engine.port';
@@ -31,6 +39,8 @@ import { ORDER_INVENTORY_PARTICIPANT } from './application/ports/order-inventory
 import { ORDER_PAYMENT_PARTICIPANT } from './application/ports/order-payment-participant.port';
 import { STOCK_GATE } from './application/ports/stock-gate.port';
 import { USER_CONTACT, type UserContactPort } from './application/ports/user-contact.port';
+import { CHECKOUT_INTAKE_COLLECTOR_PROVIDERS } from './infrastructure/checkout-intake.collector';
+import { DrizzleCheckoutIntakeRepository } from './infrastructure/drizzle-checkout-intake.repository';
 import { DrizzleOrderRepository } from './infrastructure/drizzle-order.repository';
 import { RemoteUserContactAdapter } from './infrastructure/user-contact.adapters';
 import { ApiInternalClient, createApiInternalClient } from './infrastructure/api-internal.http-client';
@@ -53,11 +63,14 @@ import { TemporalRefundOrderEngine } from './infrastructure/temporal/temporal-re
 import { temporalProviders } from './infrastructure/temporal/temporal.providers';
 import { AdminOrderController } from './interface/admin-order.controller';
 import { CheckoutAdmissionModule } from './interface/checkout-admission.module';
+import { CheckoutIntakeInterceptor } from './interface/checkout-intake.interceptor';
+import { CheckoutIntakeRecoveryScheduler } from './interface/checkout-intake-recovery.scheduler';
 import { CheckoutInvariantScheduler } from './interface/checkout-invariant.scheduler';
 import { CheckoutRateInterceptor } from './interface/checkout-rate.interceptor';
 import { CheckoutReservingReaperScheduler } from './interface/checkout-reserving-reaper.scheduler';
 import { OrderController } from './interface/order.controller';
 import { IdempotencyInterceptor } from './interface/idempotency.interceptor';
+import { CheckoutRequestedHandler } from './interface/queue/checkout-requested.handler';
 import { OrderPaidMailHandler } from './interface/queue/order-paid-mail.handler';
 import { OrderRefundedMailHandler } from './interface/queue/order-refunded-mail.handler';
 import { PaymentAuthorizedHandler } from './interface/queue/payment-authorized.handler';
@@ -72,7 +85,9 @@ import { RequireIdempotencyKeyGuard } from './interface/require-idempotency-key.
   controllers: [OrderController, AdminOrderController],
   providers: [
     CheckoutOrderUseCase,
+    CheckoutCart,
     CheckoutStockGate,
+    OrderPlacer,
     PayOrderUseCase,
     CancelOrderUseCase,
     ForwardPaymentAuthorizationUseCase,
@@ -80,11 +95,17 @@ import { RequireIdempotencyKeyGuard } from './interface/require-idempotency-key.
     RefundOrderUseCase,
     RunCheckoutInvariantsUseCase,
     SettleRefundDebtUseCase,
+    QueueCheckoutUseCase,
+    ProcessCheckoutIntakeUseCase,
+    RecoverCheckoutIntakesUseCase,
     // These register themselves with the shared retention registry on init; nothing here drives them.
     SweepIdempotencyKeysUseCase,
     SweepRejectedOrdersUseCase,
+    SweepCheckoutIntakesUseCase,
     OrderQueryService,
+    CheckoutIntakeQueryService,
     { provide: ORDER_REPOSITORY, useClass: DrizzleOrderRepository },
+    { provide: CHECKOUT_INTAKE_REPOSITORY, useClass: DrizzleCheckoutIntakeRepository },
     {
       provide: ApiInternalClient,
       inject: [ConfigService, CircuitBreakerFactory, ClsService, PinoLogger],
@@ -127,11 +148,14 @@ import { RequireIdempotencyKeyGuard } from './interface/require-idempotency-key.
         ),
     },
     RequireIdempotencyKeyGuard,
+    CheckoutIntakeInterceptor,
     CheckoutRateInterceptor,
     IdempotencyInterceptor,
+    CheckoutRequestedHandler,
     PaymentAuthorizedHandler,
     OrderPaidMailHandler,
     OrderRefundedMailHandler,
+    CheckoutIntakeRecoveryScheduler,
     CheckoutReservingReaperScheduler,
     CheckoutInvariantScheduler,
     ...temporalProviders,
@@ -141,11 +165,12 @@ import { RequireIdempotencyKeyGuard } from './interface/require-idempotency-key.
     RefundOrderActivities,
     CheckoutSagaWorker,
     TemporalReadinessCheck,
+    ...CHECKOUT_INTAKE_COLLECTOR_PROVIDERS,
     ...CHECKOUT_SAGA_COLLECTOR_PROVIDERS,
     ...ORDER_REFUNDING_COLLECTOR_PROVIDERS,
     ...ORDER_OVERDUE_COLLECTOR_PROVIDERS,
   ],
-  // For the shared event consumer, which routes an authorization, a confirmation and a refund back here.
-  exports: [PaymentAuthorizedHandler, OrderPaidMailHandler, OrderRefundedMailHandler],
+  // For the event consumers, which route a queued checkout, an authorization, a confirmation and a refund back here.
+  exports: [CheckoutRequestedHandler, PaymentAuthorizedHandler, OrderPaidMailHandler, OrderRefundedMailHandler],
 })
 export class OrderModule {}

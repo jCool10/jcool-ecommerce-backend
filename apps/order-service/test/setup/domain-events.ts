@@ -6,10 +6,11 @@ import { type DomainEventJob, DomainEventProcessor, OutboxRelay, queueToken } fr
 import type { ConsumeResult } from '@jcool/metrics-port';
 import { DRIZZLE, type DrizzleDB } from '../../src/database';
 import { outbox } from '../../src/database/schema';
+import { CHECKOUT_INTAKE_QUEUE } from '../../src/shared/messaging/order-events.routes';
 
 const RELAY_BATCH = 100;
 const QUEUED_STATES = ['waiting', 'delayed', 'prioritized'] as const;
-const CONSUMED_QUEUES = [ORDER_EVENTS_QUEUE];
+const CONSUMED_QUEUES = [ORDER_EVENTS_QUEUE, CHECKOUT_INTAKE_QUEUE];
 
 export interface DrainedEvent {
   eventType: string;

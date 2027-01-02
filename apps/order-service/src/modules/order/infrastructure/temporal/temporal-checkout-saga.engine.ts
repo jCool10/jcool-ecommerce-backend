@@ -42,6 +42,7 @@ import type { CheckoutSaga } from './workflows/checkout-saga.workflow';
 // Not a config knob: every caller retries on its own, a queue job or the next reaper or checker tick.
 export const START_WAIT_MS = 5000;
 const VISIBILITY_WAIT_MS = 5000;
+const PROBE_WAIT_MS = 1000;
 // The checker's batch cap, so one `WorkflowId IN (...)` stays a short query.
 export const MAX_VISIBILITY_IDS = 200;
 
@@ -121,6 +122,16 @@ export class TemporalCheckoutSagaEngine implements CheckoutSagaEnginePort {
       }
       return running;
     });
+  }
+
+  async isReachable(): Promise<boolean> {
+    const { connection } = this.client;
+    try {
+      await connection.withDeadline(Date.now() + PROBE_WAIT_MS, () => connection.workflowService.getSystemInfo({}));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private startOptions(start: CheckoutSagaStart): WorkflowStartOptions<typeof CheckoutSaga> {

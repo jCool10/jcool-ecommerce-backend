@@ -60,6 +60,8 @@ export const STOCK_GATE_DURATION_SECONDS = 'stock_gate_duration_seconds';
 export const STOCK_GATE_REFUSAL_CHECKS_TOTAL = 'stock_gate_refusal_checks_total';
 export const STOCK_GATE_VERDICTS_TOTAL = 'stock_gate_verdicts_total';
 export const STOCK_GATE_WRITE_FAILURES_TOTAL = 'stock_gate_write_failures_total';
+export const CHECKOUT_INTAKE_WAIT_SECONDS = 'checkout_intake_wait_seconds';
+export const CHECKOUT_INTAKE_REQUEUED_TOTAL = 'checkout_intake_requeued_total';
 export const PAYMENT_CAPTURE_CONFLICT_TOTAL = 'payment_capture_conflict_total';
 export const PAYMENT_REFUND_UNTRACKED_TOTAL = 'payment_refund_untracked_total';
 export const PAYMENT_RECONCILE_LAST_SUCCESS_TIMESTAMP_SECONDS = 'payment_reconcile_last_success_timestamp_seconds';
@@ -89,6 +91,8 @@ export const RETENTION_SWEEP_BUCKETS = [0.01, 0.05, 0.1, 0.5, 1, 2.5, 5, 10, 30]
 // A Try spends single-digit ms when its stock row is free; the tail runs to the default lock budget
 // (INVENTORY_TRY_LOCK_TIMEOUT_MS, 2s). A budget raised past 5s lands its slowest Trys in +Inf.
 export const STOCK_RESERVE_BUCKETS = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5];
+// Up to the longest life a queued checkout can be configured to have, 90s and its slack.
+export const CHECKOUT_INTAKE_WAIT_BUCKETS = [1, 2, 5, 10, 15, 20, 30, 45, 60, 75, 90, 120];
 
 /**
  * Eager DI providers, so every metric appears in `/metrics` (HELP/TYPE) before its first
@@ -267,6 +271,16 @@ export const BUSINESS_METRIC_PROVIDERS: Provider[] = [
     name: STOCK_GATE_WRITE_FAILURES_TOTAL,
     help: 'Updates of the stock gate that failed, by op: settle = a level the stock moved to, cancel = the place of an order that will not be held, reconcile = a whole periodic refresh. The gate is off by that much until the next settle, the place lapsing, or the next reconcile.',
     labelNames: ['op'],
+  }),
+  makeHistogramProvider({
+    name: CHECKOUT_INTAKE_WAIT_SECONDS,
+    help: 'Time from accepting a queued checkout to ending it, by how it ended: placed, refused (no stock) or expired (nobody got to it in time).',
+    labelNames: ['outcome'],
+    buckets: CHECKOUT_INTAKE_WAIT_BUCKETS,
+  }),
+  makeCounterProvider({
+    name: CHECKOUT_INTAKE_REQUEUED_TOTAL,
+    help: 'Queued checkouts put back into the queue because an attempt ended without an answer about stock.',
   }),
   makeCounterProvider({
     name: PAYMENT_CAPTURE_CONFLICT_TOTAL,

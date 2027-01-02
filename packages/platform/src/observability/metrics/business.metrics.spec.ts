@@ -75,6 +75,8 @@ describe('BusinessMetrics', () => {
     metrics.recordStockGateVerdict('shadow', 'sold_out', 'held');
     metrics.recordStockGateRefusalCheck('wrong');
     metrics.recordStockGateWriteFailure('settle');
+    metrics.recordCheckoutIntakeSettled('expired', 75);
+    metrics.recordCheckoutIntakeRequeued();
     metrics.recordCaptureConflict();
     metrics.recordRefundOwed('refund_failed');
     metrics.recordRefundUntracked();
@@ -128,6 +130,8 @@ describe('BusinessMetrics', () => {
       'stock_gate_verdicts_total{mode="shadow",decision="sold_out",result="held"} 1',
       'stock_gate_refusal_checks_total{result="wrong"} 1',
       'stock_gate_write_failures_total{op="settle"} 1',
+      'checkout_intake_wait_seconds_sum{outcome="expired"} 75',
+      'checkout_intake_requeued_total 1',
       'payment_capture_conflict_total 1',
       'payment_refund_owed_total{source="refund_failed"} 1',
       'payment_refund_untracked_total 1',

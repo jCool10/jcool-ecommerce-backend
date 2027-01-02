@@ -58,7 +58,8 @@ const config = (overrides: Record<string, unknown> = {}) =>
   fakeConfigService({
     'auth.issuer': ISSUER,
     'auth.audience': AUDIENCE,
-    'userService.timeoutMs': 200,
+    // Long enough for the first request of a cold process on a busy machine.
+    'userService.timeoutMs': 2_000,
     ...overrides,
   });
 
@@ -78,7 +79,8 @@ describe('authVerifierOptions', () => {
 
     afterEach(() => jwks.stop());
 
-    const es256 = () => authVerifierOptions(config({ 'auth.jwksUrl': url }), fakePinoLogger({ warn })).es256;
+    const es256 = (overrides: Record<string, unknown> = {}) =>
+      authVerifierOptions(config({ 'auth.jwksUrl': url, ...overrides }), fakePinoLogger({ warn })).es256;
     const verify = (token: string, { keys, issuer, audience } = es256()) =>
       jwtVerify(token, keys, { algorithms: ['ES256'], issuer, audience });
 
@@ -100,7 +102,7 @@ describe('authVerifierOptions', () => {
         jwks.published = [key.jwk];
         breakIt(jwks);
 
-        const failure = await verify(await sign(key)).then(
+        const failure = await verify(await sign(key), es256({ 'userService.timeoutMs': 200 })).then(
           () => undefined,
           (error: unknown) => error,
         );
@@ -178,7 +180,7 @@ describe('authVerifierOptions', () => {
       it('gives up on an endpoint that never answers at the user-service timeout', async () => {
         const key = await signingKey('k1');
         jwks.published = [key.jwk];
-        const options = es256();
+        const options = es256({ 'userService.timeoutMs': 200 });
         await verify(await sign(key), options);
 
         jwks.hang = true;

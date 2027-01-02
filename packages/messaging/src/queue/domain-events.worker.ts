@@ -42,7 +42,7 @@ export class DomainEventsWorker implements OnModuleInit {
   private queueConnection: Redis | null = null;
 
   private readonly enabled: boolean;
-  private readonly concurrency: number;
+  private readonly concurrency: ReadonlyMap<string, number>;
   private readonly prefix: string;
   private readonly redisUrl: string;
   private readonly backoffMs: number;
@@ -58,7 +58,12 @@ export class DomainEventsWorker implements OnModuleInit {
     private readonly logger: PinoLogger,
   ) {
     this.enabled = config.get<boolean>('queue.workerEnabled') === true;
-    this.concurrency = config.getOrThrow<number>('queue.workerConcurrency');
+    this.concurrency = new Map(
+      [...consumers.values()].map(({ definition }) => [
+        definition.name,
+        config.getOrThrow<number>(definition.concurrencyKey ?? 'queue.workerConcurrency'),
+      ]),
+    );
     this.prefix = config.getOrThrow<string>('queue.prefix');
     this.redisUrl = config.getOrThrow<string>('redis.url');
     this.backoffMs = config.getOrThrow<number>('queue.consumerBackoffMs');
@@ -87,7 +92,7 @@ export class DomainEventsWorker implements OnModuleInit {
       run: () => this.close(),
     });
 
-    this.logger.info({ queues: [...this.consumers.keys()], concurrency: this.concurrency }, 'queue workers started');
+    this.logger.info({ concurrency: Object.fromEntries(this.concurrency) }, 'queue workers started');
   }
 
   private start(queue: string, connection: Redis): RunningWorker {
@@ -101,7 +106,7 @@ export class DomainEventsWorker implements OnModuleInit {
       {
         connection,
         prefix: this.prefix,
-        concurrency: this.concurrency,
+        concurrency: this.concurrency.get(queue),
         // BullMQ consults this only for a type it has no built-in for: the long ladder.
         settings: {
           backoffStrategy: (attemptsMade: number) =>

@@ -11,7 +11,12 @@ import { DomainEventsWorker } from './domain-events.worker';
 
 const redis = vi.hoisted(() => ({ quit: vi.fn<() => Promise<'OK'>>(), disconnect: vi.fn() }));
 const workers = vi.hoisted(() => ({
-  built: [] as { name: string; close: () => Promise<void>; fail: (job: unknown, error: Error) => void }[],
+  built: [] as {
+    name: string;
+    concurrency?: number;
+    close: () => Promise<void>;
+    fail: (job: unknown, error: Error) => void;
+  }[],
   close: (): Promise<void> => Promise.resolve(),
 }));
 
@@ -20,10 +25,15 @@ vi.mock('bullmq', async (importOriginal) => ({
   Worker: class {
     private readonly listeners = new Map<string, (...args: unknown[]) => void>();
     readonly close: () => Promise<void>;
-    constructor(readonly name: string) {
+    constructor(
+      readonly name: string,
+      _process: unknown,
+      options: { concurrency?: number },
+    ) {
       this.close = vi.fn(() => workers.close());
       workers.built.push({
         name,
+        concurrency: options.concurrency,
         close: this.close,
         fail: (job, error) => this.listeners.get('failed')?.(job, error),
       });
@@ -39,6 +49,7 @@ vi.mock('./queue-connection', () => ({ createQueueConnection: () => redis }));
 const CONFIG: Record<string, unknown> = {
   'queue.workerEnabled': true,
   'queue.workerConcurrency': 2,
+  'catalog.concurrency': 7,
   'queue.prefix': 'jcool',
   'redis.url': 'redis://127.0.0.1:6379',
   'queue.consumerBackoffMs': 100,
@@ -116,6 +127,12 @@ describe('DomainEventsWorker shutdown step', () => {
     closeStep([ORDERS, CATALOG]);
 
     expect(workers.built.map(({ name }) => name)).toEqual(['orders', 'catalog']);
+  });
+
+  it('gives a queue its own concurrency when it names one, and the shared one otherwise', () => {
+    closeStep([ORDERS, { ...CATALOG, concurrencyKey: 'catalog.concurrency' } as typeof CATALOG]);
+
+    expect(workers.built.map(({ concurrency }) => concurrency)).toEqual([2, 7]);
   });
 
   // In series, two stuck workers would cost 4 × 5s and outrun the platform's draining window.

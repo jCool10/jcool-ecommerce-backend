@@ -66,4 +66,7 @@ export interface CheckoutSagaEnginePort {
 
   /** Which of these orders, at most 200, still have a run open. Read from visibility, which lags. */
   runningOrderIds(orderIds: string[]): Promise<Set<string>>;
+
+  /** Whether the engine answers at all. Costs it nothing, so it can be asked before every queued checkout. */
+  isReachable(): Promise<boolean>;
 }

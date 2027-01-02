@@ -1,0 +1,49 @@
+# Alerts for the checkout queue. Its depth is read from the rows in order-postgres, so a consumer that
+# is gone shows here as well: nothing takes its turn and the recovery sweep expires what waits.
+groups:
+  - name: checkout-intake
+    rules:
+      # 30 is half of CHECKOUT_INTAKE_MAX_WAIT_SEC at its default. One burst that fills the queue is
+      # worked off within that minute and a little more, so five of them mean demand that stays.
+      - alert: CheckoutIntakeBehind
+        expr: max(checkout_intake_oldest_seconds) > 30
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'Queued checkouts wait over half the longest wait allowed'
+          description: 'The oldest checkout in the queue has been waiting for over 30s at every look for 5 minutes, now {{ $value | humanizeDuration }}. Checkouts come in about as fast as CHECKOUT_ADMIT_PER_SEC lets them out, or the sagas are slower than it; once the queue is full, buyers get 503. RUNBOOK → The checkout queue → CheckoutIntakeBehind.'
+
+      # Buyers were told 202 and got nothing. The first arm sees a series appear with its first
+      # expiries, which increase() leaves out.
+      - alert: CheckoutIntakeExpiring
+        expr: |
+          (
+            sum(checkout_intake_wait_seconds_count{outcome="expired"} unless checkout_intake_wait_seconds_count{outcome="expired"} offset 10m)
+            or
+            sum(increase(checkout_intake_wait_seconds_count{outcome="expired"}[10m]))
+          ) > 5
+        labels:
+          severity: page
+        annotations:
+          summary: 'Queued checkouts expire before their turn'
+          description: '{{ $value | humanize }} checkouts accepted with 202 in the last 10 minutes ended EXPIRED: nobody got to them in time, though the queue takes no more than it should be able to place. Its consumer is not running, Temporal is down, or the sagas settle slower than CHECKOUT_ADMIT_PER_SEC. RUNBOOK → The checkout queue → CheckoutIntakeExpiring.'
+
+      # A checkout that was taken ends within seconds, or within minutes if its Try has to be asked again.
+      - alert: CheckoutIntakeStuck
+        expr: max(checkout_intake_processing_oldest_seconds) > 300
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'A queued checkout was taken and does not end'
+          description: 'The oldest checkout being placed was accepted {{ $value | humanizeDuration }} ago, and the recovery sweep has not been able to end it. Its buyer still sees PROCESSING and it takes one of their three places. Its saga most likely closed while the order was RESERVING. RUNBOOK → The checkout queue → CheckoutIntakeStuck.'
+
+      - alert: CheckoutIntakeMetricsAbsent
+        expr: absent(checkout_intake_oldest_seconds) and on() (count(up{job="jcool-order"} == 1) > 0)
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'The depth of the checkout queue is missing from the order-service'
+          description: 'The order-service is being scraped but reports no checkout_intake_oldest_seconds, so CheckoutIntakeBehind cannot fire: the collector is not registered in the app that owns the metrics registry, or it has not read its database once since boot. RUNBOOK → The checkout saga → Saga metrics absent.'

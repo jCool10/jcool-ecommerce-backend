@@ -14,8 +14,10 @@ import type { ReserveOutcome } from '../../domain/checkout-saga';
 import { Order } from '../../domain/order.entity';
 import { OrderItem } from '../../domain/order-item.entity';
 import { OrderStatus } from '../../domain/order-status';
+import { CheckoutCart } from '../checkout-cart';
 import { CheckoutStockGate } from '../checkout-stock-gate';
 import { CheckoutUnavailableError } from '../checkout-unavailable.error';
+import { OrderPlacer } from '../order-placer';
 import type { CartSnapshotReaderPort, OrderCartLine } from '../ports/cart-snapshot.port';
 import type { CatalogQueryPort, OrderSkuView } from '../ports/catalog-query.port';
 import {
@@ -127,14 +129,12 @@ function build(
 
   const useCase = new CheckoutOrderUseCase(
     repo,
-    cart,
-    catalog,
-    engine,
+    new CheckoutCart(cart, catalog, config),
+    new OrderPlacer(repo, engine, metrics, fakePinoLogger()),
     store,
     new CheckoutStockGate({ admit, cancel }, metrics, config),
-    { hasRoom: vi.fn(), spend: spendRate, recordRefusal: vi.fn() },
+    { hasRoom: vi.fn(), spend: spendRate, takeTurn: vi.fn(), recordRefusal: vi.fn() },
     { mint },
-    metrics,
     config,
     cls,
     fakePinoLogger(),

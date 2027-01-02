@@ -3,7 +3,7 @@ import { cappedBackoffMs, destinationsOf, retryHorizonMs, routeOf } from '@jcool
 import configuration from '../../config/configuration';
 import type { OrderRefundedEvent } from '../../modules/order/domain/events/order-refunded.event';
 import type { OrderFinalizedEvent } from '../../modules/order/domain/order.entity';
-import { ORDER_CONSUMED_QUEUES, ORDER_EVENT_ROUTES } from './order-events.routes';
+import { CHECKOUT_INTAKE, ORDER_CONSUMED_QUEUES, ORDER_EVENT_ROUTES } from './order-events.routes';
 
 const MINUTE_MS = 60_000;
 const LADDER_ENV = [
@@ -24,8 +24,9 @@ const ORDER_EVENT_TYPES = Object.keys({
 } satisfies Record<OrderFinalizedEvent['eventName'] | OrderRefundedEvent['eventName'] | 'order.placed', true>);
 
 describe('order-service event routes', () => {
-  it('sends every order event to order-events, and nothing else', () => {
-    expect(Object.keys(ORDER_EVENT_ROUTES).sort()).toEqual([...ORDER_EVENT_TYPES].sort());
+  it('sends every order event to order-events, and a queued checkout to a queue of its own', () => {
+    expect(Object.keys(ORDER_EVENT_ROUTES).sort()).toEqual([...ORDER_EVENT_TYPES, 'checkout.requested'].sort());
+    expect(routeOf(ORDER_EVENT_ROUTES, 'checkout.requested')?.name).toBe('checkout-intake');
     expect(ORDER_EVENT_TYPES.map((eventType) => routeOf(ORDER_EVENT_ROUTES, eventType)?.name)).toEqual(
       Array(ORDER_EVENT_TYPES.length).fill('order-events'),
     );
@@ -37,11 +38,24 @@ describe('order-service event routes', () => {
     }
   });
 
-  it('consumes order-events alone, under its consumer group and dead-letter queue', () => {
-    expect(destinationsOf(ORDER_EVENT_ROUTES).map(({ name }) => name)).toEqual(['order-events']);
+  it('consumes every queue it publishes to, each under its own consumer group and dead-letter queue', () => {
+    expect(
+      destinationsOf(ORDER_EVENT_ROUTES)
+        .map(({ name }) => name)
+        .sort(),
+    ).toEqual(['checkout-intake', 'order-events']);
     expect(ORDER_CONSUMED_QUEUES.map(({ name, consumer, dlq }) => [name, consumer, dlq])).toEqual([
       ['order-events', 'order-events', 'order-events-dlq'],
+      ['checkout-intake', 'checkout-intake', 'checkout-intake-dlq'],
     ]);
+  });
+
+  // Out of attempts before the checkout expires, its message would be a dead letter about a healthy checkout.
+  it('retries a queued checkout for longer than it can live', () => {
+    const { attempts = 0, backoff } = CHECKOUT_INTAKE.jobOptionsFor('checkout.requested', 15);
+    const { delay = 0 } = backoff as { delay?: number };
+
+    expect(retryHorizonMs(attempts, () => delay)).toBeGreaterThan(90_000 + 15_000);
   });
 });
 

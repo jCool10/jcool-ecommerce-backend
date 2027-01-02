@@ -175,6 +175,9 @@ export type StockGateRefusalCheck = 'right' | 'wrong' | 'unknown' | 'skipped';
 
 export type StockGateWriteOp = 'settle' | 'cancel' | 'reconcile';
 
+/** How a queued checkout ended. `expired` is the one the queue is to blame for. */
+export type CheckoutIntakeOutcome = 'placed' | 'refused' | 'expired';
+
 /**
  * Every `string` parameter below is a Prometheus LABEL: callers pass only bounded values, never an
  * id/email/sku/concrete path (those belong on logs and spans).
@@ -234,6 +237,10 @@ export interface MetricsPort {
   recordStockGateRefusalCheck(result: StockGateRefusalCheck, count?: number): void;
   /** The gate's copy of the stock, or an order's place in it, was not updated. */
   recordStockGateWriteFailure(op: StockGateWriteOp): void;
+  /** One per queued checkout, when it ends. `waitedSeconds` runs from the moment it was accepted. */
+  recordCheckoutIntakeSettled(outcome: CheckoutIntakeOutcome, waitedSeconds: number): void;
+  /** An attempt ended without an answer about stock, and the checkout went back into the queue. */
+  recordCheckoutIntakeRequeued(): void;
   /** Money was captured on a payment the order had already cancelled. Each one needs a human. */
   recordCaptureConflict(): void;
   /** A refund the shop did not issue landed on a captured order; the order still reads paid. */

@@ -9,11 +9,13 @@ evaluation_interval: 15s
 
 tests:
   # The consumer stops: the oldest waiting job ages past a minute and keeps ageing, then the
-  # consumer drains the queue.
+  # consumer drains the queue. Queued checkouts wait as long and are no lag.
   - interval: 1m
     input_series:
       - series: 'messaging_queue_oldest_waiting_seconds{job="jcool-order", instance="order-service:3000", queue="order-events"}'
         values: '0x4 30+60x20 0x10'
+      - series: 'messaging_queue_oldest_waiting_seconds{job="jcool-order", instance="order-service:3000", queue="checkout-intake"}'
+        values: '90x40'
     alert_rule_test:
       - eval_time: 10m
         alertname: MessagingQueueConsumerLagging

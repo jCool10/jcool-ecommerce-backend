@@ -639,6 +639,9 @@ services:
       TEMPORAL_MAX_CACHED_WORKFLOWS:
       CHECKOUT_MAX_IN_FLIGHT:
       CHECKOUT_ADMIT_PER_SEC:
+      # Needs CHECKOUT_ADMIT_PER_SEC, and DB_POOL_MAX of at least 40.
+      CHECKOUT_INTAKE_ENABLED:
+      DB_POOL_MAX: ${ORDER_DB_POOL_MAX:-32}
       SMTP_URL: smtp://mailpit:1025
       # Taken from .env, where the app read them before checkout moved here.
       MAIL_FROM:

@@ -33,7 +33,7 @@ export class CheckoutStockGate {
   ) {
     this.mode = config.getOrThrow<StockGateMode>('stockGate.mode');
     const { tryTimeoutMs, reserveWaitMs } = config.getOrThrow<CheckoutSagaConfig>('checkoutSaga');
-    this.holdMs = Math.min(tryTimeoutMs + reserveWaitMs + HOLD_SLACK_MS, MAX_HOLD_MS);
+    this.holdMs = tryTimeoutMs + reserveWaitMs + HOLD_SLACK_MS;
   }
 
   get active(): boolean {
@@ -45,14 +45,15 @@ export class CheckoutStockGate {
     return this.mode === 'enforce';
   }
 
-  async admit(orderId: string, { userId, items }: Order): Promise<StockGateDecision> {
+  /** `waitMs`: how long the order may wait for its turn before its Try begins. */
+  async admit(orderId: string, { userId, items }: Order, waitMs = 0): Promise<StockGateDecision> {
     const startedAt = performance.now();
     const decision = await this.gate.admit({
       orderId,
       userId,
       lines: items.map(({ skuId, quantity }) => ({ skuId, quantity })),
       userLimit: MAX_PENDING_ORDERS_PER_USER,
-      holdMs: this.holdMs,
+      holdMs: Math.min(this.holdMs + waitMs, MAX_HOLD_MS),
       audit: this.mode === 'shadow',
     });
     this.metrics.observeStockGateDuration((performance.now() - startedAt) / 1000);

@@ -146,11 +146,9 @@ export class IdempotencyInterceptor implements NestInterceptor {
     );
   }
 
+  // The route answers through `@Res()`, so nothing else would send this.
   private replay(record: IdempotencyRecord, response: Response): Observable<unknown> {
-    // Nest's response controller re-applies the route's reflected status (201 for this POST route) to
-    // the emitted value afterward, so this set only bites if that default ever diverges from the
-    // cached status. Caching only 2xx on a 201 route keeps them equal — replay returns the original.
-    response.status(record.responseStatus ?? HttpStatus.OK);
-    return of(record.responseBody);
+    response.status(record.responseStatus ?? HttpStatus.OK).json(record.responseBody);
+    return of(undefined);
   }
 }

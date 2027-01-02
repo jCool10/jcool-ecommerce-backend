@@ -177,7 +177,7 @@ On a local rig with every container capped (about 7 CPUs in all), one api replic
 
 Stated plainly, because a reviewer will find them anyway. The reasoning behind each is in [system-architecture.md](./docs/system-architecture.md#known-limits).
 
-- **Checkout is limited to about 8 orders a second** on the capped local rig, where the order-service has 0.75 CPU and Temporal 0.4. Buyers past that are refused, not queued. The limit (`CHECKOUT_ADMIT_PER_SEC`) and the Redis stock gate are measured but off by default, because their settings depend on the machine; without the limit, an overload leaves paid orders waiting tens of seconds.
+- **Checkout is limited to about 8 orders a second** on the capped local rig, where the order-service has 0.75 CPU and Temporal 0.4. Buyers past that are refused, or wait up to about a minute in a queue when the client asks for it. The limit (`CHECKOUT_ADMIT_PER_SEC`), the queue and the Redis stock gate are off by default, because their settings depend on the machine; without the limit, an overload leaves paid orders waiting tens of seconds.
 - **Alerts reach nobody yet.** The rules fire in Prometheus and Grafana, but no Alertmanager or contact point delivers them.
 - **Backups are a manual `pg_dump`.** Nothing runs or checks them on a schedule.
 - **Order confirmation and refund mail are at-most-once.** A failed send is counted, not retried, because a retry could send up to eight.

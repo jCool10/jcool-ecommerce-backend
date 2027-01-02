@@ -181,6 +181,13 @@ describe('admin refunds across every service, under real faults', () => {
 
     await stack.stripe.settleRefund(pending.id, { status: 'failed', deliverWebhook: true });
     await stack.waitForOrderStatus(order.orderId, 'PAID', CONVERGE_MS);
+    // The run writes PAID before it closes, and a call in between would join it.
+    await waitFor(
+      () => stack.saga.refundRuns(order.orderId),
+      ([run]) => run?.status === 'COMPLETED',
+      CONVERGE_MS,
+      `closed refund run of ${order.orderId}`,
+    );
     const again = await stack.refund(order.admin, order.orderId);
 
     expect(again.status).toBe(409);

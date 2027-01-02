@@ -211,9 +211,36 @@ Off, unsigned reads run out of in-flight slots before CPU; a read answered from 
 | 20/s for 2 minutes, then 2/s | 1, errors gone after 20 s | 45% | 2.2 s | 84 ms |
 | The same without the limit | 1, errors gone after 5 s | 29% | 23.8 s | 6.2 s |
 
-An order at 5 a second costs 156 to 169 ms of CPU over all containers. Past 8 orders a second the rest are turned away on purpose: a buyer here tries twice more after `Retry-After`, then gives up. The last two rows show what that costs and buys. In one run each, the limit served fewer buyers, 1,575 paid orders against 1,838; without it 715 of the 2,553 orders placed ended rejected or cancelled, and a payment took 23.8 s instead of 2.2 to show as `PAID`. A queue in front of checkout would keep the buyers the limit turns away, and is not built.
+An order at 5 a second costs 156 to 169 ms of CPU over all containers. Past 8 orders a second the rest are turned away on purpose: a buyer here tries twice more after `Retry-After`, then gives up. The last two rows show what that costs and buys. In one run each, the limit served fewer buyers, 1,575 paid orders against 1,838; without it 715 of the 2,553 orders placed ended rejected or cancelled, and a payment took 23.8 s instead of 2.2 to show as `PAID`. If the crowd is gone within a minute, [a queue](#a-short-burst-refuse-it-or-queue-it) keeps most of the buyers the limit turns away.
 
 **The next step would be a second order-service,** once Temporal has the CPU for it. At 15 orders a second with more CPU for Temporal and its database, two replicas placed 14.9 a second and nobody gave up, where one placed 9.9 and lost 26 to 35% of the buyers. Each replica opens its own 32 connections, twice that during a deploy, so `max_connections` of `order-postgres` has to go above 128 first.
+
+### A short burst: refuse it or queue it
+
+1,000 buyers arrive within 10 seconds, each tries twice more after a `503`, and everyone who gets an order pays for it. Same hardware and CPU caps as above, three ways to answer, each run audited and none with a broken rule:
+
+| | Runs | Orders placed | Paid | Gave up | Payment to `PAID`, p95 |
+| --- | --- | --- | --- | --- | --- |
+| No limit | 2 | 293 and 321 | 177 and 187 | 71 and 68% | 9.8 and 11.0 s |
+| `CHECKOUT_ADMIT_PER_SEC` at 8 | 2 | 241 and 252 | 241 and 240 | 76 and 75% | 4.7 and 5.2 s |
+| The limit and the queue | 3 | 701 to 709 | all of them | 29 to 34% | 2.2 s |
+
+**Without a limit four in ten orders are never paid.** The checkouts waiting for their saga hold every in-flight slot of the order-service, so a buyer who has an order gets `503` when trying to pay for it. The limit wastes almost nothing but serves no more people, since the buyers it refuses are gone before the next minute's capacity comes.
+
+**The queue serves about three times as many, later.** It holds what 8 orders a second place in a minute; the buyers it has no room for get `503` at once (p99 162 to 175 ms). The wait is 35 to 36 s at the median and 62 s at most. No accepted checkout expired or was left open, and one account sending 20 checkouts a second got the three places a buyer may have. Orders were placed at no more than 504 in any 60 seconds, which is 8 a second plus the limit's own burst of 24. That also held in 2 runs that mixed queued and plain checkouts, so the two paths do share one budget. The price was paid by the plain ones: they are refused while anyone is queued, and about 95% of those buyers gave up.
+
+**The `202` misses its target of 300 ms at p99, for want of CPU.** It takes 83 to 109 ms at the median, 240 to 283 at p95 and 389 to 552 at p99, with the order-service at 94 to 97% of its 0.75 CPU, which the sagas need as well. With twice the CPU for the service and its database, 2 runs gave 110 and 136 ms at p99. A profile of the burst shows nothing large left to remove: 24% is writing to sockets, 11% building SQL. What did help was accepting fewer at once. With 20 slots a `202` took 662 ms at p99, with 8 it took 394 and with 5 it took 373, one run each, and all three accepted 707 to 709 buyers.
+
+**A sale of 200 units,** one switch more in each row. 1,000 buyers arrive within 10 s while 5,000 people browse, and a second earlier 200 accounts behind one address try to take three units each. Two runs a row, sold exactly 200 in all of them:
+
+| | Sagas started | Units that went to ordinary buyers | Told "sold out" rather than "try later" | Product pages, p99 |
+| --- | --- | --- | --- | --- |
+| Baseline | 469 and 456 | 107 and 89 | 69 and 16 | 249 and 248 ms |
+| With the local cache | 478 and 445 | 105 and 92 | 83 and 4 | 32 ms and 2.8 s |
+| With the stock gate | 200 and 201 | 124 and 90 | 242 and 26 | 52 and 184 ms |
+| With the limit and the queue | 202 and 200 | 139 and 138 | 852 and 857 | 33 and 58 ms |
+
+The gate ends the sagas that were bound to fail. The queue, with its limit of 24 open checkouts per network, is what keeps the group from taking half the sale, and it gives almost everyone a real answer. The order-service is the full one in the first three rows, at 93 to 103% of its CPU, and has some room in the last, at 87 to 88%. The page times of the first three rows differ more between two runs than between rows, so they say nothing about a single switch.
 
 ### Tried and did not help
 

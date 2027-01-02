@@ -1,5 +1,5 @@
 /**
- * Drain the order-events dead-letter queue back onto it:
+ * Drain the dead-letter queue of order-events or checkout-intake back onto it:
  *   pnpm queue:replay-dlq --queue order-events                   # list what would be replayed, change nothing
  *   pnpm queue:replay-dlq --queue order-events --apply           # actually replay
  *   pnpm queue:replay-dlq --queue order-events --apply --force   # past the retention horizon; it can never

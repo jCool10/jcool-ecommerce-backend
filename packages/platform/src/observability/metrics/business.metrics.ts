@@ -9,6 +9,7 @@ import type {
   CacheName,
   CacheResult,
   CartOperation,
+  CheckoutIntakeOutcome,
   CheckoutInvariantKind,
   CompensationKind,
   CompensationReason,
@@ -38,6 +39,8 @@ import {
   CACHE_REBUILD_DURATION_SECONDS,
   CART_OPERATIONS_TOTAL,
   CATALOG_CACHE_OPERATIONS_TOTAL,
+  CHECKOUT_INTAKE_REQUEUED_TOTAL,
+  CHECKOUT_INTAKE_WAIT_SECONDS,
   CHECKOUT_INVARIANT_CHECK_TOTAL,
   CHECKOUT_INVARIANT_VIOLATIONS,
   CIRCUIT_BREAKER_CALLS_TOTAL,
@@ -119,6 +122,8 @@ export class BusinessMetrics implements MetricsPort {
     @InjectMetric(STOCK_GATE_REFUSAL_CHECKS_TOTAL) private readonly gateRefusalChecks: Counter<string>,
     @InjectMetric(STOCK_GATE_VERDICTS_TOTAL) private readonly gateVerdicts: Counter<string>,
     @InjectMetric(STOCK_GATE_WRITE_FAILURES_TOTAL) private readonly gateWriteFailures: Counter<string>,
+    @InjectMetric(CHECKOUT_INTAKE_WAIT_SECONDS) private readonly intakeWait: Histogram<string>,
+    @InjectMetric(CHECKOUT_INTAKE_REQUEUED_TOTAL) private readonly intakesRequeued: Counter<string>,
     @InjectMetric(PAYMENT_CAPTURE_CONFLICT_TOTAL) private readonly captureConflicts: Counter<string>,
     @InjectMetric(PAYMENT_REFUND_UNTRACKED_TOTAL) private readonly untrackedRefunds: Counter<string>,
     @InjectMetric(PAYMENT_RECONCILE_LAST_SUCCESS_TIMESTAMP_SECONDS)
@@ -273,6 +278,14 @@ export class BusinessMetrics implements MetricsPort {
 
   recordStockGateWriteFailure(op: StockGateWriteOp): void {
     this.safely('stock_gate_write_failure', () => this.gateWriteFailures.inc({ op }));
+  }
+
+  recordCheckoutIntakeSettled(outcome: CheckoutIntakeOutcome, waitedSeconds: number): void {
+    this.safely('checkout_intake_settled', () => this.intakeWait.observe({ outcome }, waitedSeconds));
+  }
+
+  recordCheckoutIntakeRequeued(): void {
+    this.safely('checkout_intake_requeued', () => this.intakesRequeued.inc());
   }
 
   recordCaptureConflict(): void {

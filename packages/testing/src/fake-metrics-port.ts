@@ -23,6 +23,8 @@ const METHODS = [
   'recordCaptureConflict',
   'recordCacheOperation',
   'recordCartOperation',
+  'recordCheckoutIntakeRequeued',
+  'recordCheckoutIntakeSettled',
   'recordCompensation',
   'recordConsumeRetry',
   'recordDeadLetter',

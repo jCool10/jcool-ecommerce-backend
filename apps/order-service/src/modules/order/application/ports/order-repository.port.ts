@@ -18,6 +18,14 @@ export class TooManyPendingOrdersError extends DomainError {
   }
 }
 
+/** Thrown by `createReserving` when the key already names a queued checkout. Nothing was written. */
+export class CheckoutKeyQueuedError extends DomainError {
+  constructor(public readonly idempotencyKey: string) {
+    super(`Idempotency-Key ${idempotencyKey} belongs to a queued checkout`);
+    this.name = 'CheckoutKeyQueuedError';
+  }
+}
+
 /**
  * The last row of a list page, in the list's `(created_at, id)` order. `createdAt` is the
  * microsecond-exact UTC text Postgres rendered: a JS Date would drop the microseconds and skip or
@@ -125,11 +133,12 @@ export interface OrderRepositoryPort {
    * The saga's first transaction: the order alone, RESERVING, with no hold, event or key flip. An
    * order already under the same key comes back with `created: false`. Serialized per user with
    * `pg_advisory_xact_lock`, then throws `TooManyPendingOrdersError` once the user has the cap of
-   * orders still in flight (RESERVING, PENDING, CONFIRMING).
+   * orders still in flight (RESERVING, PENDING, CONFIRMING) and checkouts queued, or
+   * `CheckoutKeyQueuedError` when a queued checkout has the key.
    */
   createReserving(input: CreateReservingInput): Promise<ReservingCreateResult>;
 
-  /** Orders the cap counts. Unlocked, so only a hint: `createReserving` counts again under the lock. */
+  /** What the cap counts. Unlocked, so only a hint: `createReserving` counts again under the lock. */
   countInFlight(userId: string): Promise<number>;
 
   /** The order this key placed, in any status. A rejected order has given its key up. */

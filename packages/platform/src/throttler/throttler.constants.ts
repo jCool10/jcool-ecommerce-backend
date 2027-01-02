@@ -43,5 +43,12 @@ export const ORDER_THROTTLE = {
   [USER_THROTTLER]: { limit: 10, ttl: seconds(60) },
 };
 
+// Polled while a checkout is queued, by everyone behind one address at once. One row by its id, so the tier
+// per address can be wide.
+export const CHECKOUT_STATUS_THROTTLE = {
+  [DEFAULT_THROTTLER]: { limit: 600, ttl: seconds(60) },
+  [USER_THROTTLER]: { limit: 60, ttl: seconds(60) },
+};
+
 // The same checkout flow one step on, and every attempt costs an outbound call to the gateway.
 export const PAYMENT_SESSION_THROTTLE = ORDER_THROTTLE;

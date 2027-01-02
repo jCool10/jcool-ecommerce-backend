@@ -1,5 +1,20 @@
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
-import { and, asc, count, desc, eq, gte, inArray, isNotNull, lt, lte, notInArray, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  notInArray,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DRIZZLE, type DrizzleDB, type DrizzleTx } from '../../../database';
 import { ID_GENERATOR, type IdGeneratorPort } from '../../../shared/identity/id-generator.port';
@@ -9,6 +24,7 @@ import { OrderStatus } from '../domain/order-status';
 import { OrderItem } from '../domain/order-item.entity';
 import { MAX_PENDING_ORDERS_PER_USER } from '../order.constants';
 import {
+  CheckoutKeyQueuedError,
   TooManyPendingOrdersError,
   type AdminOrderFilter,
   type AdminOrderKeysetQuery,
@@ -41,12 +57,13 @@ import {
   toRefundedOutboxRecord,
 } from '../application/order-outbox.mapper';
 import { toView } from '../application/order-view.mapper';
+import { countCheckoutsInFlight, insertReservingOrder, lockUserCheckouts } from './reserving-order.sql';
+import { orderRequestKeys } from './schema/checkout-intake.schema';
 import { orderItems, orders } from './schema/order.schema';
 
 type OrderRow = typeof orders.$inferSelect;
 type OrderItemRow = typeof orderItems.$inferSelect;
 
-const IN_FLIGHT_STATUSES = [OrderStatus.RESERVING, OrderStatus.PENDING, OrderStatus.CONFIRMING];
 // Never placed as far as the buyer knows: every buyer read answers as if the order did not exist.
 const HIDDEN_FROM_BUYER = [OrderStatus.RESERVING, OrderStatus.REJECTED];
 const visibleToBuyer = (userId: string) => and(eq(orders.userId, userId), notInArray(orders.status, HIDDEN_FROM_BUYER));
@@ -73,11 +90,10 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
   ) {}
 
   async createReserving({ order, idempotencyKey, ids }: CreateReservingInput): Promise<ReservingCreateResult> {
-    const [orderId, ...itemIds] = ids ?? (await this.idGenerator.mint(1 + order.items.length));
+    const rowIds = ids ?? (await this.idGenerator.mint(1 + order.items.length));
+    const [orderId] = rowIds;
     return this.db.transaction(async (tx) => {
-      // One checkout per user at a time, so the in-flight count below is race-safe. Hashed whole: users who
-      // registered close together share the leading bits of their ids.
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${order.userId}::uuid::text, 0))`);
+      await lockUserCheckouts(order.userId, tx);
 
       if (idempotencyKey) {
         // Exit-defense for a key whose idempotency row was reclaimed after its order committed. The
@@ -92,41 +108,30 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
         }
       }
 
-      const inFlight = await this.countInFlight(order.userId, tx);
+      const inFlight = await countCheckoutsInFlight(order.userId, tx);
       if (inFlight >= MAX_PENDING_ORDERS_PER_USER) {
         throw new TooManyPendingOrdersError(order.userId, inFlight);
       }
 
-      await tx.insert(orders).values({
-        id: orderId,
-        userId: order.userId,
-        status: order.status,
-        currency: order.currency,
-        totalAmount: order.totalAmountMinor,
-        idempotencyKey,
-        placedAt: order.placedAt,
-        paymentDeadlineAt: order.paymentDeadlineAt,
-      });
-      await tx.insert(orderItems).values(
-        order.items.map((item, index) => ({
-          id: itemIds[index],
-          orderId,
-          skuId: item.skuId,
-          productName: item.productName,
-          unitPrice: item.unitPriceMinor,
-          quantity: item.quantity,
-        })),
-      );
-      return { created: true, order: withId(order, orderId) };
+      if (idempotencyKey) {
+        const taken = await tx
+          .insert(orderRequestKeys)
+          .values({ userId: order.userId, idempotencyKey, orderId })
+          .onConflictDoUpdate({
+            target: [orderRequestKeys.userId, orderRequestKeys.idempotencyKey],
+            set: { orderId },
+            // No order carries the key, so one named here has given it up.
+            setWhere: isNull(orderRequestKeys.intakeId),
+          })
+          .returning({ orderId: orderRequestKeys.orderId });
+        if (taken.length === 0) throw new CheckoutKeyQueuedError(idempotencyKey);
+      }
+      return { created: true, order: await insertReservingOrder(order, { ids: rowIds, idempotencyKey }, tx) };
     });
   }
 
-  async countInFlight(userId: string, db: DrizzleDB | DrizzleTx = this.db): Promise<number> {
-    const [{ value }] = await db
-      .select({ value: count() })
-      .from(orders)
-      .where(and(eq(orders.userId, userId), inArray(orders.status, IN_FLIGHT_STATUSES)));
-    return value;
+  countInFlight(userId: string): Promise<number> {
+    return countCheckoutsInFlight(userId, this.db);
   }
 
   async findByIdempotencyKey(userId: string, idempotencyKey: string): Promise<Order | null> {
@@ -161,6 +166,18 @@ export class DrizzleOrderRepository implements OrderRepositoryPort {
             idempotencyKey: null,
           })
           .where(eq(orders.id, input.orderId));
+        if (idempotencyKey !== null) {
+          // A queued checkout's key names the checkout, not this order, and stays.
+          await tx
+            .delete(orderRequestKeys)
+            .where(
+              and(
+                eq(orderRequestKeys.userId, order.userId),
+                eq(orderRequestKeys.idempotencyKey, idempotencyKey),
+                eq(orderRequestKeys.orderId, input.orderId),
+              ),
+            );
+        }
         return 'applied';
       }
 
@@ -453,10 +470,6 @@ function toDomainOrder(row: OrderRow, itemRows: OrderItemRow[]): Order {
     paymentDeadlineAt: row.paymentDeadlineAt,
     items: itemRows.map((item) => OrderItem.of(item.skuId, item.productName, item.unitPrice, item.quantity)),
   });
-}
-
-function withId(order: Order, id: string): Order {
-  return Order.rehydrate({ ...order, id, items: [...order.items] });
 }
 
 function moveForSaga(

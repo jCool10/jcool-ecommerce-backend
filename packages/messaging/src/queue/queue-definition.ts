@@ -19,6 +19,8 @@ export interface QueueDefinition extends QueueSpec {
   /** The inbox consumer group; two queues never share one, so their claims cannot collide. */
   consumer: string;
   dispatcher: InjectionToken;
+  /** Config path of this queue's own worker concurrency; `queue.workerConcurrency` when unset. */
+  concurrencyKey?: string;
 }
 
 /**

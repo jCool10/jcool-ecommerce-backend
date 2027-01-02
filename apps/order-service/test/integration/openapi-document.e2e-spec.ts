@@ -26,7 +26,7 @@ describe('Published API document (integration)', () => {
       HTTP_METHODS.filter((method) => item[method]).map((method) => `${method.toUpperCase()} ${path}`),
     );
 
-  it('documents exactly the ten order routes besides the platform ones', () => {
+  it('documents exactly the eleven order routes besides the platform ones', () => {
     expect(
       operations()
         .filter((operation) => !PLATFORM_ROUTE.test(operation))
@@ -36,6 +36,7 @@ describe('Published API document (integration)', () => {
         'GET /admin/orders',
         'GET /admin/orders/{id}',
         'GET /orders',
+        'GET /orders/checkouts/{id}',
         'GET /orders/{id}',
         'POST /admin/orders/{id}/cancel',
         'POST /admin/orders/{id}/refund',

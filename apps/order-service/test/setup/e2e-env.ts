@@ -25,6 +25,7 @@ export const E2E_BASE_ENV: Record<string, string> = {
   QUEUE_WORKER_ENABLED: 'false',
   RETENTION_ENABLED: 'false',
   CHECKOUT_REAPER_ENABLED: 'false',
+  CHECKOUT_INTAKE_RECOVERY_ENABLED: 'false',
   CHECKOUT_INVARIANT_ENABLED: 'false',
   THROTTLE_ENABLED: 'false',
   // The drain window is a plain sleep inside app.close(), paid by every app in every file.

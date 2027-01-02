@@ -1,4 +1,5 @@
 // Nothing here may import a framework or the DB, and no context-specific business rules belong here.
+export * from './client-network';
 export * from './domain-error';
 export * from './to-error';
 export * from './duration-to-ms';

@@ -6,11 +6,13 @@ import {
   Param,
   Post,
   Query,
+  Res,
   UseFilters,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import {
+  ApiAcceptedResponse,
   ApiBadRequestResponse,
   ApiBearerAuth,
   ApiConflictResponse,
@@ -18,18 +20,28 @@ import {
   ApiHeader,
   ApiNotFoundResponse,
   ApiOkResponse,
+  ApiOperation,
   ApiParam,
   ApiTags,
   ApiUnauthorizedResponse,
   ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import { ORDER_THROTTLE, PAYMENT_SESSION_THROTTLE, UserThrottlerGuard } from '@jcool/platform/throttler';
+import type { Response } from 'express';
+import {
+  CHECKOUT_STATUS_THROTTLE,
+  ORDER_THROTTLE,
+  PAYMENT_SESSION_THROTTLE,
+  UserThrottlerGuard,
+} from '@jcool/platform/throttler';
 import { CurrentUser, type AuthenticatedUser } from '@jcool/platform/rbac';
 import { ParseEntityIdPipe } from '@jcool/platform/interface';
 import { CancelOrderUseCase, CheckoutOrderUseCase, PayOrderUseCase } from '../application/use-cases';
+import { CheckoutIntakeQueryService } from '../application/checkout-intake-query.service';
 import { OrderQueryService } from '../application/order-query.service';
+import { CheckoutIntakeInterceptor } from './checkout-intake.interceptor';
 import { ApiCheckoutUnavailableResponse, CheckoutUnavailableFilter } from './checkout-unavailable.filter';
+import { CheckoutIntakeResponseDto } from './dto/checkout-intake-response.dto';
 import { CreatePaymentSessionResponseDto } from './dto/create-payment-session.response.dto';
 import { ListOrdersQueryDto } from './dto/list-orders-query.dto';
 import { CheckoutRateInterceptor } from './checkout-rate.interceptor';
@@ -52,6 +64,7 @@ export class OrderController {
     private readonly payOrder: PayOrderUseCase,
     private readonly cancelOrder: CancelOrderUseCase,
     private readonly orderQueryService: OrderQueryService,
+    private readonly checkoutIntakes: CheckoutIntakeQueryService,
   ) {}
 
   @Post()
@@ -60,14 +73,29 @@ export class OrderController {
   // guard so a caller hammering checkout is shed before a key is claimed for it.
   @Throttle(ORDER_THROTTLE)
   @UseGuards(UserThrottlerGuard, RequireIdempotencyKeyGuard)
-  @UseInterceptors(CheckoutRateInterceptor, IdempotencyInterceptor)
+  @UseInterceptors(CheckoutIntakeInterceptor, CheckoutRateInterceptor, IdempotencyInterceptor)
   @ApiHeader({
     name: 'Idempotency-Key',
     required: true,
     description:
       'Client-generated UUID; retrying with the same value replays the first result instead of creating a second order.',
   })
+  @ApiHeader({
+    name: 'Prefer',
+    required: false,
+    description:
+      '`respond-async`: queue the checkout and answer 202 at once. The server may ignore it and answer 201, so handle both.',
+  })
   @ApiCreatedResponse({ type: OrderResponseDto })
+  @ApiAcceptedResponse({
+    type: CheckoutIntakeResponseDto,
+    description:
+      'Queued; follow it at `Location`. Any request with the key of a queued checkout answers this, with its current state',
+    headers: {
+      Location: { description: 'Where the queued checkout can be read', schema: { type: 'string' } },
+      'Preference-Applied': { description: '`respond-async`, when it was asked for', schema: { type: 'string' } },
+    },
+  })
   @ApiBadRequestResponse({ description: 'Missing/invalid Idempotency-Key, or empty/unpurchasable cart' })
   @ApiConflictResponse({ description: 'Idempotency-Key already in progress, or insufficient stock' })
   @ApiUnprocessableEntityResponse({
@@ -75,8 +103,23 @@ export class OrderController {
       'Idempotency-Key reused with a different request, or a total under the shop minimum (`message: { code: "ORDER_TOTAL_TOO_LOW", minTotalMinor, currency }`)',
   })
   @ApiCheckoutUnavailableResponse('Stock could not be confirmed in time; retry with the same Idempotency-Key')
-  async create(@CurrentUser() user: AuthenticatedUser): Promise<OrderResponseDto> {
-    return OrderResponseDto.fromView(await this.checkoutOrder.execute(user.userId));
+  // `@Res()` without passthrough: Nest would otherwise reset the 202 of a queued checkout to 201.
+  async create(@CurrentUser() user: AuthenticatedUser, @Res() res: Response): Promise<void> {
+    res.status(HttpStatus.CREATED).json(OrderResponseDto.fromView(await this.checkoutOrder.execute(user.userId)));
+  }
+
+  @Get('checkouts/:id')
+  @Throttle(CHECKOUT_STATUS_THROTTLE)
+  @UseGuards(UserThrottlerGuard)
+  @ApiOperation({ summary: 'Where a queued checkout stands' })
+  @ApiParam({ name: 'id', example: '01a2ba95-d0b7-7450-b3d4-8a7aea122401' })
+  @ApiOkResponse({ type: CheckoutIntakeResponseDto })
+  @ApiNotFoundResponse({ description: 'Checkout not found, or not yours' })
+  async getCheckout(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseEntityIdPipe) id: string,
+  ): Promise<CheckoutIntakeResponseDto> {
+    return CheckoutIntakeResponseDto.fromView(await this.checkoutIntakes.getOne(user.userId, id));
   }
 
   @Get()

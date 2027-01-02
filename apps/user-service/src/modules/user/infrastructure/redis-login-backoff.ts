@@ -1,10 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { clientNetwork } from '@jcool/kernel';
 import { RedisService } from '@jcool/platform/redis';
 import { CircuitBreakerFactory, type OutboundCall } from '@jcool/platform/resilience';
 import { sha256Hex } from '../application';
 import type { LoginAdmission, LoginAttempt, LoginBackoffPort } from '../application/ports';
-import { clientNetwork } from './client-network';
 
 const FAILURES_KEY_PREFIX = 'auth:login:failures:';
 const NETWORKS_KEY_PREFIX = 'auth:login:networks:';

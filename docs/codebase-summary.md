@@ -32,7 +32,7 @@ apps/api/
 apps/user-service/           # /auth, JWKS, internal user/epoch routes (own Postgres); users scripts; unit / e2e tests
 apps/inventory-service/      # stock levels, TCC holds and the per-order fence (own Postgres); /internal/v1/reservations, /internal/v1/stock, /admin/inventory; stock seed
 apps/payment-service/        # payments, the per-order fence, Stripe and the webhook (own Postgres); /internal/v1/payments, /webhooks/payment; publishes payment.authorized
-apps/order-service/          # orders, checkout idempotency, the CheckoutSaga workflow and worker (own Postgres); /orders, /admin/orders; consumes order-events; unit / e2e / system tests
+apps/order-service/          # orders, checkout idempotency, the CheckoutSaga workflow and worker (own Postgres); /orders, /admin/orders; the optional checkout queue; consumes order-events and checkout-intake; unit / e2e / system tests
 apps/gateway/                # Caddyfile: public site routing /auth, /admin/inventory, /webhooks/payment and the order paths, everything else to the api
 packages/
 ├── kernel/                  # @jcool/kernel — framework-free DDD building blocks (Money, ValueObject, DomainError, Result)
@@ -71,7 +71,7 @@ CLIs (the api's migrate, DLQ replay, search reindex and storage verify, and the 
 | api migrate | [`apps/api/src/shared/infrastructure/database/migrate-cli.ts`](../apps/api/src/shared/infrastructure/database/migrate-cli.ts) |
 | api seed | [`apps/api/src/shared/infrastructure/database/seed.ts`](../apps/api/src/shared/infrastructure/database/seed.ts) |
 | DLQ replay, api (one queue per run, `--queue api-events`) | [`apps/api/src/shared/messaging/queue/replay-dlq.cli.ts`](../apps/api/src/shared/messaging/queue/replay-dlq.cli.ts) |
-| DLQ replay, order-service (one queue per run, `--queue order-events`) | [`apps/order-service/src/shared/messaging/replay-dlq.cli.ts`](../apps/order-service/src/shared/messaging/replay-dlq.cli.ts) |
+| DLQ replay, order-service (one queue per run, `--queue order-events` or `checkout-intake`) | [`apps/order-service/src/shared/messaging/replay-dlq.cli.ts`](../apps/order-service/src/shared/messaging/replay-dlq.cli.ts) |
 | search reindex | [`apps/api/src/modules/product/infrastructure/catalog/search/reindex.ts`](../apps/api/src/modules/product/infrastructure/catalog/search/reindex.ts) |
 | storage verify | [`apps/api/src/shared/infrastructure/storage/verify-storage-orphans.cli.ts`](../apps/api/src/shared/infrastructure/storage/verify-storage-orphans.cli.ts) |
 | checkout saga workflow bundle (the second half of the order-service's `pnpm build`) | [`apps/order-service/src/modules/order/infrastructure/temporal/bundle-checkout-saga-workflows.cli.ts`](../apps/order-service/src/modules/order/infrastructure/temporal/bundle-checkout-saga-workflows.cli.ts) |
@@ -185,7 +185,7 @@ CI/CD workflows: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), [`.g
 | `apps/user-service` | Auth/user service | [`apps/user-service/README.md`](../apps/user-service/README.md) |
 | `apps/inventory-service` | Stock levels and the checkout's TCC holds | [`apps/inventory-service/README.md`](../apps/inventory-service/README.md) |
 | `apps/payment-service` | Payments, Stripe, the webhook and `payment.authorized` | [`apps/payment-service/README.md`](../apps/payment-service/README.md) |
-| `apps/order-service` | Orders, checkout idempotency, the checkout saga's Temporal worker and the `order-events` consumer | [`apps/order-service/README.md`](../apps/order-service/README.md) |
+| `apps/order-service` | Orders, checkout idempotency, the checkout queue, the checkout saga's Temporal worker and the consumer of `order-events` and `checkout-intake` | [`apps/order-service/README.md`](../apps/order-service/README.md) |
 
 ## Discovery commands
 

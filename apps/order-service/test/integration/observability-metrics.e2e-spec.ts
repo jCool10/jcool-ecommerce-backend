@@ -46,6 +46,10 @@ const OWNED = [
   'order_refunding_oldest_seconds',
   'order_overdue_oldest_seconds',
   'collector_last_success_timestamp_seconds',
+  'checkout_intake_queued',
+  'checkout_intake_oldest_seconds',
+  'checkout_intake_processing_oldest_seconds',
+  'checkout_intake_wait_seconds',
   ...SAGA_ALERTED,
 ];
 

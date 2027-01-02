@@ -243,7 +243,7 @@ const DEFAULTS = { ...CHECKOUT_SAGA_DEFAULTS, ...CROSS_RULE_FOREIGN_DEFAULTS };
 type NumericKey = keyof typeof DEFAULTS;
 
 // HTTP and the schedulers keep this many connections no worker can take.
-const POOL_SPARE = 5;
+export const POOL_SPARE = 5;
 // Same headroom the adapters add over their own deadline, so a slow call ends on its abort signal.
 const BREAKER_HEADROOM_MS = 1000;
 

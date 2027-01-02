@@ -25,8 +25,9 @@ export function configureApp(app: NestExpressApplication): void {
     origin: corsOrigins.length > 0 ? corsOrigins : false,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
     // `POST /orders` requires the key, so a browser that may not send it cannot check out.
-    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
-    exposedHeaders: ['Retry-After'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'Prefer'],
+    // Without `Location` it could queue a checkout and never find it again.
+    exposedHeaders: ['Retry-After', 'Location', 'Preference-Applied'],
   });
 
   // Ahead of every Nest middleware: a refused checkout must leave no order, key or saga behind.

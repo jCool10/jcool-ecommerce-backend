@@ -36,6 +36,13 @@
       "when": 1798679022602,
       "tag": "0004_uuid_ids",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798819382307,
+      "tag": "0005_checkout_intakes",
+      "breakpoints": true
     }
   ]
 }

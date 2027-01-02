@@ -103,13 +103,15 @@ describe('checkout across every service, under real faults', () => {
       headers: {
         origin: SHOP_ORIGIN,
         'access-control-request-method': 'POST',
-        'access-control-request-headers': 'authorization,idempotency-key',
+        'access-control-request-headers': 'authorization,idempotency-key,prefer',
       },
     });
 
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get('access-control-allow-origin')).toBe(SHOP_ORIGIN);
-    expect(preflight.headers.get('access-control-allow-headers')?.toLowerCase()).toContain('idempotency-key');
+    expect(preflight.headers.get('access-control-allow-headers')?.toLowerCase().split(',')).toEqual(
+      expect.arrayContaining(['idempotency-key', 'prefer']),
+    );
   });
 
   // --- stock ------------------------------------------------------------------------------------

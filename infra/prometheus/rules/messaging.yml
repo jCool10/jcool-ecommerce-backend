@@ -1,11 +1,12 @@
 # Alerts for the BullMQ queues: order-events, which the order-service consumes, and api-events, the
 # api's. Consumer lag shows nowhere else: the relay keeps publishing, so the outbox stays young, the
-# DLQ stays empty and the saga timers fire as designed.
+# DLQ stays empty and the saga timers fire as designed. In checkout-intake jobs wait their turn by
+# design, up to a minute; checkout-intake.yml watches it.
 groups:
   - name: messaging
     rules:
       - alert: MessagingQueueConsumerLagging
-        expr: max by (queue) (messaging_queue_oldest_waiting_seconds) > 60
+        expr: max by (queue) (messaging_queue_oldest_waiting_seconds{queue!="checkout-intake"}) > 60
         for: 5m
         labels:
           severity: page

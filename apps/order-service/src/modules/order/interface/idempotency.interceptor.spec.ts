@@ -2,7 +2,7 @@ import { CallHandler, ConflictException, ExecutionContext } from '@nestjs/common
 import type { Response } from 'express';
 import type { ClsService } from 'nestjs-cls';
 import { firstValueFrom, of, throwError } from 'rxjs';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 import { computeRequestHash } from '../../../shared/idempotency';
 import { fakePinoLogger } from '@jcool/testing/fake-pino-logger';
 import type { IdempotencyRecord, IdempotencyStorePort } from '../application/ports/idempotency-store.port';
@@ -55,7 +55,7 @@ function build(store: StoreMock) {
 
 function context(): ExecutionContext {
   const request = { method: 'POST', path: '/orders', headers: {}, body: {}, user: USER, idempotencyKey: KEY };
-  const response = { status: vi.fn() } as unknown as Response;
+  const response = { status: vi.fn().mockReturnThis(), json: vi.fn() } as unknown as Response;
   return {
     getType: () => 'http',
     switchToHttp: () => ({ getRequest: () => request, getResponse: () => response }),
@@ -104,9 +104,13 @@ describe('IdempotencyInterceptor', () => {
     const { interceptor } = build(store);
     const handle = vi.fn(() => of({}));
 
-    const obs = await interceptor.intercept(context(), { handle });
+    const http = context();
 
-    await expect(firstValueFrom(obs)).resolves.toEqual({ id: 'order-1' });
+    await interceptor.intercept(http, { handle });
+
+    const response = http.switchToHttp().getResponse<{ status: Mock; json: Mock }>();
+    expect(response.status).toHaveBeenCalledExactlyOnceWith(201);
+    expect(response.json).toHaveBeenCalledExactlyOnceWith({ id: 'order-1' });
     expect(store.tryInsertInProgress).not.toHaveBeenCalled();
     expect(handle).not.toHaveBeenCalled();
   });

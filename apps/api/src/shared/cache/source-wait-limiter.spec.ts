@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { CacheRegionBusyError, SourceWaitLimiter } from './source-wait-limiter';
 
@@ -11,7 +11,8 @@ describe('SourceWaitLimiter', () => {
     Array.from({ length: CROWD }, () => limiter.run('availability', LIMIT, 'hot', lookup));
 
   it('keeps the crowd through a stall of this process that outlasts the grace', async () => {
-    const lookup = vi.fn(() => readFile(__filename));
+    // One operation, so its answer has arrived by the end of the stall and only waits to be read.
+    const lookup = vi.fn(() => stat(__filename));
     const crowd = crowdOn(new SourceWaitLimiter(), lookup);
 
     const stalledUntil = Date.now() + 200;

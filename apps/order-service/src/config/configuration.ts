@@ -10,6 +10,7 @@ import {
   retentionConfig,
   throttleConfig,
 } from '@jcool/platform/config';
+import { checkoutIntakeConfig } from './checkout-intake.config';
 import { ORDER_DB_POOL_MAX_DEFAULT, checkoutSagaConfig } from './checkout-saga.config';
 import { stockGateConfig } from './stock-gate.config';
 
@@ -81,8 +82,11 @@ export default () => ({
     // A correctness bound, guarded at boot against the queue's failed-job horizon.
     inboxDays: parseIntOr(process.env.RETENTION_INBOX_DAYS, 30),
     rejectedOrderDays: parseIntOr(process.env.RETENTION_REJECTED_ORDER_DAYS, 30),
+    // Settled queued checkouts and the keys of orders. Past it a key finds only an order, never a queued checkout.
+    checkoutIntakeDays: parseIntOr(process.env.RETENTION_CHECKOUT_INTAKE_DAYS, 30),
   },
   ...resilienceConfig(),
   ...checkoutSagaConfig(),
+  ...checkoutIntakeConfig(),
   ...stockGateConfig(),
 });

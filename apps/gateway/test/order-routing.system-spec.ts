@@ -53,6 +53,7 @@ describe('gateway: order routes', () => {
       ['/orders', 'GET'],
       ['/orders', 'POST'],
       ['/orders/1', 'GET'],
+      ['/orders/checkouts/1', 'GET'],
       ['/orders/1/pay', 'POST'],
       ['/orders/1/cancel', 'POST'],
       ['/admin/orders', 'GET'],
